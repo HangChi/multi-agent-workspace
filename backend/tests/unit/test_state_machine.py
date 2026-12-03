@@ -183,11 +183,15 @@ def test_completed_cannot_migrate(status: str):
 
 
 @pytest.mark.parametrize("status", ["queued", "running", "needs_input"])
-def test_cancelled_cannot_migrate(status: str):
-    """终态 cancelled 不可再迁移。"""
+def test_cancelled_cannot_migrate_except_queued(status: str):
+    """cancelled 仅可 → queued（中断后重试），其余拒绝。"""
     run = FakeRun(status="cancelled")
-    with pytest.raises(TransitionError, match="不可迁移"):
-        transition(run, RunStatus(status))
+    if status == "queued":
+        transition(run, RunStatus.QUEUED)
+        assert run.status == "queued"
+    else:
+        with pytest.raises(TransitionError, match="不可迁移"):
+            transition(run, RunStatus(status))
 
 
 @pytest.mark.parametrize("status", ["queued", "running", "needs_input"])

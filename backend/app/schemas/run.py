@@ -98,3 +98,34 @@ class RunOut(BaseModel):
     external_tool_invocations: list[ExternalToolInvocationOut] = []
 
     model_config = {"from_attributes": True}
+
+
+class RunSummaryOut(BaseModel):
+    """工作流节点画布用的轻量 Run 摘要（不含大体积 result/steps 明细）。"""
+
+    id: str
+    request_id: str
+    request_title: str
+    request_priority: str = "normal"
+    parent_run_id: str | None = None
+    owner_id: str
+    assignee_type: str
+    assignee_id: str
+    strategy: str
+    sequence: int = 0
+    status: str
+    current_step: int = 0
+    attempt: int = 1
+    next_retry_at: datetime | None = None
+    error: str | None = None
+    cost_cents: int = 0
+    cost_micros: int = 0
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class RunSummaryList(BaseModel):
+    items: list[RunSummaryOut]
+    total: int

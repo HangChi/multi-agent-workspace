@@ -15,7 +15,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse, RedirectResponse
-from sqlalchemy import select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
@@ -30,7 +30,7 @@ from app.models.run import Run
 from app.models.sandbox_execution import SandboxExecution
 from app.models.step import Step
 from app.orchestrator.state_machine import RunStatus, transition
-from app.schemas.run import RunOut, RunReplyIn
+from app.schemas.run import RunOut, RunReplyIn, RunSummaryList, RunSummaryOut
 from app.schemas.sandbox import EgressAccessList, ExecutionDetail, ExecutionSummary
 from app.services import artifact_service, request_service
 from app.services.assignment_service import _enqueue
@@ -66,6 +66,73 @@ async def _get_owned_run(db: DB, run_id: str, user: CurrentUser) -> Run:
 
 def _conflict(detail: str) -> AppError:
     return AppError("CONFLICT", detail)
+
+
+@router.get("", response_model=RunSummaryList)
+async def list_runs(
+    user: CurrentUser,
+    db: DB,
+    assignee_id: Annotated[str | None, Query(description="按目标 Agent/组过滤")] = None,
+    status: Annotated[str | None, Query(description="按运行状态过滤")] = None,
+    project_id: Annotated[str | None, Query(description="按项目过滤")] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 100,
+):
+    """列出当前用户可见的运行摘要（创建者本人或需求当前接收人），供工作流节点画布聚合。"""
+    visibility = or_(Run.owner_id == user.id, Request.assignee_id == user.id)
+    filters = [visibility]
+    if assignee_id:
+        filters.append(Run.assignee_id == assignee_id)
+    if status:
+        filters.append(Run.status == status)
+    if project_id == "none":
+        filters.append(Request.project_id.is_(None))
+    elif project_id:
+        filters.append(Request.project_id == project_id)
+
+    total = int(
+        (
+            await db.execute(
+                select(func.count(Run.id))
+                .join(Request, Request.id == Run.request_id)
+                .where(*filters)
+            )
+        ).scalar_one()
+    )
+    rows = (
+        await db.execute(
+            select(
+                Run.id,
+                Run.request_id,
+                Request.title.label("request_title"),
+                Request.priority.label("request_priority"),
+                Run.parent_run_id,
+                Run.owner_id,
+                Run.assignee_type,
+                Run.assignee_id,
+                Run.strategy,
+                Run.sequence,
+                Run.status,
+                Run.current_step,
+                Run.attempt,
+                Run.next_retry_at,
+                Run.error,
+                Run.cost_cents,
+                Run.cost_micros,
+                Run.started_at,
+                Run.finished_at,
+                Run.created_at,
+                Run.updated_at,
+            )
+            .join(Request, Request.id == Run.request_id)
+            .where(*filters)
+            .order_by(Run.created_at.desc())
+            .limit(limit)
+        )
+    ).all()
+    return RunSummaryList(
+        items=[RunSummaryOut(**row._mapping) for row in rows],
+        total=total,
+    )
 
 
 @router.get("/{run_id}", response_model=RunOut)
@@ -323,7 +390,7 @@ async def cancel_run(run_id: ResourceId, _m: MemberUser, user: CurrentUser, db: 
 
 @router.post("/{run_id}/retry", status_code=202)
 async def retry_run(run_id: ResourceId, _m: MemberUser, user: CurrentUser, db: DB):
-    """重试运行（FR-017）：failed/timeout → queued（重置执行现场）；其余 409。
+    """重试运行（FR-017 + 工作流节点中断重试）：failed/timeout/cancelled → queued。
 
     006 起成本**不清零**（FR-013）：重试花的 token 是真实支出。清零会让看板
     成本系统性低于网关账单，且熔断可被「每次各花 490 分、上限 500 分」绕过
@@ -331,13 +398,23 @@ async def retry_run(run_id: ResourceId, _m: MemberUser, user: CurrentUser, db: D
     """
     run = await _get_owned_run(db, run_id, user)
     from_status = run.status
-    # 显式前置校验：仅 failed/timeout 可重试（幂等分支会吞掉 queued→queued）
-    if run.status not in {"failed", "timeout"}:
-        raise _conflict("仅 failed/timeout 状态可重试")
+    # 显式前置校验：failed / timeout / cancelled（人工中断）均可重试
+    if run.status not in {"failed", "timeout", "cancelled"}:
+        raise _conflict("仅失败、超时或已中断的运行可重试")
     run.bump_attempt()
     run.next_retry_at = None
     transition(run, RunStatus.QUEUED)
     run.clear_execution()
+
+    # 若关联需求已收口为 failed/cancelled，重新拉回 running，保证后续完成时能再次正常 settle
+    request = await db.get(Request, run.request_id)
+    if request is not None and request.status in {"failed", "cancelled"}:
+        request.status = "running"
+    if run.parent_run_id:
+        parent = await db.get(Run, run.parent_run_id)
+        if parent is not None and parent.status in {"failed", "timeout", "cancelled"}:
+            parent.status = "running"
+            parent.finished_at = None
 
     await write_audit(
         db,

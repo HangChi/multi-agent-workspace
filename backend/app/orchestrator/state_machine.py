@@ -36,9 +36,11 @@ class RunStatus(str, Enum):
     TIMEOUT = "timeout"
 
 
-# 终态：不可再迁移（除非 failed/timeout → queued 重试，重试按「离开终态」单独规则）
-_TERMINAL = frozenset({RunStatus.COMPLETED, RunStatus.CANCELLED})
-_RETRYABLE_TERMINAL = frozenset({RunStatus.FAILED, RunStatus.TIMEOUT})
+# 终态：不可再迁移（除非 failed/timeout/cancelled → queued 重试，重试按「离开终态」单独规则）
+_TERMINAL = frozenset({RunStatus.COMPLETED})
+_RETRYABLE_TERMINAL = frozenset(
+    {RunStatus.FAILED, RunStatus.TIMEOUT, RunStatus.CANCELLED}
+)
 
 # 对外导出的状态集合（R3）。
 #
@@ -82,8 +84,8 @@ _TRANSITIONS: dict[RunStatus, frozenset[RunStatus]] = {
     RunStatus.RETRYING: frozenset({RunStatus.RUNNING, RunStatus.FAILED}),
     RunStatus.FAILED: frozenset({RunStatus.QUEUED}),
     RunStatus.TIMEOUT: frozenset({RunStatus.QUEUED}),
+    RunStatus.CANCELLED: frozenset({RunStatus.QUEUED}),
     RunStatus.COMPLETED: frozenset(),
-    RunStatus.CANCELLED: frozenset(),
 }
 
 

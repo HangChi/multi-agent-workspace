@@ -376,6 +376,35 @@ async def test_retry_timeout_run(client, make_headers, db_session):
     assert resp.json()["status"] == "queued"
 
 
+async def test_retry_cancelled_run_and_list_runs(client, make_headers, db_session):
+    """人工中断（cancelled）后可重试 → 202 queued，且 GET /runs 返回节点摘要。"""
+    from app.models.request import Request
+
+    headers = await make_headers()
+    run = await _setup_run(client, headers, db_session, status="running")
+    cancel_resp = await client.post(f"{RUNS_URL}/{run.id}/cancel", headers=headers)
+    assert cancel_resp.status_code == 200
+
+    list_resp = await client.get(RUNS_URL, headers=headers)
+    assert list_resp.status_code == 200
+    listing = list_resp.json()
+    assert listing["total"] >= 1
+    matched = next(item for item in listing["items"] if item["id"] == run.id)
+    assert matched["status"] == "cancelled"
+    assert matched["request_title"]
+
+    retry_resp = await client.post(f"{RUNS_URL}/{run.id}/retry", headers=headers)
+    assert retry_resp.status_code == 202
+    assert retry_resp.json()["status"] == "queued"
+
+    await db_session.refresh(run)
+    assert run.status == "queued"
+    assert run.attempt == 2
+    req_row = await db_session.get(Request, run.request_id)
+    await db_session.refresh(req_row)
+    assert req_row.status == "running"
+
+
 async def test_retry_completed_run_conflict(client, make_headers, db_session):
     """completed 不可重试 → 409。"""
     headers = await make_headers()
