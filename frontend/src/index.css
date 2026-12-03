@@ -5,13 +5,26 @@
 /* ==========================================================================
    自托管字形：只覆盖拉丁区（含数字、常用标点）。
    中文不落这里——CJK 字体动辄数 MB，交给系统字形更清晰也更省流量。
-   font-display: swap 保证首屏不等字体。
+   - Hanken Grotesk：正文 / 界面（拉丁）
+   - Bricolage Grotesque：展示（页面标题、指标大数字），克制使用
+   - JetBrains Mono：数据（成本、模型名、ID、时间戳、步数）
    ========================================================================== */
 
 @font-face {
-  font-family: 'Instrument Sans';
-  src: url('/fonts/instrument-sans-latin.woff2') format('woff2');
-  font-weight: 400 700;
+  font-family: 'Hanken Grotesk';
+  src: url('/fonts/hanken-grotesk-latin.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: 'Bricolage Grotesque';
+  src: url('/fonts/bricolage-grotesque-latin.woff2') format('woff2');
+  font-weight: 200 800;
   font-style: normal;
   font-display: swap;
   unicode-range:
@@ -31,106 +44,100 @@
 }
 
 /* ==========================================================================
-   主题令牌：浅色 = 蓝白；深色 = 深海军蓝。
-   组件一律引用这些语义令牌（surface / line / ink / brand），
-   所以切主题只需要给 <html> 加 .dark，不需要逐个元素写 dark: 变体。
+   主题令牌「调度台」：雾面底 · 纸面卡 · 墨色主操作 · 群青强调 · 信号琥珀。
+   组件一律引用这些语义令牌（surface / line / ink / brand / signal），
+   切主题只需要给 <html> 加 .dark，不需要逐个元素写 dark: 变体。
+
+   原则：
+   - 主操作是墨色实心（不是品牌色渐变）——品牌色只用于「选中 / 焦点 / 链接 / 落点」；
+   - 信号琥珀只给「现在要看」的状态（运行中、等待人工）；
+   - 层级靠明度差和 1px 线，不靠叠阴影。
    ========================================================================== */
 
 :root {
   color-scheme: light;
 
-  /* 表面层级：层级之间拉开明度差，白卡片才「浮」得起来。
-     此前 canvas(246) 与 surface-subtle(241) 只差 5，灰叠灰成一片。 */
-  --canvas: 241 245 251; /* 页面底：slate-100 档，比白卡暗一档 */
-  --surface: 255 255 255; /* 卡片 / 弹层 / 输入框 */
-  --surface-muted: 248 250 252; /* 次级块（卡片内浅底、hover） */
-  --surface-subtle: 241 245 250; /* 三级块（看板列、分段控件槽） */
-  --surface-inset: 248 250 252;
-  /* 品牌表面：激活态 / hero 区的极淡蓝底。与 canvas 有色相差异，
-     「选中」不再只靠边框和文字颜色表达 */
-  --surface-brand: 239 246 255;
-  --surface-brand-strong: 219 234 254;
+  --canvas: 236 238 241; /* 雾面 #ECEEF1 */
+  --surface: 255 255 255; /* 纸面 */
+  --surface-muted: 246 247 249; /* 次级块、hover */
+  --surface-subtle: 230 233 237; /* 分段控件槽、进度轨 */
+  --surface-inset: 246 247 249;
+  --surface-brand: 240 240 255;
+  --surface-brand-strong: 227 227 254;
 
-  /* 描边 */
-  --line: 226 232 240;
-  --line-strong: 203 213 225;
-  --line-subtle: 240 244 249;
+  --line: 218 221 227; /* #DADDE3 */
+  --line-strong: 196 200 208;
+  --line-subtle: 231 233 237;
 
-  /* 文字 */
-  --ink: 15 23 42;
-  --ink-soft: 51 65 85;
-  /* muted 与 faint 此前是**同一个色值**（都是 slate-500），
-     「四级文字层级」实际只有三级。2026-11-19 深色对比度审计顺带发现，
-     按 slate-600 / 自定义深一档重排，两者重新有区分度。 */
-  --ink-muted: 71 85 105;
-  /* ink-faint 曾用 slate-400（对白底 ~2.5:1），后来提到 slate-500——
-     但 slate-500 对页面底 canvas(241 245 251) 只有 4.35:1，仍低于 AA 4.5。
-     再深一档到本值，审计实测达标；暗色主题对称提亮到 slate-400。 */
-  --ink-faint: 88 102 122;
+  --ink: 21 23 28; /* 墨 #15171C */
+  --ink-soft: 52 56 66;
+  --ink-muted: 84 90 104;
+  /* faint 对雾面底 ≈ 4.9:1，过 AA */
+  --ink-faint: 98 104 118;
+  /* 墨色实心块上的前景 */
+  --on-ink: 255 255 255;
 
-  /* 品牌蓝（Tailwind blue 色阶） */
-  --brand-50: 239 246 255;
-  --brand-100: 219 234 254;
-  --brand-200: 191 219 254;
-  --brand-300: 147 197 253;
-  --brand-400: 96 165 250;
-  --brand-500: 59 130 246;
-  --brand-600: 37 99 235;
-  --brand-700: 29 78 216;
-  --brand-800: 30 64 175;
-  --brand-900: 30 58 138;
-  --brand-950: 23 37 84;
-  /* 强调文字：浅色下用深蓝，保证正文对比度 */
-  --accent: 29 78 216;
+  /* 群青 Ultramarine（主值 600 = #3B3BF0） */
+  --brand-50: 240 240 255;
+  --brand-100: 227 227 254;
+  --brand-200: 200 200 252;
+  --brand-300: 160 160 250;
+  --brand-400: 115 115 246;
+  --brand-500: 80 80 243;
+  --brand-600: 59 59 240;
+  --brand-700: 46 44 208;
+  --brand-800: 38 36 168;
+  --brand-900: 32 31 133;
+  --brand-950: 20 19 82;
+  --accent: 46 44 208;
 
-  --shadow: 15 23 42;
+  /* 信号琥珀 #F0A01A：运行中 / 等待人工 */
+  --signal: 240 160 26;
+  --signal-ink: 150 92 0;
+  --signal-soft: 253 243 222;
 
-  /* 页面氛围光：克制的一层冷色渐晕，避免大片死白 */
-  --glow-1: 219 234 254;
-  --glow-2: 224 242 254;
+  --shadow: 21 23 28;
 }
 
 .dark {
   color-scheme: dark;
 
-  --canvas: 8 13 23;
-  --surface: 17 25 40;
-  --surface-muted: 22 32 50;
-  --surface-subtle: 28 40 60;
-  --surface-inset: 12 19 31;
-  /* 暗色下的品牌表面用深蓝底：与 canvas 有色相差异但不过亮 */
-  --surface-brand: 23 37 84;
-  --surface-brand-strong: 30 58 138;
+  --canvas: 14 15 19;
+  --surface: 22 24 30;
+  --surface-muted: 28 30 37;
+  --surface-subtle: 34 37 45;
+  --surface-inset: 17 18 23;
+  --surface-brand: 28 28 60;
+  --surface-brand-strong: 38 38 86;
 
-  --line: 34 46 66;
-  --line-strong: 51 66 90;
-  --line-subtle: 26 36 52;
+  --line: 38 41 50;
+  --line-strong: 56 60 72;
+  --line-subtle: 30 32 40;
 
-  --ink: 226 232 240;
-  --ink-soft: 203 213 225;
-  --ink-muted: 148 163 184;
-  /* 暗色下 faint 提亮到 slate-400，对深底 ~4.6:1 过 AA（原 slate-500 仅 3.7:1） */
-  --ink-faint: 148 163 184;
+  --ink: 234 236 241;
+  --ink-soft: 202 206 214;
+  --ink-muted: 156 162 174;
+  --ink-faint: 140 146 160;
+  --on-ink: 14 15 19;
 
-  /* 深色下：浅色调翻成深蓝底，实心按钮保持可读的饱和蓝 */
-  --brand-50: 15 30 58;
-  --brand-100: 17 38 74;
-  --brand-200: 23 51 98;
-  --brand-300: 43 85 150;
-  --brand-400: 96 165 250;
-  --brand-500: 59 130 246;
-  --brand-600: 37 99 235;
-  --brand-700: 29 78 216;
-  --brand-800: 30 64 175;
-  --brand-900: 30 58 138;
-  --brand-950: 23 37 84;
-  /* 深色下强调文字要提亮，否则深蓝字压在深底上看不清 */
-  --accent: 147 197 253;
+  --brand-50: 24 24 52;
+  --brand-100: 30 30 68;
+  --brand-200: 42 42 96;
+  --brand-300: 70 70 156;
+  --brand-400: 128 128 255;
+  --brand-500: 108 108 250;
+  --brand-600: 92 92 246;
+  --brand-700: 76 76 230;
+  --brand-800: 60 60 200;
+  --brand-900: 46 46 160;
+  --brand-950: 28 28 90;
+  --accent: 160 160 255;
+
+  --signal: 245 172 48;
+  --signal-ink: 250 196 100;
+  --signal-soft: 52 38 14;
 
   --shadow: 0 0 0;
-
-  --glow-1: 23 51 98;
-  --glow-2: 12 42 74;
 }
 
 /* ==========================================================================
@@ -146,7 +153,6 @@
   body {
     @apply bg-canvas font-sans text-[15px] leading-normal text-ink antialiased;
     font-variant-numeric: tabular-nums;
-    font-feature-settings: 'cv11' 1;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -158,13 +164,14 @@
     @apply tracking-tight text-ink;
   }
 
-  /* 页面主标题用展示字族的字距与字重，跟正文形成明确层级 */
+  /* 页面主标题用展示字族（Bricolage），跟正文形成明确层级 */
   h1 {
-    letter-spacing: -0.022em;
+    font-family: theme('fontFamily.display');
+    letter-spacing: -0.02em;
   }
 
   ::selection {
-    background-color: rgb(var(--brand-500) / 0.22);
+    background-color: rgb(var(--brand-500) / 0.2);
     color: rgb(var(--ink));
   }
 
@@ -288,7 +295,7 @@
    * 比正文更小、字距更开，用来在不加分割线的位置切分信息块。
    */
   .label-caps {
-    @apply text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-faint;
+    @apply text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint;
   }
 
   /* 大号指标数字：等宽数位 + 负字距，避免「1」左右留白把数字撑散 */
@@ -299,19 +306,59 @@
   }
 
   /**
-   * 页面氛围：极淡的冷色渐晕 + 24px 点阵网格，向下淡出。
-   * 用伪元素铺在布局底层，不参与滚动，也不干扰可读性。
+   * 页面氛围：「调度台」不要渐晕。保留类名兼容旧引用，只留一条
+   * 极淡的顶部 1px 高光线，避免大面积装饰。
    */
   .canvas-atmosphere {
+    background: none;
+  }
+
+  /* 信号琥珀的呼吸：运行中状态灯，只用 opacity，不抖动布局 */
+  .signal-breathe {
+    animation: signal-breathe 1.8s ease-in-out infinite;
+  }
+
+  @keyframes signal-breathe {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.35;
+    }
+  }
+
+  /* 细网格底：只给登录页的演示面板与空状态用 */
+  .grid-rule {
     background-image:
-      radial-gradient(58rem 32rem at 12% -12%, rgb(var(--glow-1) / 0.85), transparent 62%),
-      radial-gradient(48rem 28rem at 92% -6%, rgb(var(--glow-2) / 0.7), transparent 58%),
-      radial-gradient(circle at 1px 1px, rgb(var(--ink-faint) / 0.13) 1px, transparent 0);
-    background-size:
-      auto,
-      auto,
-      24px 24px;
-    mask-image: linear-gradient(to bottom, black 0%, black 62%, transparent 100%);
+      linear-gradient(rgb(var(--line) / 0.7) 1px, transparent 1px),
+      linear-gradient(90deg, rgb(var(--line) / 0.7) 1px, transparent 1px);
+    background-size: 32px 32px;
+  }
+
+  /* 工作流节点画布：20px 工程点阵底纹，随缩放/平移对齐 */
+  .canvas-dots {
+    background-image: radial-gradient(
+      circle at 1px 1px,
+      rgb(var(--ink-faint) / 0.28) 1px,
+      transparent 0
+    );
+    background-size: 20px 20px;
+  }
+
+  /* 工作流连线流动脉冲：执行中连线与拖拽虚线共用 */
+  .wire-flow {
+    stroke-dasharray: 6 6;
+    animation: wire-flow 0.75s linear infinite;
+  }
+
+  @keyframes wire-flow {
+    from {
+      stroke-dashoffset: 12;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
   }
 }
 

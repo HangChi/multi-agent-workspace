@@ -26,6 +26,14 @@ export default {
         },
         /** 品牌前景色：浅色下深蓝字，深色下浅蓝字 */
         accent: 'rgb(var(--accent) / <alpha-value>)',
+        /** 信号琥珀：运行中 / 等待人工——「现在要看」的唯一颜色 */
+        signal: {
+          DEFAULT: 'rgb(var(--signal) / <alpha-value>)',
+          ink: 'rgb(var(--signal-ink) / <alpha-value>)',
+          soft: 'rgb(var(--signal-soft) / <alpha-value>)',
+        },
+        /** 墨色实心块（主按钮、选中胶囊）上的前景色 */
+        'on-ink': 'rgb(var(--on-ink) / <alpha-value>)',
 
         /** 页面底色 */
         canvas: 'rgb(var(--canvas) / <alpha-value>)',
@@ -55,13 +63,11 @@ export default {
       },
       fontFamily: {
         /**
-         * 拉丁字形用自托管的 Instrument Sans（可变字重 400–700），
-         * 中文仍交给 PingFang / 微软雅黑——中文 Web 字体动辄几 MB，
-         * 而 CJK 的系统字形在各自平台上本就是最优解。
-         * 于是标题、数字、模型名、ID 有了辨识度，中文排版不降级。
+         * 正文：拉丁字形用自托管的 Hanken Grotesk（可变字重），
+         * 中文交给 PingFang / 微软雅黑——CJK 系统字形在各自平台上本就是最优解。
          */
         sans: [
-          '"Instrument Sans"',
+          '"Hanken Grotesk"',
           '-apple-system',
           'BlinkMacSystemFont',
           '"PingFang SC"',
@@ -70,12 +76,14 @@ export default {
           '"Noto Sans SC"',
           'sans-serif',
         ],
-        /** 数字/指标专用的拉丁展示字体（与正文同族，靠字重与字距拉开层级） */
+        /** 展示：Bricolage Grotesque，只给页面标题与指标大数字，克制使用 */
         display: [
-          '"Instrument Sans"',
+          '"Bricolage Grotesque"',
+          '"Hanken Grotesk"',
           '-apple-system',
           'BlinkMacSystemFont',
           '"PingFang SC"',
+          '"Microsoft YaHei"',
           'sans-serif',
         ],
         mono: [
@@ -104,7 +112,7 @@ export default {
         '2xs': ['0.6875rem', { lineHeight: '1rem' }],
         /** 页面主标题：主流工作台（Linear / Vercel）用 20px 而非 28px，
             标题抢戏会让内容区的信息密度显得更低 */
-        'page-title': ['1.25rem', { lineHeight: '1.75rem', letterSpacing: '-0.01em' }],
+        'page-title': ['1.375rem', { lineHeight: '1.75rem', letterSpacing: '-0.02em' }],
         'page-title-sm': ['1.125rem', { lineHeight: '1.625rem', letterSpacing: '-0.01em' }],
       },
       /**
@@ -116,24 +124,22 @@ export default {
        * - glow：品牌色光晕，只给主按钮与 hero 元素——纯灰阴影没有「品牌感」。
        */
       boxShadow: {
-        card: '0 1px 2px 0 rgb(var(--shadow) / 0.05), 0 4px 12px -4px rgb(var(--shadow) / 0.07)',
-        lift: '0 2px 4px 0 rgb(var(--shadow) / 0.05), 0 14px 32px -10px rgb(var(--shadow) / 0.14)',
-        /** 悬浮面板：更长的扩散、更低的透明度，避免「脏灰边」 */
-        panel:
-          '0 1px 2px 0 rgb(var(--shadow) / 0.04), 0 16px 40px -20px rgb(var(--shadow) / 0.22)',
-        pop: '0 24px 48px -24px rgb(var(--shadow) / 0.28), 0 8px 20px -12px rgb(var(--shadow) / 0.16)',
-        /** 品牌色光晕：主按钮的「彩色深度」，替代纯灰投影 */
-        glow: '0 1px 2px 0 rgb(var(--brand-800) / 0.28), 0 6px 16px -6px rgb(var(--brand-600) / 0.4), inset 0 1px 0 0 rgb(255 255 255 / 0.18)',
-        'btn-primary':
-          '0 1px 2px 0 rgb(var(--brand-800) / 0.24), inset 0 1px 0 0 rgb(255 255 255 / 0.16)',
-        field: 'inset 0 1px 2px 0 rgb(var(--shadow) / 0.04)',
-        /** 侧栏激活项的内发光，替代生硬的左边框 */
-        'nav-active': 'inset 0 1px 0 0 rgb(255 255 255 / 0.6), 0 1px 2px 0 rgb(var(--brand-800) / 0.08)',
+        /** 「调度台」：层级靠 1px 线与明度差，阴影只做极轻的接触影 */
+        card: '0 1px 0 0 rgb(var(--shadow) / 0.04)',
+        lift: '0 1px 2px 0 rgb(var(--shadow) / 0.06), 0 8px 20px -12px rgb(var(--shadow) / 0.18)',
+        panel: '0 1px 2px 0 rgb(var(--shadow) / 0.05), 0 12px 32px -16px rgb(var(--shadow) / 0.22)',
+        pop: '0 0 0 1px rgb(var(--shadow) / 0.04), 0 20px 48px -20px rgb(var(--shadow) / 0.32)',
+        /** 历史名：原品牌光晕，现退化为接触影（不再有彩色投影） */
+        glow: '0 1px 0 0 rgb(var(--shadow) / 0.08)',
+        'btn-primary': '0 1px 0 0 rgb(var(--shadow) / 0.08)',
+        field: 'none',
+        'nav-active': 'none',
       },
       borderRadius: {
-        xl: '0.875rem',
-        '2xl': '1.125rem',
-        '3xl': '1.5rem',
+        lg: '0.4375rem',
+        xl: '0.625rem',
+        '2xl': '0.875rem',
+        '3xl': '1.125rem',
       },
       /**
        * 全局层级（唯一真实来源）：
@@ -198,9 +204,9 @@ export default {
           '100%': { transform: 'translateX(100%)' },
         },
         'pulse-ring': {
-          '0%': { boxShadow: '0 0 0 0 rgb(16 185 129 / 0.45)' },
-          '70%': { boxShadow: '0 0 0 6px rgb(16 185 129 / 0)' },
-          '100%': { boxShadow: '0 0 0 0 rgb(16 185 129 / 0)' },
+          '0%': { boxShadow: '0 0 0 0 rgb(var(--signal) / 0.45)' },
+          '70%': { boxShadow: '0 0 0 6px rgb(var(--signal) / 0)' },
+          '100%': { boxShadow: '0 0 0 0 rgb(var(--signal) / 0)' },
         },
         indeterminate: {
           '0%': { transform: 'translateX(-100%)' },
