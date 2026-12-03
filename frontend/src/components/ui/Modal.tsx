@@ -63,7 +63,7 @@ export function Modal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-modal flex items-end justify-center overflow-y-auto bg-slate-900/45 p-0 backdrop-blur-[2px] animate-fade-in sm:items-center sm:p-6"
+      className="fixed inset-0 z-modal flex items-end justify-center overflow-y-auto backdrop-tint p-0 animate-fade-in sm:items-center sm:p-6"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
@@ -77,7 +77,7 @@ export function Modal({
         aria-describedby={description ? descId : undefined}
         tabIndex={-1}
         className={cn(
-          'relative w-full rounded-t-2xl bg-surface shadow-pop outline-none ring-1 ring-line/60 animate-pop-in',
+          'relative w-full rounded-t-2xl bg-surface shadow-pop outline-none ring-1 ring-line animate-pop-in',
           'max-h-[92vh] overflow-y-auto sm:rounded-2xl',
           SIZES[size]
         )}
@@ -94,7 +94,7 @@ export function Modal({
             {icon}
             <div className="min-w-0 flex-1 pr-8">
               {title && (
-                <h2 id={titleId} className="text-base font-semibold text-ink">
+                <h2 id={titleId} className="text-[15px] font-semibold text-ink">
                   {title}
                 </h2>
               )}

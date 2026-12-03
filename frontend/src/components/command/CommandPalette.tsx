@@ -289,27 +289,29 @@ export function CommandPalette({ open, onClose }: Props) {
                       onMouseEnter={() => setCursor(flatIndex)}
                       onClick={item.run}
                       className={cn(
-                        'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors',
-                        selected ? 'bg-brand-50 text-accent dark:bg-brand-500/10' : 'text-ink-soft'
+                        'flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left transition-colors',
+                        selected ? 'bg-surface-brand text-ink' : 'text-ink-soft'
                       )}
                     >
                       <Icon
                         name={item.icon}
                         className={cn(
                           'h-4 w-4 shrink-0',
-                          selected ? 'text-brand-500' : 'text-ink-faint'
+                          selected ? 'text-accent' : 'text-ink-faint'
                         )}
                       />
                       <span className="min-w-0 flex-1 truncate text-ui font-medium">
                         {item.label}
                       </span>
                       {item.hint && (
-                        <span className="shrink-0 max-w-[40%] truncate text-micro text-ink-faint">
+                        <span className="max-w-[40%] shrink-0 truncate font-mono text-micro text-ink-faint">
                           {item.hint}
                         </span>
                       )}
                       {selected && (
-                        <span className="shrink-0 text-micro font-medium text-brand-500">回车</span>
+                        <span className="shrink-0 font-mono text-micro font-medium text-accent">
+                          ↵
+                        </span>
                       )}
                     </button>
                   )

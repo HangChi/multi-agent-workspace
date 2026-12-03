@@ -27,10 +27,10 @@ const PADDINGS = {
 } as const
 
 const TONES = {
-  white: 'border-line/80 bg-surface',
-  slate: 'border-line/80 bg-surface-muted',
-  amber: 'border-amber-200 bg-amber-50/60 dark:border-amber-500/25 dark:bg-amber-500/10',
-  dark: 'border-line-strong/80 bg-[#060b14]',
+  white: 'border-line bg-surface',
+  slate: 'border-line bg-surface-muted',
+  amber: 'border-signal/35 bg-signal-soft/70',
+  dark: 'border-[#262932] bg-[#0E0F13]',
   none: 'border-transparent bg-transparent',
 } as const
 
@@ -50,7 +50,7 @@ export function Card({
         TONES[tone],
         PADDINGS[padding],
         interactive &&
-          'transition-[box-shadow,border-color,transform] duration-200 ease-out-expo hover:-translate-y-0.5 hover:border-line-strong hover:shadow-lift',
+          'transition-[box-shadow,border-color] duration-150 ease-out hover:border-ink-faint/50 hover:shadow-lift',
         className
       )}
     >
@@ -111,15 +111,15 @@ export function IconTile({
   size?: 'sm' | 'md' | 'lg'
   className?: string
 }) {
+  // 「调度台」：图标底板统一中性，只让图标本身带一点色相——
+  // 此前每个区块一种彩色底板，页面像一盒彩笔。
   const tones = {
-    brand: 'bg-brand-50 text-accent ring-brand-100',
-    slate: 'bg-surface-subtle text-ink-muted ring-line/70',
-    sky: 'bg-sky-50 text-sky-600 ring-sky-100 dark:bg-sky-500/10 dark:text-sky-300 dark:ring-sky-500/25',
-    emerald:
-      'bg-emerald-50 text-emerald-600 ring-emerald-100 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-500/25',
-    amber:
-      'bg-amber-50 text-amber-600 ring-amber-100 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/25',
-    rose: 'bg-rose-50 text-rose-600 ring-rose-100 dark:bg-rose-500/10 dark:text-rose-300 dark:ring-rose-500/25',
+    brand: 'bg-brand-50 text-accent ring-brand-200/60',
+    slate: 'bg-surface-muted text-ink-muted ring-line',
+    sky: 'bg-surface-muted text-sky-700 ring-line dark:text-sky-300',
+    emerald: 'bg-surface-muted text-emerald-700 ring-line dark:text-emerald-300',
+    amber: 'bg-signal-soft text-signal-ink ring-signal/30',
+    rose: 'bg-surface-muted text-rose-600 ring-line dark:text-rose-300',
   } as const
   const sizes = {
     sm: 'h-7 w-7 rounded-lg',

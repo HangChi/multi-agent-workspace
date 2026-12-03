@@ -24,7 +24,7 @@ export function SettingsLayout() {
   return (
     <div className="flex flex-col gap-5 lg:flex-row lg:gap-8">
       <aside className="lg:w-56 lg:shrink-0">
-        <div className="lg:sticky lg:top-[5.25rem]">
+        <div className="lg:sticky lg:top-[4.5rem]">
           <p className="label-caps mb-2 hidden px-2.5 lg:block">设置</p>
 
           {/* 桌面：竖向列表。条目只放标题——描述文字统一由下方的
@@ -41,8 +41,8 @@ export function SettingsLayout() {
                     'group relative flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] transition-all duration-150',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 focus-visible:ring-offset-2',
                     isActive
-                      ? 'bg-surface-brand font-semibold text-accent ring-1 ring-inset ring-brand-200/60 dark:ring-brand-500/20'
-                      : 'text-ink-soft hover:bg-surface/70 hover:text-ink'
+                      ? 'bg-surface font-semibold text-ink ring-1 ring-inset ring-line'
+                      : 'text-ink-muted hover:bg-ink/[0.04] hover:text-ink'
                   )
                 }
               >
@@ -51,14 +51,14 @@ export function SettingsLayout() {
                     {isActive && (
                       <span
                         aria-hidden="true"
-                        className="absolute inset-y-1.5 left-0 w-0.5 rounded-full bg-gradient-to-b from-brand-400 to-brand-600"
+                        className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-brand-600"
                       />
                     )}
                     <Icon
                       name={item.icon}
                       className={cn(
                         'h-4 w-4 shrink-0',
-                        isActive ? 'text-brand-600 dark:text-brand-300' : 'text-ink-faint'
+                        isActive ? 'text-ink' : 'text-ink-faint'
                       )}
                     />
                     <span className="min-w-0 truncate text-ui font-medium">{item.label}</span>
@@ -80,10 +80,10 @@ export function SettingsLayout() {
                   to={item.to}
                   className={({ isActive }) =>
                     cn(
-                      'inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-ui font-medium transition-colors',
+                      'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-ui font-medium transition-colors',
                       'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45',
                       isActive
-                        ? 'border-brand-200 bg-brand-50 text-accent'
+                        ? 'border-ink bg-ink text-on-ink'
                         : 'border-line bg-surface text-ink-soft'
                     )
                   }

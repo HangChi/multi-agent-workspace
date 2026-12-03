@@ -72,7 +72,7 @@ export function SegmentedControl<T extends string>({
       aria-label={ariaLabel}
       onKeyDown={onKeyDown}
       className={cn(
-        'inline-flex items-center gap-0.5 rounded-lg border border-line bg-surface-subtle/80 p-0.5',
+        'inline-flex items-center gap-0.5 rounded-lg bg-surface-subtle p-0.5',
         className
       )}
     >
@@ -87,10 +87,10 @@ export function SegmentedControl<T extends string>({
             tabIndex={active ? 0 : -1}
             onClick={() => onChange(opt.value)}
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-[7px] px-2.5 py-1 text-xs font-medium transition-all duration-150',
+              'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-150',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40',
               active
-                ? 'bg-surface text-accent shadow-sm ring-1 ring-line/60'
+                ? 'bg-surface text-ink shadow-[0_1px_2px_rgb(var(--shadow)/0.08)] ring-1 ring-line'
                 : 'text-ink-muted hover:text-ink'
             )}
           >
@@ -160,7 +160,7 @@ export function OptionCards<T extends string>({
               'group relative flex items-start gap-2.5 rounded-lg border p-3 text-left transition-all duration-150',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40 focus-visible:ring-offset-1',
               active
-                ? 'border-brand-400 bg-brand-50/70 ring-1 ring-brand-500/20'
+                ? 'border-brand-600 bg-surface-brand ring-1 ring-brand-600/30'
                 : 'border-line bg-surface hover:border-line-strong hover:bg-surface-muted'
             )}
           >

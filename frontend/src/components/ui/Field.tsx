@@ -35,7 +35,7 @@ interface FieldExtras {
 }
 
 const CONTROL_BASE =
-  'w-full rounded-lg border bg-surface text-sm text-ink shadow-field outline-none ' +
+  'w-full rounded-lg border bg-surface text-ui text-ink outline-none ' +
   'transition-[border-color,box-shadow,background-color] duration-150 ' +
   'placeholder:text-ink-faint disabled:cursor-not-allowed disabled:border-line ' +
   'disabled:bg-surface-muted disabled:text-ink-faint disabled:shadow-none'
@@ -43,12 +43,12 @@ const CONTROL_BASE =
 function controlTone(error?: string | null) {
   return error
     ? 'border-rose-300 bg-rose-50/40 focus:border-rose-500 focus:ring-4 focus:ring-rose-500/10 dark:border-rose-500/40 dark:bg-rose-500/10 dark:focus:ring-rose-500/15'
-    : 'border-line-strong hover:border-ink-faint focus:border-brand-500 focus:ring-4 focus:ring-brand-500/10'
+    : 'border-line-strong hover:border-ink-faint/70 focus:border-brand-600 focus:ring-[3px] focus:ring-brand-500/15'
 }
 
 const HEIGHTS = {
-  sm: 'h-9 px-2.5 text-ui',
-  md: 'h-10 px-3',
+  sm: 'h-8 px-2.5 text-ui',
+  md: 'h-9 px-3',
 } as const
 
 function FieldShell({

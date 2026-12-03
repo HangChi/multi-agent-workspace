@@ -5,6 +5,9 @@
  * 几乎全是宽内容页面（看板 / 列表 / 表格），横栏能把宽度还给内容；
  * 同时模块已靠「设置」收敛成 5 个入口，横栏不会再出现 8 项挤一排的老问题。
  *
+ * 2026-12 「调度台」焕新：去掉氛围渐晕与页脚——页脚只有一行产品名，
+ * 与顶栏重复；版本信息在设置 → 通用设置。
+ *
  * 右上角不放「系统正常」pill（无探活背书、且与设置里的信息重复），
  * 只保留 ⌘K、明/暗切换、个人菜单；版本号在设置 → 通用设置。
  */
@@ -21,12 +24,6 @@ export function AppLayout() {
 
   return (
     <div className="relative flex min-h-screen flex-col bg-canvas">
-      {/* 氛围层：固定不滚动，只在首屏上方淡出，给白卡片一个不扁平的落点 */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 top-0 h-[30rem] canvas-atmosphere"
-      />
-
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-skip focus:rounded-lg focus:bg-brand-600 focus:px-4 focus:py-2.5 focus:text-sm focus:font-medium focus:text-white"
@@ -46,11 +43,6 @@ export function AppLayout() {
         </ContentShell>
       </main>
 
-      <footer className="mt-auto border-t border-line/60">
-        <ContentShell className="py-4 text-micro text-ink-faint">
-          Agent 工作台 · 内部协作平台
-        </ContentShell>
-      </footer>
     </div>
   )
 }

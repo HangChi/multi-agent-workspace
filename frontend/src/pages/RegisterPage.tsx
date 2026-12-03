@@ -18,12 +18,12 @@ import { cn } from '../components/ui/cn'
 import { hasFinePointer } from '../utils/platform'
 import { isEmail } from '../utils/validation'
 
-const STRENGTH_STYLE = ['bg-line', 'bg-rose-400', 'bg-amber-400', 'bg-emerald-500']
+const STRENGTH_STYLE = ['bg-line', 'bg-rose-500', 'bg-signal', 'bg-emerald-500']
 const STRENGTH_LABEL = ['', '偏弱', '中等', '较强']
 const STRENGTH_TEXT = [
   '',
   'text-rose-700 dark:text-rose-400',
-  'text-amber-700 dark:text-amber-400',
+  'text-signal-ink',
   'text-emerald-700 dark:text-emerald-400',
 ]
 

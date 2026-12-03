@@ -178,7 +178,7 @@ export function NotificationBell() {
               // role=status：新通知到达时读屏能播报（aria-label 放 generic
               // 角色上多数读屏忽略，不可访问名称改由 trigger 承担）
               role="status"
-              className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand-600 px-1 text-micro font-semibold tabular-nums text-white"
+              className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-signal px-1 font-mono text-[10px] font-semibold tabular-nums text-ink"
             >
               {unread > 99 ? '99+' : unread}
             </span>
@@ -194,7 +194,7 @@ export function NotificationBell() {
             role="menuitem"
             onClick={() => void markAll()}
             disabled={marking}
-            className="rounded px-1.5 py-0.5 text-xs font-medium text-accent transition-colors hover:bg-surface-subtle disabled:text-ink-faint"
+            className="rounded px-1.5 py-0.5 text-xs font-medium text-accent transition-colors hover:bg-ink/[0.05] disabled:text-ink-faint"
           >
             {marking ? '处理中…' : '全部已读'}
           </button>

@@ -38,7 +38,7 @@ const TONE: Record<ToastTone, { icon: IconName; iconClass: string; bar: string }
     iconClass: 'text-rose-600 dark:text-rose-400',
     bar: 'bg-rose-500',
   },
-  info: { icon: 'info', iconClass: 'text-accent', bar: 'bg-brand-500' },
+  info: { icon: 'info', iconClass: 'text-accent', bar: 'bg-brand-600' },
 }
 
 /** 停留时长：错误消息要留足阅读时间（含重试操作） */
@@ -110,7 +110,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           return (
             <div
               key={item.id}
-              className="pointer-events-auto relative flex items-start gap-2.5 overflow-hidden rounded-xl border border-line/90 bg-surface p-3 pr-9 shadow-pop animate-slide-in-right"
+              className="pointer-events-auto relative flex items-start gap-2.5 overflow-hidden rounded-xl border border-line bg-surface p-3 pr-9 shadow-pop animate-slide-in-right"
             >
               <span className={cn('absolute inset-y-0 left-0 w-0.5', tone.bar)} />
               <Icon
@@ -129,7 +129,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 type="button"
                 aria-label="关闭提示"
                 onClick={() => dismiss(item.id)}
-                className="absolute right-2 top-2 rounded-md p-1 text-ink-faint transition-colors hover:bg-surface-subtle hover:text-ink-soft"
+                className="absolute right-2 top-2 rounded-md p-1 text-ink-faint transition-colors hover:bg-ink/[0.06] hover:text-ink-soft"
               >
                 <Icon name="x" className="h-3.5 w-3.5" />
               </button>

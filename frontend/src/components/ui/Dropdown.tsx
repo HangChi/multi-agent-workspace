@@ -133,7 +133,7 @@ export function Dropdown({
             triggerRef.current?.focus()
           }}
           className={cn(
-            'absolute z-dropdown min-w-[12rem] rounded-xl border border-line bg-surface p-1.5 shadow-pop animate-pop-in',
+            'absolute z-dropdown min-w-[12rem] rounded-xl border border-line bg-surface p-1 shadow-pop animate-pop-in',
             placement === 'top' ? 'bottom-full mb-2' : 'top-full mt-2',
             align === 'end' ? 'right-0' : 'left-0',
             panelClassName
@@ -165,10 +165,10 @@ export function DropdownItem({
       role="menuitem"
       onClick={onClick}
       className={cn(
-        'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors',
+        'flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-ui transition-colors',
         tone === 'danger'
           ? 'text-rose-600 hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-500/15'
-          : 'text-ink-soft hover:bg-surface-subtle'
+          : 'text-ink-soft hover:bg-ink/[0.05] hover:text-ink'
       )}
     >
       {icon && <Icon name={icon} className="h-4 w-4 shrink-0 opacity-80" />}
@@ -185,5 +185,5 @@ export function DropdownItem({
 }
 
 export function DropdownSeparator() {
-  return <div className="my-1 h-px bg-surface-subtle" />
+  return <div className="-mx-1 my-1 h-px bg-line-subtle" />
 }

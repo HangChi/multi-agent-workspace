@@ -28,31 +28,31 @@ const BASE =
   'focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:cursor-not-allowed disabled:opacity-50'
 
 const VARIANTS: Record<ButtonVariant, string> = {
-  // 渐变底 + 品牌光晕：实心蓝太平，加一层从 brand-500 到 brand-600 的
-  // 微渐变和彩色投影，按钮立刻有「质感」（对齐 Stripe / Linear 的主按钮）
+  // 「调度台」主按钮：墨色实心。品牌群青只留给选中 / 焦点 / 链接，
+  // 主操作靠明度（全页最深的块）而不是彩色渐变来突出。
   primary:
-    'border border-brand-700/25 bg-gradient-to-b from-brand-500 to-brand-600 text-white shadow-glow hover:from-brand-600 hover:to-brand-700 hover:shadow-lift active:from-brand-700 active:to-brand-800',
+    'border border-ink bg-ink text-on-ink shadow-btn-primary hover:bg-ink-soft hover:border-ink-soft active:bg-ink',
   secondary:
-    'border border-line-strong bg-surface text-ink-soft shadow-card hover:border-line-strong hover:bg-surface-muted active:bg-surface-subtle',
+    'border border-line-strong bg-surface text-ink shadow-card hover:border-ink-faint/60 hover:bg-surface-muted active:bg-surface-subtle',
   outline:
-    'border border-brand-200 bg-brand-50/70 text-accent hover:border-brand-300 hover:bg-brand-50 active:bg-brand-100',
+    'border border-brand-300/70 bg-transparent text-accent hover:border-brand-400 hover:bg-brand-50 active:bg-brand-100',
   ghost:
-    'border border-transparent text-ink-soft hover:bg-surface-subtle hover:text-ink active:bg-line/70',
+    'border border-transparent text-ink-soft hover:bg-ink/[0.06] hover:text-ink active:bg-ink/10',
   danger:
-    'border border-rose-700/25 bg-gradient-to-b from-rose-500 to-rose-600 text-white shadow-sm hover:from-rose-600 hover:to-rose-700 active:from-rose-700 active:to-rose-800',
+    'border border-rose-700 bg-rose-600 text-white hover:bg-rose-700 active:bg-rose-800',
   success:
-    'border border-emerald-700/25 bg-gradient-to-b from-emerald-500 to-emerald-600 text-white shadow-sm hover:from-emerald-600 hover:to-emerald-700 active:from-emerald-700 active:to-emerald-800',
+    'border border-emerald-700 bg-emerald-600 text-white hover:bg-emerald-700 active:bg-emerald-800',
   warning:
-    'border border-amber-600/25 bg-gradient-to-b from-amber-400 to-amber-500 text-white shadow-sm hover:from-amber-500 hover:to-amber-600 active:from-amber-600 active:to-amber-700',
+    'border border-signal-ink/40 bg-signal text-ink hover:brightness-95 active:brightness-90 dark:text-on-ink',
   link: 'border border-transparent px-0 text-accent underline-offset-4 hover:text-accent hover:underline',
 }
 
 const SIZES: Record<ButtonSize, string> = {
   xs: 'h-7 rounded-md px-2 text-xs',
   // 36px 是「鼠标友好 + 触屏可点」的折中下限；移动端主操作一律用 md/lg（40/44px）
-  sm: 'h-9 rounded-lg px-3 text-ui',
-  md: 'h-10 rounded-lg px-4 text-sm',
-  lg: 'h-11 rounded-xl px-5 text-sm',
+  sm: 'h-8 rounded-lg px-3 text-ui',
+  md: 'h-9 rounded-lg px-3.5 text-ui',
+  lg: 'h-11 rounded-lg px-5 text-sm',
 }
 
 const ICON_SIZES: Record<ButtonSize, string> = {
@@ -149,9 +149,9 @@ const ICON_BTN_SIZES = {
 } as const
 
 const ICON_BTN_VARIANTS = {
-  ghost: 'text-ink-muted hover:bg-surface-subtle hover:text-ink',
+  ghost: 'text-ink-muted hover:bg-ink/[0.06] hover:text-ink',
   secondary:
-    'border border-line-strong bg-surface text-ink-muted hover:border-ink-faint hover:text-ink',
+    'border border-line-strong bg-surface text-ink-muted hover:border-ink-faint/60 hover:text-ink',
   danger:
     'text-ink-muted hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-300',
 } as const

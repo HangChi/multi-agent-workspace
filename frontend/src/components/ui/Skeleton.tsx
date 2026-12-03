@@ -15,7 +15,7 @@ export function Skeleton({ className }: { className?: string }) {
     <div
       aria-hidden="true"
       className={cn(
-        'relative overflow-hidden rounded-md bg-line-strong/50',
+        'relative overflow-hidden rounded-md bg-ink/[0.07]',
         className ?? 'h-4 w-full'
       )}
     >
@@ -45,7 +45,7 @@ export function SkeletonGroup({
 /** 卡片列表骨架：与真实卡片同高，切换时不闪。 */
 export function CardSkeleton({ lines = 2 }: { lines?: number }) {
   return (
-    <div className="rounded-xl border border-line/90 bg-surface p-4 shadow-card">
+    <div className="rounded-xl border border-line bg-surface p-4">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0 flex-1 space-y-2.5">
           <div className="flex items-center gap-2">

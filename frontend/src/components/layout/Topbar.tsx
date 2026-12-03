@@ -49,13 +49,14 @@ const ROLE_TONE: Record<string, BadgeTone> = {
 
 function navClass({ isActive }: { isActive: boolean }) {
   return cn(
-    'inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-ui font-medium transition-all duration-150',
-    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 focus-visible:ring-offset-2',
+    // 「调度台」：激活态 = 墨色字 + 贴住顶栏底边的 2px 群青轨。
+    // 不再用浅蓝底块——选中靠位置与一条线表达，顶栏保持一片安静。
+    'relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-ui font-medium transition-colors duration-150',
+    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45',
+    "after:pointer-events-none after:absolute after:inset-x-2.5 after:-bottom-2 after:h-0.5 after:rounded-full after:content-['']",
     isActive
-      ? // 激活态：品牌淡蓝底 + 深蓝字 + 内描边。三件套一起才像「选中的标签」，
-        // 只有文字变色在白底上几乎看不出来
-        'bg-surface-brand text-accent ring-1 ring-inset ring-brand-200/70 dark:ring-brand-500/25'
-      : 'text-ink-soft hover:bg-surface-subtle hover:text-ink'
+      ? 'text-ink after:bg-brand-600'
+      : 'text-ink-muted hover:bg-ink/[0.05] hover:text-ink after:bg-transparent'
   )
 }
 
@@ -69,23 +70,25 @@ export function Topbar() {
   return (
     // 白底顶栏压在灰蓝画布上：明度差给页面「建立了结构」，
     // 此前顶栏与内容同色（canvas/85），页面像一块没有框架的平板
-    <header className="sticky top-0 z-header border-b border-line/80 bg-surface/85 backdrop-blur-xl">
-      <div className="mx-auto flex h-14 w-full max-w-[1560px] items-center gap-2 px-3 sm:gap-3 sm:px-6 lg:px-8">
+    <header className="sticky top-0 z-header border-b border-line bg-surface/90 backdrop-blur-md">
+      <div className="mx-auto flex h-12 w-full max-w-[1560px] items-center gap-2 px-3 sm:gap-3 sm:px-6 lg:px-8">
         <Link
           to="/"
           className="flex shrink-0 items-center gap-2 rounded-lg pr-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 focus-visible:ring-offset-2"
         >
-          <LogoMark size={26} title="" />
-          <span className="hidden text-body font-semibold tracking-tight text-ink sm:block">
+          <LogoMark size={24} title="" />
+          <span className="hidden font-display text-body font-semibold tracking-tight text-ink sm:block">
             Agent 工作台
           </span>
         </Link>
+
+        <span aria-hidden="true" className="mx-1 hidden h-5 w-px bg-line md:block" />
 
         {/* 桌面横向导航：只放业务入口，设置走头像菜单（见下方账号菜单） */}
         <nav className="hidden items-center gap-0.5 md:flex" aria-label="主导航">
           {mainItems.map((item) => (
             <NavLink key={item.to} to={item.to} end={item.end} className={navClass}>
-              <Icon name={item.icon} className="h-3.5 w-3.5 opacity-80" />
+              <Icon name={item.icon} className="h-3.5 w-3.5 opacity-70" />
               {item.shortLabel ?? item.label}
             </NavLink>
           ))}
@@ -98,7 +101,7 @@ export function Topbar() {
             type="button"
             onClick={toggle}
             aria-label="打开命令面板"
-            className="inline-flex h-9 shrink-0 items-center justify-center rounded-lg border border-line bg-surface px-2 text-ink-faint shadow-card transition-colors hover:border-line-strong hover:text-ink-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 sm:hidden"
+            className="inline-flex h-8 shrink-0 items-center justify-center rounded-lg border border-line bg-surface-muted px-2 text-ink-faint transition-colors hover:border-line-strong hover:text-ink-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 sm:hidden"
           >
             <Icon name="search" className="h-3.5 w-3.5" />
           </button>
@@ -106,11 +109,11 @@ export function Topbar() {
             type="button"
             onClick={toggle}
             aria-label="打开命令面板"
-            className="hidden h-9 items-center gap-2 rounded-lg border border-line bg-surface pl-2.5 pr-2 text-ui text-ink-faint shadow-card transition-colors hover:border-line-strong hover:text-ink-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 sm:flex"
+            className="hidden h-8 items-center gap-2 rounded-lg border border-line bg-surface-muted pl-2.5 pr-1.5 text-ui text-ink-faint transition-colors hover:border-line-strong hover:text-ink-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 sm:flex"
           >
             <Icon name="search" className="h-3.5 w-3.5" />
             <span className="w-20 text-left lg:w-24">搜索或跳转…</span>
-            <kbd className="rounded border border-line bg-surface-muted px-1 py-0.5 text-2xs font-medium">
+            <kbd className="rounded border border-line bg-surface px-1 py-px font-mono text-2xs font-medium">
               {modCombo('K')}
             </kbd>
           </button>
@@ -124,10 +127,10 @@ export function Topbar() {
           <Dropdown
             ariaLabel="个人菜单"
             panelClassName="w-64"
-            triggerClassName="py-1 pl-1 pr-1.5 hover:bg-surface-subtle"
+            triggerClassName="py-0.5 pl-0.5 pr-1.5 hover:bg-ink/[0.05]"
             trigger={
               <>
-                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-brand-500 to-brand-700 text-2xs font-semibold text-white">
+                <span className="flex h-7 w-7 items-center justify-center rounded-full bg-ink font-mono text-2xs font-semibold text-on-ink">
                   {initial}
                 </span>
                 <Icon name="chevron-down" className="hidden h-3.5 w-3.5 text-ink-faint sm:block" />
@@ -165,12 +168,12 @@ export function Topbar() {
       {/* 移动端：第二行可横向滚动的导航（右侧渐隐提示还能滑） */}
       <div className="relative border-t border-line-subtle md:hidden">
         <nav
-          className="scrollbar-none flex items-center gap-1 overflow-x-auto px-3 py-1.5"
+          className="scrollbar-none flex items-center gap-1 overflow-x-auto px-3 py-2"
           aria-label="主导航（移动端）"
         >
           {mainItems.map((item) => (
             <NavLink key={item.to} to={item.to} end={item.end} className={navClass}>
-              <Icon name={item.icon} className="h-3.5 w-3.5 opacity-80" />
+              <Icon name={item.icon} className="h-3.5 w-3.5 opacity-70" />
               {item.shortLabel ?? item.label}
             </NavLink>
           ))}
@@ -194,7 +197,7 @@ export function ContentShell({
 }) {
   return (
     <div
-      className={cn('mx-auto w-full max-w-[1560px] px-4 py-6 sm:px-6 sm:py-7 lg:px-8', className)}
+      className={cn('mx-auto w-full max-w-[1560px] px-4 py-5 sm:px-6 sm:py-6 lg:px-8', className)}
     >
       {children}
     </div>

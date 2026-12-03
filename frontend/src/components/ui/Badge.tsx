@@ -11,16 +11,16 @@ export type BadgeTone = 'slate' | 'brand' | 'sky' | 'emerald' | 'amber' | 'rose'
  * 深色主题换成「500/10 底 + 300 字」，否则浅底会刺眼、深字会看不清。
  */
 const TONES: Record<BadgeTone, string> = {
-  slate: 'bg-surface-subtle text-ink-soft ring-line/70',
-  brand: 'bg-brand-50 text-accent ring-brand-200/70',
-  sky: 'bg-sky-50 text-sky-700 ring-sky-200/70 dark:bg-sky-500/10 dark:text-sky-300 dark:ring-sky-500/25',
+  slate: 'bg-ink/[0.06] text-ink-soft ring-transparent',
+  brand: 'bg-brand-50 text-accent ring-brand-200/60',
+  sky: 'bg-sky-50 text-sky-800 ring-sky-200/60 dark:bg-sky-500/10 dark:text-sky-300 dark:ring-sky-500/20',
   emerald:
-    'bg-emerald-50 text-emerald-700 ring-emerald-200/70 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-500/25',
-  amber:
-    'bg-amber-50 text-amber-700 ring-amber-200/70 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/25',
-  rose: 'bg-rose-50 text-rose-700 ring-rose-200/70 dark:bg-rose-500/10 dark:text-rose-300 dark:ring-rose-500/25',
+    'bg-emerald-50 text-emerald-800 ring-emerald-200/60 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-500/20',
+  // amber = 信号琥珀：运行中 / 等待人工
+  amber: 'bg-signal-soft text-signal-ink ring-signal/30',
+  rose: 'bg-rose-50 text-rose-700 ring-rose-200/60 dark:bg-rose-500/10 dark:text-rose-300 dark:ring-rose-500/20',
   orange:
-    'bg-orange-50 text-orange-700 ring-orange-200/70 dark:bg-orange-500/10 dark:text-orange-300 dark:ring-orange-500/25',
+    'bg-orange-50 text-orange-800 ring-orange-200/60 dark:bg-orange-500/10 dark:text-orange-300 dark:ring-orange-500/20',
 }
 
 const DOTS: Record<BadgeTone, string> = {
@@ -28,7 +28,7 @@ const DOTS: Record<BadgeTone, string> = {
   brand: 'bg-brand-500',
   sky: 'bg-sky-500',
   emerald: 'bg-emerald-500',
-  amber: 'bg-amber-500',
+  amber: 'bg-signal',
   rose: 'bg-rose-500',
   orange: 'bg-orange-500',
 }
@@ -55,20 +55,17 @@ export function Badge({
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full font-medium ring-1 ring-inset',
-        size === 'sm' ? 'px-2 py-0.5 text-xs' : 'px-2.5 py-1 text-ui',
+        'inline-flex items-center gap-1.5 whitespace-nowrap rounded-[5px] font-medium ring-1 ring-inset',
+        size === 'sm' ? 'px-1.5 py-px text-xs' : 'px-2 py-0.5 text-ui',
         TONES[tone],
         className
       )}
     >
       {dot && (
         <span className="relative flex h-1.5 w-1.5 shrink-0">
-          {pulse && (
-            <span
-              className={cn('absolute inset-0 animate-ping rounded-full opacity-70', DOTS[tone])}
-            />
-          )}
-          <span className={cn('relative h-1.5 w-1.5 rounded-full', DOTS[tone])} />
+          <span
+            className={cn('relative h-1.5 w-1.5 rounded-full', DOTS[tone], pulse && 'signal-breathe')}
+          />
         </span>
       )}
       {children}
