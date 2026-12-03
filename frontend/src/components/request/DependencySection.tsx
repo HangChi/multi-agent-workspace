@@ -141,7 +141,7 @@ export function DependencySection({ requestId, blocked, dependencies, onChanged 
       </div>
 
       {blocked && (
-        <p className="flex items-start gap-1.5 rounded-lg bg-amber-50 px-2.5 py-2 text-xs text-amber-700 ring-1 ring-inset ring-amber-200/70 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/25">
+        <p className="flex items-start gap-1.5 rounded-lg bg-signal-soft px-2.5 py-2 text-xs text-signal-ink ring-1 ring-inset ring-signal/30">
           <Icon name="alert-triangle" className="mt-px h-3.5 w-3.5 shrink-0" />有 {unmet.length}{' '}
           个前置未完成，暂不能分配执行；前置全部完成后会收到通知。
         </p>
@@ -159,7 +159,7 @@ export function DependencySection({ requestId, blocked, dependencies, onChanged 
                 className={
                   dep.terminal
                     ? 'h-3.5 w-3.5 shrink-0 text-emerald-500'
-                    : 'h-3.5 w-3.5 shrink-0 text-amber-500'
+                    : 'h-3.5 w-3.5 shrink-0 text-signal'
                 }
               />
               <span className="min-w-0 flex-1 truncate text-ui text-ink-soft">{dep.title}</span>
@@ -315,7 +315,7 @@ function DependencyChain({ requestId }: { requestId: string }) {
           )}
         </p>
         {graph?.truncated && (
-          <span className="text-xs text-amber-600">节点过多，仅显示前 {graph.nodes.length} 条</span>
+          <span className="text-xs text-signal-ink">节点过多，仅显示前 {graph.nodes.length} 条</span>
         )}
       </div>
 

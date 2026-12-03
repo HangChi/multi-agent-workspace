@@ -34,14 +34,13 @@ export function ExternalToolInvocationCard({ invocation }: { invocation: Externa
   // running 时后端还没有 duration，显示「0 ms」是误导——改成「进行中」
   const running = invocation.status === 'running'
   return (
-    <Card className="border-brand-200/70 bg-brand-50/30 dark:border-brand-500/25 dark:bg-brand-500/5">
+    <Card className="border-l-[3px] border-l-brand-600">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm font-semibold text-ink">外部工具调用</span>
-        <Badge tone={failed ? 'amber' : 'emerald'} dot>
+        <Badge tone={failed ? 'amber' : 'emerald'} dot pulse={running}>
           {STATUS_LABEL[invocation.status] ?? invocation.status}
         </Badge>
-        {/* 时间戳：步骤有时间而工具调用没有，时间线对不齐 */}
-        <span className="ml-auto flex items-center gap-2 text-micro tabular-nums text-ink-faint">
+        <span className="ml-auto flex items-center gap-2 font-mono text-micro tabular-nums text-ink-faint">
           {new Date(invocation.created_at).toLocaleTimeString('zh-CN')}
           {!running && <span>{invocation.duration_ms} ms</span>}
         </span>
@@ -49,8 +48,8 @@ export function ExternalToolInvocationCard({ invocation }: { invocation: Externa
       <p className="mt-2 truncate font-mono text-xs text-ink-soft" title={invocation.stable_name}>
         {invocation.server_name} / {invocation.tool_name} · v{invocation.version}
       </p>
-      <div className="mt-2 flex flex-wrap gap-1.5 text-micro text-ink-muted">
-        <Badge tone="sky">{invocation.stable_name}</Badge>
+      <div className="mt-2 flex flex-wrap gap-1.5 font-mono text-micro text-ink-muted">
+        <Badge tone="brand">{invocation.stable_name}</Badge>
         {invocation.error_category && <Badge tone="rose">{invocation.error_category}</Badge>}
         {invocation.result_truncated && <Badge tone="orange">输出已截断</Badge>}
       </div>

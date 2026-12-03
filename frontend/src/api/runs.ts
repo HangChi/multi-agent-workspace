@@ -259,6 +259,53 @@ export interface RunDetail {
   external_tool_invocations?: RunExternalToolInvocation[]
 }
 
+export interface RunSummary {
+  id: string
+  request_id: string
+  request_title: string
+  request_priority: 'high' | 'normal' | 'low'
+  parent_run_id: string | null
+  owner_id: string
+  assignee_type: 'agent' | 'group'
+  assignee_id: string
+  strategy: 'direct' | 'fan_out' | 'pipeline' | 'router'
+  sequence: number
+  status: RunStatus
+  current_step: number
+  attempt: number
+  next_retry_at: string | null
+  error: string | null
+  cost_cents: number
+  cost_micros?: number
+  started_at: string | null
+  finished_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface RunSummaryList {
+  items: RunSummary[]
+  total: number
+}
+
+/** 工作流节点画布用的轻量运行列表。 */
+export async function fetchRuns(params?: {
+  assignee_id?: string
+  status?: RunStatus
+  project_id?: string | null
+  limit?: number
+}): Promise<RunSummaryList> {
+  const { data } = await apiClient.get<RunSummaryList>('/runs', {
+    params: {
+      assignee_id: params?.assignee_id,
+      status: params?.status,
+      project_id: params?.project_id ?? undefined,
+      limit: params?.limit ?? 100,
+    },
+  })
+  return data
+}
+
 /** 运行详情。 */
 export async function fetchRun(id: string): Promise<RunDetail> {
   const { data } = await apiClient.get<RunDetail>(`/runs/${id}`)

@@ -22,7 +22,7 @@ interface StatusMeta {
 
 const BASE: Record<RunStatus, StatusMeta> = {
   queued: { label: '排队中', tone: 'slate' },
-  running: { label: '执行中', tone: 'sky' },
+  running: { label: '执行中', tone: 'amber' },
   needs_input: { label: '等待输入', tone: 'amber' },
   // 006：瞬时失败后的等待态。琥珀色，与 failed 的玫红明确区分。
   retrying: { label: '重试中', tone: 'amber' },

@@ -254,7 +254,7 @@ export function AgentConfigFields({
           </div>
         )}
         {values.tools.length === 0 && !toolsError && (
-          <p className="mt-2 flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-300">
+          <p className="mt-2 flex items-center gap-1.5 text-xs text-signal-ink">
             <Icon name="alert-triangle" className="h-3.5 w-3.5" />
             未选择工具时，Agent 只能用模型自身知识作答
           </p>

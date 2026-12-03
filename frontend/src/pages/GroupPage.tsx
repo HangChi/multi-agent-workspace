@@ -65,8 +65,8 @@ function MemberFlow({
               )}
             />
           )}
-          <span className="inline-flex h-6 max-w-[10rem] items-center gap-1.5 rounded-md border border-line bg-surface px-1.5 text-micro font-medium text-ink-soft shadow-card">
-            <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded bg-gradient-to-br from-sky-500 to-brand-600 text-2xs font-semibold text-white">
+          <span className="inline-flex h-6 max-w-[10rem] items-center gap-1.5 rounded-md border border-line bg-surface px-1.5 text-micro font-medium text-ink-soft">
+            <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[3px] bg-ink font-mono text-[10px] font-semibold text-on-ink">
               {m.name.slice(0, 1)}
             </span>
             <span className="truncate">{m.name}</span>
@@ -301,7 +301,6 @@ export function GroupPage() {
   return (
     <Page>
       <PageHeader
-        eyebrow="工作台"
         title="Agent 组管理"
         description="把多个 Agent 编成一组，按路由策略协调执行。"
         icon={<Icon name="users" />}
@@ -401,17 +400,15 @@ export function GroupPage() {
               <Card key={group.id} padding="none" className="overflow-hidden">
                 <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between">
                   <div className="flex min-w-0 items-start gap-3">
-                    {/* 与 Agent 卡同款 40px 渐变底板：两个列表页并排看时
-                       「头像」是同一套视觉语言 */}
-                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 via-brand-500 to-brand-600 text-white shadow-card ring-1 ring-inset ring-white/25">
-                      <Icon name="users" className="h-5 w-5" />
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-brand text-accent ring-1 ring-inset ring-brand-200/70">
+                      <Icon name="users" className="h-[18px] w-[18px]" />
                     </span>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="truncate text-body font-semibold tracking-tight text-ink">
                           {group.name}
                         </h3>
-                        <Badge tone="sky" dot>
+                        <Badge tone="brand" dot>
                           {meta.label}
                         </Badge>
                         <Badge tone="slate">{group.members.length} 个成员</Badge>
@@ -463,23 +460,21 @@ export function GroupPage() {
 
                 {isExpanded && (
                   <div className="border-t border-line-subtle bg-surface-muted/60 p-4 animate-fade-in">
-                    <div className="mb-3 flex items-start gap-2.5 rounded-lg border border-sky-200 bg-sky-50/60 px-3 py-2.5 dark:border-sky-500/25 dark:bg-sky-500/10">
-                      <Icon name={meta.icon} className="mt-0.5 h-4 w-4 shrink-0 text-sky-500" />
+                    <div className="mb-3 flex items-start gap-2.5 rounded-lg border border-brand-200/70 bg-surface-brand px-3 py-2.5">
+                      <Icon name={meta.icon} className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
                       <div className="min-w-0">
-                        <p className="text-ui font-medium text-sky-900 dark:text-sky-200">
+                        <p className="text-ui font-medium text-ink">
                           {meta.label}
-                          <span className="ml-1.5 font-normal text-sky-600/80 dark:text-sky-300/80">
+                          <span className="ml-1.5 font-mono text-xs font-normal text-ink-muted">
                             {group.members.length} 个成员
                           </span>
                         </p>
-                        <p className="mt-0.5 text-xs leading-relaxed text-sky-700/80 dark:text-sky-300/80">
-                          {meta.desc}
-                        </p>
+                        <p className="mt-0.5 text-xs leading-relaxed text-ink-muted">{meta.desc}</p>
                       </div>
                       <Button
                         size="xs"
                         variant="ghost"
-                        className="ml-auto shrink-0 text-sky-700 hover:bg-sky-100"
+                        className="ml-auto shrink-0 text-accent"
                         onClick={() => openEdit(group)}
                       >
                         修改策略
@@ -487,7 +482,7 @@ export function GroupPage() {
                     </div>
 
                     {sortedMembers.length === 0 ? (
-                      <div className="mb-3 rounded-lg border border-dashed border-line-strong bg-surface/60 py-4 text-center text-xs text-ink-faint">
+                      <div className="mb-3 rounded-lg border border-dashed border-line-strong py-4 text-center text-xs text-ink-faint">
                         暂无成员，从下方选择 Agent 加入
                       </div>
                     ) : (
@@ -497,10 +492,10 @@ export function GroupPage() {
                             key={m.agent_id}
                             className="flex items-center gap-2 rounded-lg border border-line bg-surface px-2.5 py-1.5 transition-colors hover:border-line-strong"
                           >
-                            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-surface-subtle text-micro font-medium tabular-nums text-ink-muted">
+                            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-surface-subtle font-mono text-micro font-medium tabular-nums text-ink-muted">
                               {i + 1}
                             </span>
-                            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-gradient-to-br from-sky-500 to-brand-600 text-micro font-semibold text-white">
+                            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] bg-ink font-mono text-micro font-semibold text-on-ink">
                               {m.name.slice(0, 1)}
                             </span>
                             <span className="min-w-0 flex-1 truncate text-ui font-medium text-ink-soft">
@@ -629,7 +624,7 @@ function GroupEditor({
       noValidate
     >
       <div className="flex items-center gap-2.5 border-b border-line-subtle px-5 py-3.5">
-        <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-50 text-sky-600 ring-1 ring-inset ring-sky-100">
+        <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-surface-brand text-accent ring-1 ring-inset ring-brand-200/70">
           <Icon name={group ? 'edit' : 'plus'} className="h-4 w-4" />
         </span>
         <h2 className="text-sm font-semibold text-ink">

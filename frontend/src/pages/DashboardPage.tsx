@@ -44,16 +44,15 @@ function formatCents(cents: number): string {
 type Tone = 'brand' | 'sky' | 'emerald' | 'rose' | 'amber' | 'slate'
 
 const TONE_TEXT: Record<Tone, string> = {
-  brand: 'text-accent',
-  sky: 'text-sky-600 dark:text-sky-300',
-  emerald: 'text-emerald-600 dark:text-emerald-300',
+  brand: 'text-ink',
+  sky: 'text-ink',
+  emerald: 'text-ink',
   rose: 'text-rose-600 dark:text-rose-300',
-  amber: 'text-amber-600 dark:text-amber-300',
-  // 空数据中性档：不制造「出事了」的错觉
-  slate: 'text-ink-soft',
+  amber: 'text-signal-ink',
+  slate: 'text-ink-muted',
 }
 
-/** 指标卡：数字最大，标签次之，解释最小。 */
+/** 指标卡：大展示字号 + 极简仪表读数，不加彩色晕染或四色大数字打架。 */
 function StatCard({
   label,
   value,
@@ -70,30 +69,20 @@ function StatCard({
   badge?: React.ReactNode
 }) {
   return (
-    <Card className="relative overflow-hidden" padding="md">
-      {/* 右上角一块极淡的品牌色晕染：白卡不再「素面朝天」，
-          色相与图标底板呼应，整卡有了主题感 */}
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute -right-6 -top-6 h-24 w-24 rounded-full bg-gradient-to-br from-brand-100/70 to-transparent dark:from-brand-500/10"
-      />
-      <div className="relative flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-ui font-medium text-ink-muted">{label}</p>
-          <p
-            className={cn(
-              'text-metric mt-1.5 font-display text-[32px] font-semibold leading-none',
-              TONE_TEXT[tone]
-            )}
-          >
-            {value}
-          </p>
-        </div>
-        <IconTile tone={tone} size="lg">
-          <Icon name={icon} className="h-[18px] w-[18px]" />
-        </IconTile>
+    <Card padding="md">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs font-medium text-ink-muted">{label}</p>
+        <Icon name={icon} className="h-4 w-4 shrink-0 text-ink-faint" />
       </div>
-      <div className="relative mt-3 flex flex-wrap items-center gap-x-2 gap-y-1">
+      <p
+        className={cn(
+          'text-metric mt-2.5 font-display text-[34px] font-semibold leading-none',
+          TONE_TEXT[tone]
+        )}
+      >
+        {value}
+      </p>
+      <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1">
         {badge}
         {sub && <p className="text-micro leading-relaxed text-ink-faint">{sub}</p>}
       </div>
@@ -152,7 +141,7 @@ function CostTrend({ data }: { data: number[] }) {
         {/* 纵轴刻度：只标最大与 0，避免一排数字把图压碎 */}
         <div
           aria-hidden="true"
-          className="flex w-14 shrink-0 flex-col justify-between pb-6 text-right text-micro tabular-nums text-ink-faint"
+          className="flex w-14 shrink-0 flex-col justify-between pb-6 text-right font-mono text-micro tabular-nums text-ink-faint"
         >
           <span>{axisFmt(max)}</span>
           {showMid && <span>{midLabel}</span>}
@@ -165,7 +154,7 @@ function CostTrend({ data }: { data: number[] }) {
             className="absolute inset-x-0 bottom-6 top-0 flex flex-col justify-between"
           >
             {[0, 1, 2].map((i) => (
-              <div key={i} className="border-t border-dashed border-line-subtle" />
+              <div key={i} className="border-t border-dashed border-line" />
             ))}
           </div>
 
@@ -181,28 +170,24 @@ function CostTrend({ data }: { data: number[] }) {
                 <div
                   key={i}
                   className="group flex h-full flex-1 flex-col items-center justify-end"
-                  // 触摸设备没有 hover：点击柱子钉住/取消数值提示
                   onClick={() => setPinned(showTip ? null : i)}
                 >
-                  {/* 柱子限宽：只有一两天有数据时会变成几根巨柱，限宽后仍是「图」而不是「墙」 */}
-                  <div className="relative flex h-full w-full max-w-[2.75rem] flex-1 items-end">
-                    {/* 基线轨道：全高浅底，空数据的日子也是一根「看得见的柱子」，
-                        图表不会因为没数据就散架 */}
-                    <span className="absolute inset-x-0 bottom-0 top-0 rounded-t-[5px] bg-line/25" />
+                  <div className="relative flex h-full w-full max-w-[2.5rem] flex-1 items-end">
+                    <span className="absolute inset-x-0 bottom-0 top-0 rounded-t-[3px] bg-surface-muted" />
                     <div
                       className={cn(
-                        'relative w-full rounded-t-[5px] transition-all duration-200',
+                        'relative w-full rounded-t-[3px] transition-all duration-150',
                         v > 0
                           ? isToday
-                            ? 'bg-gradient-to-t from-brand-600 to-brand-400 shadow-[0_0_12px_rgb(var(--brand-500)/0.35)]'
-                            : 'bg-gradient-to-t from-brand-500/85 to-brand-400/75 group-hover:from-brand-500 group-hover:to-brand-400'
+                            ? 'bg-brand-600'
+                            : 'bg-ink/80 group-hover:bg-ink'
                           : 'bg-transparent'
                       )}
                       style={{ height: `${pct}%` }}
                     />
                     <span
                       className={cn(
-                        'pointer-events-none absolute -top-7 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-md border border-line bg-surface px-1.5 py-0.5 text-micro font-medium text-ink shadow-pop transition-opacity',
+                        'pointer-events-none absolute -top-7 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-micro font-medium text-ink shadow-pop transition-opacity',
                         showTip ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
                       )}
                     >
@@ -211,7 +196,7 @@ function CostTrend({ data }: { data: number[] }) {
                   </div>
                   <span
                     className={cn(
-                      'mt-1.5 text-micro tabular-nums',
+                      'mt-1.5 font-mono text-micro tabular-nums',
                       isToday ? 'font-semibold text-accent' : 'text-ink-faint'
                     )}
                   >
@@ -227,29 +212,19 @@ function CostTrend({ data }: { data: number[] }) {
   )
 }
 
-/** 配额占用环：比一条几乎看不到的细进度条更能表达「占比」这件事。 */
+/** 配额占用环：纯色仪表刻度环，不用渐变贴纸。 */
 function QuotaRing({ pct }: { pct: number }) {
   const size = 84
-  const stroke = 8
+  const stroke = 7
   const r = (size - stroke) / 2
   const circumference = 2 * Math.PI * r
-  // 最小留 0.8% 的弧长，避免「有数据却完全空白」
   const filled = (Math.min(Math.max(pct, 0.8), 100) / 100) * circumference
-  // 档位色走 Tailwind 令牌类（stroke-*），不写死 hex——两套主题都成立
   const ringClass =
-    pct >= 85 ? 'stroke-rose-500' : pct >= 60 ? 'stroke-amber-500' : 'stroke-brand-500'
-  const ringId = 'quota-ring-gradient'
+    pct >= 85 ? 'stroke-rose-500' : pct >= 60 ? 'stroke-signal' : 'stroke-brand-600'
 
   return (
     <div className="relative shrink-0" style={{ width: size, height: size }}>
       <svg viewBox={`0 0 ${size} ${size}`} className="h-full w-full -rotate-90">
-        {/* 渐变描边：实心色环像贴纸，同色系微渐变有「光影」 */}
-        <defs>
-          <linearGradient id={ringId} x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="rgb(var(--brand-400))" />
-            <stop offset="100%" stopColor="rgb(var(--brand-600))" />
-          </linearGradient>
-        </defs>
         <circle
           cx={size / 2}
           cy={size / 2}
@@ -264,15 +239,13 @@ function QuotaRing({ pct }: { pct: number }) {
           r={r}
           fill="none"
           strokeWidth={stroke}
-          strokeLinecap="round"
+          strokeLinecap="butt"
           strokeDasharray={`${filled} ${circumference}`}
-          // 健康档用品牌渐变；告警档（≥60%）保持纯色，语义优先于装饰
-          stroke={pct >= 60 ? undefined : `url(#${ringId})`}
           className={cn('transition-[stroke-dasharray] duration-500', ringClass)}
         />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center">
-        <span className="text-metric text-sm font-semibold text-ink">
+        <span className="text-metric font-mono text-xs font-semibold text-ink">
           {pct < 1 ? pct.toFixed(2) : pct.toFixed(1)}%
         </span>
         <span className="text-2xs text-ink-faint">已用</span>
@@ -393,17 +366,19 @@ function HealthCard({
         </div>
       </div>
 
-      {/* 完成/失败堆叠条：比例比两个数字更容易读 */}
-      <div className="mt-4 flex h-2 overflow-hidden rounded-full bg-line">
+      {/* 完成/失败比例轨：直角分段细轨，不用胶囊渐变 */}
+      <div className="mt-4 flex h-2 gap-[3px]">
         {noData ? (
-          <span className="h-full w-full bg-line" />
+          <span className="h-full w-full rounded-[2px] border border-dashed border-line-strong" />
         ) : (
           <>
-            <span
-              className="h-full bg-gradient-to-r from-emerald-400 to-emerald-500 transition-all duration-500"
-              style={{ width: `${okPct}%` }}
-            />
-            <span className="h-full flex-1 bg-rose-400/80" />
+            {okPct > 0 && (
+              <span
+                className="h-full rounded-[2px] bg-emerald-500 transition-all duration-500"
+                style={{ width: `${okPct}%` }}
+              />
+            )}
+            {okPct < 100 && <span className="h-full flex-1 rounded-[2px] bg-rose-500" />}
           </>
         )}
       </div>
@@ -415,24 +390,23 @@ export function DashboardPage() {
   const { data, isLoading, error, refetch, isFetching, dataUpdatedAt } = useQuery({
     queryKey: ['stats', 'overview'],
     queryFn: fetchStatsOverview,
-    refetchInterval: REFRESH_MS, // 15s 轮询，成本/状态实时性
+    refetchInterval: REFRESH_MS,
   })
 
   const header = (
     <PageHeader
-      eyebrow="工作台"
       title="仪表盘"
-      description={`我的工作负载与成本概览，每 ${REFRESH_MS / 1000} 秒自动刷新。`}
-      icon={<Icon name="activity" />}
+      description={`工作负载与成本概览 · 每 ${REFRESH_MS / 1000}s 自动刷新`}
       actions={
         <>
           {dataUpdatedAt > 0 && (
-            <span className="text-xs text-ink-faint sm:block">
-              更新于 {new Date(dataUpdatedAt).toLocaleTimeString('zh-CN')}
+            <span className="font-mono text-xs text-ink-faint sm:block">
+              {new Date(dataUpdatedAt).toLocaleTimeString('zh-CN')}
             </span>
           )}
           <Button
             variant="secondary"
+            size="sm"
             leftIcon="refresh"
             loading={isFetching && !isLoading}
             onClick={() => void refetch()}
@@ -502,10 +476,10 @@ export function DashboardPage() {
           value={String(data.running)}
           sub="Agent 正在处理的任务"
           icon="play"
-          tone="sky"
+          tone={data.running > 0 ? 'amber' : 'slate'}
           badge={
             data.running > 0 ? (
-              <Badge tone="sky" dot pulse>
+              <Badge tone="amber" dot pulse>
                 运行中
               </Badge>
             ) : (
@@ -595,10 +569,9 @@ export function DashboardPage() {
             <Link
               key={item.to}
               to={item.to}
-              className="group flex items-center gap-2.5 rounded-xl border border-line/80 bg-surface px-3 py-2.5 shadow-card transition-all duration-200 ease-out-expo hover:-translate-y-0.5 hover:border-line-strong hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40"
+              className="group flex items-center gap-2.5 rounded-xl border border-line bg-surface px-3 py-2.5 transition-[border-color,box-shadow] duration-150 hover:border-ink-faint/60 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40"
             >
-              {/* 图标按目的地染色：四个入口一眼可分，不再是四块一样的灰 */}
-              <IconTile tone={item.tone} size="sm">
+              <IconTile tone="slate" size="sm">
                 <Icon name={item.icon} className="h-3.5 w-3.5" />
               </IconTile>
               <span className="min-w-0 flex-1">

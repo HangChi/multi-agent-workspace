@@ -250,8 +250,8 @@ export function Board({
           所有控件统一 h-9，baseline 对齐。
           层级用 z-sticky（30）而非 z-header：低于 Topbar（40），
           否则展开的头像下拉会被这条工具条盖住（层叠上下文陷阱）。 */}
-      <div className="sticky top-14 z-sticky -mx-1 bg-canvas/95 px-1 py-2 backdrop-blur">
-        <div className="flex flex-col gap-2.5 rounded-xl border border-line/80 bg-surface p-1.5 shadow-card lg:flex-row lg:items-center lg:justify-between">
+      <div className="sticky top-12 z-sticky -mx-1 bg-canvas/95 px-1 py-1.5 backdrop-blur-md">
+        <div className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-1.5 lg:flex-row lg:items-center lg:justify-between">
           <div
             role="group"
             aria-label="按状态筛选"
@@ -266,18 +266,18 @@ export function Board({
                   aria-pressed={on}
                   onClick={() => setFilter(chip.value)}
                   className={cn(
-                    'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] px-2.5 text-ui font-medium transition-all duration-150',
+                    'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors duration-150',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45',
                     on
-                      ? 'bg-surface text-accent shadow-card ring-1 ring-inset ring-line/70'
+                      ? 'bg-surface text-ink shadow-[0_1px_2px_rgb(var(--shadow)/0.08)] ring-1 ring-inset ring-line'
                       : 'text-ink-muted hover:text-ink'
                   )}
                 >
                   {chip.label}
                   <span
                     className={cn(
-                      'rounded px-1 text-2xs font-semibold tabular-nums',
-                      on ? 'bg-brand-50 text-accent dark:bg-brand-500/15' : 'text-ink-faint'
+                      'font-mono text-2xs font-semibold tabular-nums',
+                      on ? 'text-accent' : 'text-ink-faint'
                     )}
                   >
                     {chip.count}
@@ -353,37 +353,45 @@ export function Board({
           onDragEnd={handleDragEnd}
           onDragCancel={handleDragCancel}
         >
-          {/* 分配目标：白底工具条承托，三类落点一眼可辨 */}
-          <div className="mt-3 rounded-xl border border-line/80 bg-surface p-1.5 shadow-card">
-            <AssignTargets agents={agents} groups={groups} users={users} />
-          </div>
-
-          <div className="relative mt-3">
+          <div className="relative mt-2">
             <div
               role="list"
               aria-label="看板列"
-              className="scrollbar-none flex snap-x snap-proximity items-stretch gap-3 overflow-x-auto pb-2"
+              className="scrollbar-none flex snap-x snap-proximity items-stretch gap-4 overflow-x-auto pb-2"
             >
               {visibleColumns.map((col) => {
                 const items = byStatus[col.status] ?? EMPTY_ITEMS
                 const isRunning = col.status === 'running'
+                const dotClass =
+                  col.status === 'running'
+                    ? 'bg-signal signal-breathe'
+                    : col.status === 'completed'
+                      ? 'bg-emerald-500'
+                      : col.status === 'failed'
+                        ? 'bg-rose-500'
+                        : col.status === 'accepted'
+                          ? 'bg-brand-600'
+                          : 'bg-ink-faint/60'
                 return (
                   <section
                     key={col.status}
                     aria-label={col.label}
-                    className="flex w-[84vw] max-w-[340px] shrink-0 snap-start flex-col rounded-xl border border-line/70 bg-surface-muted/60 p-2 sm:w-[300px] xl:min-w-[300px] xl:flex-1 xl:min-h-[60vh]"
+                    className="flex w-[84vw] max-w-[320px] shrink-0 snap-start flex-col sm:w-[272px] xl:min-h-[52vh] xl:min-w-[260px] xl:flex-1"
                   >
-                    <header className="-mx-2 mb-2 flex items-center gap-2 rounded-t-lg border-b border-line/60 bg-surface px-3.5 pb-2 pt-0.5">
-                      {isRunning && (
-                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-500 animate-pulse-ring" />
-                      )}
-                      <h2 className="text-ui font-semibold tracking-tight text-ink">{col.label}</h2>
+                    <header className="mb-2.5 flex items-center gap-2 border-b border-line-strong/80 pb-2">
+                      <span aria-hidden="true" className={cn('h-1.5 w-1.5 shrink-0 rounded-full', dotClass)} />
+                      <h2
+                        className={cn(
+                          'text-ui font-semibold tracking-tight',
+                          isRunning ? 'text-ink' : 'text-ink-soft'
+                        )}
+                      >
+                        {col.label}
+                      </h2>
                       <span
                         className={cn(
-                          'rounded-full px-1.5 text-2xs font-semibold tabular-nums',
-                          items.length > 0
-                            ? 'bg-surface-subtle text-ink-soft ring-1 ring-inset ring-line/70'
-                            : 'text-ink-faint'
+                          'ml-auto font-mono text-xs font-medium tabular-nums',
+                          items.length > 0 ? 'text-ink-soft' : 'text-ink-faint'
                         )}
                       >
                         {isLoading ? '·' : items.length}
@@ -393,7 +401,7 @@ export function Board({
                     <div
                       role="list"
                       aria-label={`${col.label}列的需求`}
-                      className="flex flex-1 flex-col gap-2.5"
+                      className="flex flex-1 flex-col gap-2"
                     >
                       {isLoading ? (
                         <>
@@ -413,9 +421,8 @@ export function Board({
                       )}
 
                       {!isLoading && items.length === 0 && (
-                        <div className="flex min-h-[88px] flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-line bg-surface/60 px-3 text-center">
-                          <span className="text-micro font-medium text-ink-faint">暂无需求</span>
-                          <span className="text-micro leading-snug text-ink-muted">{col.hint}</span>
+                        <div className="flex min-h-[72px] flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-line-strong/70 px-3 text-center">
+                          <span className="text-micro text-ink-faint">{col.hint}</span>
                         </div>
                       )}
                     </div>
@@ -429,20 +436,45 @@ export function Board({
             />
           </div>
 
+          {/* 派发坞：底部吸附，拖动卡片时亮起群青描边承接落点 */}
+          <div
+            className={cn(
+              'sticky bottom-3 z-sticky mt-4 rounded-xl border bg-surface/95 px-3 py-1.5 backdrop-blur-md transition-[border-color,box-shadow] duration-150',
+              active
+                ? 'border-brand-600 shadow-pop ring-2 ring-brand-500/20'
+                : 'border-line shadow-panel'
+            )}
+          >
+            <div className="mb-1 flex items-center justify-between border-b border-line-subtle pb-1">
+              <span className="label-caps">派发坞</span>
+              <span
+                className={cn(
+                  'text-micro transition-colors',
+                  active ? 'font-medium text-accent' : 'text-ink-faint'
+                )}
+              >
+                {active
+                  ? `正在派发「${active.title}」— 拖到目标松手`
+                  : '把待处理/已接收卡片拖到同事转交，或拖到 Agent/组执行'}
+              </span>
+            </div>
+            <AssignTargets agents={agents} groups={groups} users={users} />
+          </div>
+
           {/* 拖拽预览：脱离列容器渲染，避免被裁切/被侧栏遮挡 */}
-          <DragOverlay dropAnimation={{ duration: 180, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }}>
+          <DragOverlay dropAnimation={{ duration: 160, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }}>
             {active && (
-              <div className="w-[268px] -translate-x-1 -translate-y-2 rotate-2 cursor-grabbing rounded-lg border border-brand-300 bg-surface p-3 shadow-pop ring-2 ring-brand-200/60">
+              <div className="w-[264px] -translate-x-1 -translate-y-1 rotate-1 cursor-grabbing rounded-lg border border-brand-600 bg-surface p-3 shadow-pop ring-2 ring-brand-500/20">
                 <div className="mb-1.5 flex items-center justify-between gap-2">
                   <span className="text-micro font-medium text-ink-muted">
                     {PRIORITY_LABEL[active.priority] ?? active.priority}
                   </span>
-                  <Icon name="grip" className="h-3.5 w-3.5 text-ink-faint" />
+                  <Icon name="grip" className="h-3.5 w-3.5 text-accent" />
                 </div>
                 <h4 className="line-clamp-2 text-body font-medium leading-snug text-ink">
                   {active.title}
                 </h4>
-                <p className="mt-1.5 text-micro text-ink-faint">松开即可放到目标上</p>
+                <p className="mt-1.5 text-micro text-accent">松开即可派发到目标</p>
               </div>
             )}
           </DragOverlay>

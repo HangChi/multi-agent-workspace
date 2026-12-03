@@ -45,17 +45,15 @@ export function AgentListItem({
     <Card padding="none" interactive className="group overflow-hidden">
       <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex min-w-0 items-start gap-3">
-          {/* 头像放大到 40px + 渐变 + 内描边：列表行的视觉锚点。
-              此前 36px 纯渐变块太小，撑不起一行里的「身份感」 */}
           <span
             className={cn(
-              'flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white shadow-card ring-1 ring-inset',
+              'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ring-1 ring-inset',
               active
-                ? 'bg-gradient-to-br from-sky-400 via-brand-500 to-brand-600 ring-white/25'
-                : 'bg-line-strong ring-line-strong/40'
+                ? 'bg-ink text-on-ink ring-ink'
+                : 'bg-surface-subtle text-ink-faint ring-line'
             )}
           >
-            <Icon name="bot" className="h-5 w-5" />
+            <Icon name="bot" className="h-[18px] w-[18px]" />
           </span>
 
           <div className="min-w-0">
@@ -143,15 +141,21 @@ export function AgentListItem({
         <MetaChip icon="layers">
           {agent.tools.length > 0 ? `${agent.tools.length} 个工具` : '无工具'}
         </MetaChip>
-        <MetaChip icon="coins">上限 ¥{(agent.cost_limit_cents / 100).toFixed(2)}</MetaChip>
-        <MetaChip icon="clock">
-          {new Date(agent.created_at).toLocaleDateString('zh-CN', {
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-          })}
+        <MetaChip icon="coins">
+          <span className="font-mono tabular-nums">
+            上限 ¥{(agent.cost_limit_cents / 100).toFixed(2)}
+          </span>
         </MetaChip>
-        <span className="ml-auto hidden text-micro text-ink-faint sm:block">
+        <MetaChip icon="clock">
+          <span className="font-mono tabular-nums">
+            {new Date(agent.created_at).toLocaleDateString('zh-CN', {
+              year: 'numeric',
+              month: '2-digit',
+              day: '2-digit',
+            })}
+          </span>
+        </MetaChip>
+        <span className="ml-auto hidden font-mono text-micro text-ink-faint sm:block">
           温度 {agent.temperature.toFixed(1)} · 最多 {agent.max_steps} 步 · 超时{' '}
           {agent.max_run_seconds}s
         </span>

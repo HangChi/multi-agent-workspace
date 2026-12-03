@@ -320,7 +320,7 @@ export function ScheduleForm({
           className={cn(
             'rounded-lg border px-3 py-2 text-xs leading-relaxed',
             preview.error
-              ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300'
+              ? 'border-signal/35 bg-signal-soft text-signal-ink'
               : 'border-line-subtle bg-surface-muted text-ink-soft'
           )}
         >

@@ -138,7 +138,6 @@ export function ProjectsPage() {
     return (
       <Page>
         <PageHeader
-          eyebrow="工作台"
           title="项目管理"
           description="项目是需求的业务容器：建项目、给需求归类、按项目筛选看板。"
           icon={<Icon name="layers" />}

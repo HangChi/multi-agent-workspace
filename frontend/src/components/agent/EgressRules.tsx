@@ -97,7 +97,7 @@ export function EgressRules({
             ? '限制模式下，仅允许清单内的域名、IP/网段和端口出网；全局黑名单仍不可绕过。'
             : '默认模式下规则仅用于预设；全局内网与云元数据黑名单不可绕过。'}
         </p>
-        <p role="status" className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+        <p role="status" className="mt-1 text-xs text-signal-ink">
           域名规则通过受控 DNS 按解析链和 TTL 绑定到 IP；不做 TLS 解密，共享 IP
           不等同于应用层域名身份校验。
         </p>

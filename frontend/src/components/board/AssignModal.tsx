@@ -153,8 +153,8 @@ export function AssignModal({
             {isUser ? '转交处理责任' : isAgent ? '直接分配' : STRATEGY_LABELS[strategy]}
           </Badge>
           {isAgent && agent && (
-            <span className="ml-auto text-xs text-ink-faint">
-              模型 {agent.model} · 上限 ¥{(agent.cost_limit_cents / 100).toFixed(2)}
+            <span className="ml-auto font-mono text-xs text-ink-faint">
+              {agent.model} · 上限 ¥{(agent.cost_limit_cents / 100).toFixed(2)}
             </span>
           )}
         </div>
@@ -171,7 +171,7 @@ export function AssignModal({
               onChange={(e) => setNote(e.target.value)}
               placeholder="例如：这周内需要初稿，优先看竞品部分"
             />
-            <p className="flex items-start gap-1.5 rounded-lg bg-amber-50 px-2.5 py-2 text-xs text-amber-700 ring-1 ring-inset ring-amber-200/70 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/25">
+            <p className="flex items-start gap-1.5 rounded-lg bg-signal-soft px-2.5 py-2 text-xs text-signal-ink ring-1 ring-inset ring-signal/30">
               <Icon name="info" className="mt-px h-3.5 w-3.5 shrink-0" />
               分派只是转交责任，不会自动开始执行；对方接收后可自行拖给 Agent，也可以再次转交或退回。
             </p>
@@ -182,7 +182,7 @@ export function AssignModal({
           <div>
             <div className="mb-2 flex items-center justify-between">
               <p className="text-ui font-medium text-ink-soft">路由策略</p>
-              <span className="text-xs text-ink-faint">{group.members.length} 个成员</span>
+              <span className="font-mono text-xs text-ink-faint">{group.members.length} 个成员</span>
             </div>
             <OptionCards
               options={STRATEGY_OPTIONS}
@@ -192,7 +192,7 @@ export function AssignModal({
               name="路由策略"
             />
             {group.members.length === 0 && (
-              <p className="mt-2 flex items-start gap-1.5 rounded-lg bg-amber-50 px-2.5 py-2 text-xs text-amber-700 ring-1 ring-inset ring-amber-200/70 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/25">
+              <p className="mt-2 flex items-start gap-1.5 rounded-lg bg-signal-soft px-2.5 py-2 text-xs text-signal-ink ring-1 ring-inset ring-signal/30">
                 <Icon name="alert-triangle" className="mt-px h-3.5 w-3.5 shrink-0" />
                 该组暂无成员，广播等策略将无法执行，请先到「Agent 组」页添加成员。
               </p>

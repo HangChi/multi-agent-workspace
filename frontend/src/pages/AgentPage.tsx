@@ -274,7 +274,6 @@ export function AgentPage() {
   return (
     <Page>
       <PageHeader
-        eyebrow="工作台"
         title="Agent 管理"
         description="创建可执行的 Agent：提示词、模型、工具集与成本上限。"
         icon={<Icon name="bot" />}

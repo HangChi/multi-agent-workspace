@@ -94,8 +94,12 @@ export function ExecutionCard({
     <Card className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="text-sm font-medium text-ink">沙箱执行 · {execution.language}</span>
-          <Badge tone={failed ? 'rose' : status === 'running' ? 'sky' : 'emerald'}>{status}</Badge>
+          <span className="text-sm font-medium text-ink">
+            沙箱执行 · <span className="font-mono">{execution.language}</span>
+          </span>
+          <Badge tone={failed ? 'rose' : status === 'running' ? 'amber' : 'emerald'} dot={status === 'running'} pulse={status === 'running'}>
+            {status}
+          </Badge>
           {failureCategory && (
             <Badge tone="rose">{FAILURE_LABEL[failureCategory] ?? failureCategory}</Badge>
           )}
@@ -146,9 +150,7 @@ export function ExecutionCard({
             <dd className="inline">{formatBytes(detail.mem_peak_bytes)}</dd>
           </span>
         )}
-        {execution.stdout_truncated && (
-          <span className="text-amber-600 dark:text-amber-300">输出已截断</span>
-        )}
+        {execution.stdout_truncated && <span className="text-signal-ink">输出已截断</span>}
       </dl>
       {expanded && (
         <div className="space-y-3 border-t border-line pt-3">
@@ -159,7 +161,7 @@ export function ExecutionCard({
             </p>
           )}
           {detail?.error_message && (
-            <p className="rounded-lg bg-rose-50 p-3 text-xs text-rose-700">
+            <p className="rounded-lg bg-rose-50 p-3 text-xs text-rose-700 dark:bg-rose-500/10 dark:text-rose-300">
               {detail.error_message}
             </p>
           )}
@@ -170,7 +172,7 @@ export function ExecutionCard({
                 <CodePanel title="stdout" value={detail.stdout ?? ''} />
                 <CodePanel title="stderr" value={detail.stderr ?? ''} />
               </div>
-              <div className="flex flex-wrap gap-x-4 gap-y-1 text-micro text-ink-faint">
+              <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-micro text-ink-faint">
                 <span>镜像：{detail.image}</span>
                 <span>CPU：{detail.cpu_ms == null ? '未采集' : `${detail.cpu_ms} ms`}</span>
                 <span>
@@ -185,7 +187,7 @@ export function ExecutionCard({
                 <p
                   role="status"
                   aria-label="制品截断提示"
-                  className="break-words rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
+                  className="break-words rounded-lg border border-signal/35 bg-signal-soft p-3 text-xs leading-relaxed text-signal-ink"
                 >
                   <span className="font-medium">
                     制品已截断：

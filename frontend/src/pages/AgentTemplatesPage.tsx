@@ -189,7 +189,6 @@ export function AgentTemplatesPage() {
   return (
     <Page>
       <PageHeader
-        eyebrow="设置"
         title="Agent 模板"
         description="把调好的配置沉淀成模板，创建 Agent 时一键复用。模板是快照——改模板不会改动已创建的 Agent。"
         icon={<Icon name="layers" />}
@@ -454,10 +453,8 @@ function TemplateCard({
     <Card padding="none" interactive className="group overflow-hidden">
       <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex min-w-0 items-start gap-3">
-          {/* 与 Agent 卡同款 40px 渐变底板：模板是「Agent 的胚子」，
-              视觉上用同一套身份语言 */}
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 via-brand-500 to-brand-600 text-white shadow-card ring-1 ring-inset ring-white/25">
-            <Icon name="layers" className="h-5 w-5" />
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-muted text-ink-soft ring-1 ring-inset ring-line">
+            <Icon name="layers" className="h-[18px] w-[18px]" />
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">

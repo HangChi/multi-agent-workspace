@@ -37,11 +37,11 @@ const LEVEL_OPTIONS = [
 
 /** 日志级别配色（深色底上的浅色字） */
 const LOG_LEVEL_CLASS: Record<string, string> = {
-  info: 'text-slate-300',
-  warn: 'text-amber-300',
-  warning: 'text-amber-300',
-  error: 'text-rose-300',
-  debug: 'text-slate-500',
+  info: 'text-[#D4D7DF]',
+  warn: 'text-[#F5AC30]',
+  warning: 'text-[#F5AC30]',
+  error: 'text-rose-400',
+  debug: 'text-[#6B7280]',
 }
 
 /** ANSI 转义序列兜底剥离：后端不保证已清洗，前端显示层不能出现乱码 */
@@ -109,23 +109,23 @@ export function LogPanel({ logs, socketLabel, socketConnected, onClear }: Props)
   const truncated = logs.length >= LOG_LINE_CAP
 
   return (
-    <div className="overflow-hidden rounded-xl border border-line bg-[#0b1220] shadow-card">
+    <div className="overflow-hidden rounded-xl border border-[#262932] bg-[#0E0F13]">
       {/* 工具行：计数 / 连接态 / 过滤 / 搜索 / 复制 / 清空 */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-white/10 px-3 py-2">
-        <span className="flex items-center gap-1.5 text-micro font-medium text-slate-200">
-          <Icon name="file" className="h-3.5 w-3.5 text-slate-400" />
+      <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.08] px-3 py-2">
+        <span className="flex items-center gap-1.5 text-micro font-medium text-[#EAECF1]">
+          <Icon name="file" className="h-3.5 w-3.5 text-[#8C92A0]" />
           运行日志
-          <span className="rounded bg-white/10 px-1.5 py-0.5 text-micro tabular-nums text-slate-300">
+          <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-micro tabular-nums text-[#D4D7DF]">
             {filtered.length}
             {filtered.length !== logs.length && ` / ${logs.length}`}
           </span>
         </span>
 
-        <span className="flex items-center gap-1.5 text-micro text-slate-500">
+        <span className="flex items-center gap-1.5 text-micro text-[#8C92A0]">
           <span
             className={cn(
               'h-1.5 w-1.5 rounded-full',
-              socketConnected ? 'bg-emerald-400' : 'bg-slate-600'
+              socketConnected ? 'bg-emerald-400' : 'bg-[#545A68]'
             )}
           />
           {socketLabel}
@@ -137,7 +137,7 @@ export function LogPanel({ logs, socketLabel, socketConnected, onClear }: Props)
             value={level}
             onChange={setLevel}
             ariaLabel="按级别过滤日志"
-            className="scale-95 origin-right [&_button]:text-slate-300 [&_button[aria-checked=true]]:bg-white/15 [&_button[aria-checked=true]]:text-white"
+            className="origin-right scale-95 bg-white/[0.06] [&_button]:text-[#9CA2AE] [&_button[aria-checked=true]]:bg-white/15 [&_button[aria-checked=true]]:text-white [&_button[aria-checked=true]]:ring-white/15"
           />
           <Input
             value={q}
@@ -147,7 +147,7 @@ export function LogPanel({ logs, socketLabel, socketConnected, onClear }: Props)
             controlSize="sm"
             aria-label="搜索日志"
             wrapperClassName="w-32"
-            className="border-white/15 bg-white/5 text-slate-200 placeholder:text-slate-500 focus:border-brand-400"
+            className="border-white/15 bg-white/5 text-[#EAECF1] placeholder:text-[#6B7280] focus:border-brand-400"
             rightSlot={
               q ? (
                 <IconButton
@@ -155,7 +155,7 @@ export function LogPanel({ logs, socketLabel, socketConnected, onClear }: Props)
                   label="清除日志搜索"
                   size="xs"
                   onClick={() => setQ('')}
-                  className="text-slate-400 hover:bg-white/10 hover:text-slate-200"
+                  className="text-[#8C92A0] hover:bg-white/10 hover:text-white"
                 />
               ) : undefined
             }
@@ -165,7 +165,7 @@ export function LogPanel({ logs, socketLabel, socketConnected, onClear }: Props)
             label="复制全部日志"
             size="sm"
             onClick={() => void copyAll()}
-            className="text-slate-400 hover:bg-white/10 hover:text-slate-200"
+            className="text-[#8C92A0] hover:bg-white/10 hover:text-white"
           />
           {logs.length > 0 && (
             <IconButton
@@ -173,7 +173,7 @@ export function LogPanel({ logs, socketLabel, socketConnected, onClear }: Props)
               label="清空日志"
               size="sm"
               onClick={onClear}
-              className="text-slate-400 hover:bg-white/10 hover:text-rose-300"
+              className="text-[#8C92A0] hover:bg-white/10 hover:text-rose-300"
             />
           )}
         </div>
@@ -181,7 +181,7 @@ export function LogPanel({ logs, socketLabel, socketConnected, onClear }: Props)
 
       {/* 截断提示：200 行上限必须可见，否则用户以为看到的是全部 */}
       {truncated && (
-        <p className="border-b border-white/10 bg-amber-500/10 px-3 py-1.5 text-micro text-amber-200">
+        <p className="border-b border-white/[0.08] bg-[#F0A01A]/10 px-3 py-1.5 text-micro text-[#F5AC30]">
           仅保留最近 {LOG_LINE_CAP} 行（更早的输出已滚出缓冲）；完整日志请在服务端日志系统查看。
         </p>
       )}
@@ -192,7 +192,7 @@ export function LogPanel({ logs, socketLabel, socketConnected, onClear }: Props)
         className="max-h-72 overflow-y-auto px-3 py-2.5 font-mono text-xs leading-relaxed"
       >
         {filtered.length === 0 ? (
-          <p className="py-4 text-center text-slate-500">
+          <p className="py-4 text-center text-[#6B7280]">
             {logs.length === 0
               ? '等待日志…'
               : `没有匹配${level !== 'all' ? `级别「${level}」` : ''}${q.trim() ? `关键字「${q.trim()}」` : ''}的日志`}
@@ -200,17 +200,17 @@ export function LogPanel({ logs, socketLabel, socketConnected, onClear }: Props)
         ) : (
           filtered.map((log, i) => (
             <p key={`${log.at}-${i}`} className="flex gap-2 py-0.5">
-              <span className="shrink-0 select-none tabular-nums text-slate-600">
+              <span className="shrink-0 select-none tabular-nums text-[#545A68]">
                 {formatTime(log.at)}
               </span>
-              <span className="shrink-0 select-none text-slate-600">
+              <span className="shrink-0 select-none text-[#545A68]">
                 {String(i + 1).padStart(3, '0')}
               </span>
-              <span className="shrink-0 uppercase opacity-70">{log.level.padEnd(5, ' ')}</span>
+              <span className="shrink-0 uppercase text-[#8C92A0]">{log.level.padEnd(5, ' ')}</span>
               <span
                 className={cn(
                   'min-w-0 whitespace-pre-wrap break-words',
-                  LOG_LEVEL_CLASS[log.level] ?? 'text-slate-300'
+                  LOG_LEVEL_CLASS[log.level] ?? 'text-[#D4D7DF]'
                 )}
               >
                 {stripAnsi(log.line)}
@@ -222,7 +222,7 @@ export function LogPanel({ logs, socketLabel, socketConnected, onClear }: Props)
 
       {/* 不在底部时给出明确的回底入口 */}
       {!follow && filtered.length > 0 && (
-        <div className="flex justify-center border-t border-white/10 py-1.5">
+        <div className="flex justify-center border-t border-white/[0.08] py-1.5">
           <Button
             size="xs"
             variant="secondary"
@@ -232,7 +232,7 @@ export function LogPanel({ logs, socketLabel, socketConnected, onClear }: Props)
               const box = boxRef.current
               if (box) box.scrollTop = box.scrollHeight
             }}
-            className="border-white/15 bg-white/10 text-slate-200 hover:bg-white/15"
+            className="border-white/15 bg-white/10 text-[#EAECF1] hover:bg-white/15"
           >
             跳到最新
           </Button>

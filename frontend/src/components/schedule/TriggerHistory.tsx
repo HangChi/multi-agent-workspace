@@ -109,9 +109,9 @@ export function TriggerHistory({ open, onClose, scheduleId, scheduleName }: Prop
               共 <span className="font-semibold tabular-nums text-ink">{totalAll}</span> 次
             </span>
             <span className="text-ink-faint">·</span>
-            <span className="text-emerald-600">{counts.fired} 成功</span>
-            <span className="text-amber-600">{counts.missed} 错过</span>
-            <span className="text-sky-600">{counts.skipped_busy} 跳过</span>
+            <span className="text-emerald-600 dark:text-emerald-400">{counts.fired} 成功</span>
+            <span className="text-signal-ink">{counts.missed} 错过</span>
+            <span className="text-accent">{counts.skipped_busy} 跳过</span>
             <span className="text-rose-600 dark:text-rose-400">{counts.failed} 失败</span>
           </span>
         ) : undefined
@@ -192,7 +192,7 @@ export function TriggerHistory({ open, onClose, scheduleId, scheduleName }: Prop
 
                   {/* 合并次数与窗口：一条记录背后可能是一整段停机 */}
                   {trigger.result === 'missed' && trigger.missed_count > 0 && (
-                    <p className="mt-2 flex flex-wrap items-center gap-1.5 rounded-md bg-amber-50 px-2 py-1.5 text-xs leading-relaxed text-amber-800">
+                    <p className="mt-2 flex flex-wrap items-center gap-1.5 rounded-md bg-signal-soft px-2 py-1.5 text-xs leading-relaxed text-signal-ink">
                       <Icon name="info" className="h-3.5 w-3.5 shrink-0" />
                       <span>
                         合并{' '}
@@ -200,7 +200,7 @@ export function TriggerHistory({ open, onClose, scheduleId, scheduleName }: Prop
                         次
                       </span>
                       {trigger.window_start && trigger.window_end && (
-                        <span className="tabular-nums text-amber-700/90">
+                        <span className="tabular-nums opacity-85">
                           （{formatTime(trigger.window_start)} → {formatTime(trigger.window_end)}）
                         </span>
                       )}

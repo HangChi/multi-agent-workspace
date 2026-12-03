@@ -19,12 +19,21 @@ import { useBoardStore } from '../../stores/boardStore'
 import { Icon } from '../ui/Icons'
 import { cn } from '../ui/cn'
 
-/** 卡片左侧的优先级色条：高/中优先级用微渐变，低优先级退化为中性灰。
- *  纯色三条线在图里没有「热度」差异，渐变让优先级真的可扫读。 */
-const PRIORITY_ACCENT: Record<string, string> = {
-  high: 'bg-gradient-to-b from-rose-400 to-rose-500',
-  normal: 'bg-gradient-to-b from-brand-400 to-brand-500',
-  low: 'bg-line-strong',
+/**
+ * 卡片左侧 3px 信号条：运行状态优先于静态优先级。
+ * - 执行中：信号琥珀呼吸（全板唯一会动的地方）
+ * - 失败：玫红
+ * - 已完成：翠绿（降对比度，终态不抢视线）
+ * - 待处理/已接收：按优先级（高=玫红、中=墨色、低=浅灰线）
+ */
+function cardRailClass(request: WorkRequest): string {
+  if (request.status === 'running') return 'bg-signal signal-breathe'
+  if (request.status === 'failed') return 'bg-rose-500'
+  if (request.status === 'completed') return 'bg-emerald-500/70'
+  if (request.status === 'cancelled') return 'bg-line'
+  if (request.priority === 'high') return 'bg-rose-500'
+  if (request.priority === 'normal') return 'bg-ink'
+  return 'bg-line-strong'
 }
 
 interface Props {
@@ -73,30 +82,35 @@ function RequestCardImpl({ request, draggable = true, onOpen }: Props) {
       // 卡片内的链接/按钮各自 stopClick，导航与开详情不打架。
       onClick={onOpen && !isDragging ? handleOpen : undefined}
       className={cn(
-        // 白卡 + 柔和双层阴影 + 半透明边框：从灰底列里「浮」出来。
-        // 此前 border + 无阴影，卡片像贴在列上的一张纸
-        'group relative overflow-hidden rounded-lg border border-line/70 bg-surface shadow-card transition-[box-shadow,border-color,transform,opacity] duration-200 ease-out-expo',
+        'group relative overflow-hidden rounded-lg border border-line bg-surface transition-[box-shadow,border-color,opacity] duration-150 ease-out',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 focus-visible:ring-offset-1',
         isDragging
-          ? 'cursor-grabbing border-dashed border-brand-300 bg-brand-50/40 opacity-60 shadow-none'
+          ? 'cursor-grabbing border-dashed border-brand-500 bg-surface-brand/60 opacity-55 shadow-none'
           : draggable
-            ? 'cursor-grab hover:-translate-y-0.5 hover:border-line-strong hover:shadow-lift'
-            : 'hover:border-line-strong hover:shadow-lift'
+            ? 'cursor-grab hover:border-ink-faint/60 hover:shadow-lift'
+            : 'hover:border-ink-faint/50 hover:shadow-lift'
       )}
     >
-      {/* 优先级色条：见 PRIORITY_ACCENT（高/中用微渐变，低优先级退化为灰） */}
+      {/* 状态 / 优先级信号条 */}
       <span
         aria-hidden="true"
-        className={cn(
-          'absolute inset-y-0 left-0 w-[3px]',
-          PRIORITY_ACCENT[request.priority] ?? 'bg-line-strong'
-        )}
+        className={cn('absolute inset-y-0 left-0 w-[3px]', cardRailClass(request))}
       />
 
       <div className="px-3 py-2.5 pl-3.5">
-        <h4 className="line-clamp-2 text-body font-medium leading-snug tracking-tight text-ink">
-          {request.title}
-        </h4>
+        <div className="flex items-start justify-between gap-1.5">
+          <h4 className="line-clamp-2 text-body font-medium leading-snug tracking-tight text-ink">
+            {request.title}
+          </h4>
+          {request.priority === 'high' && (
+            <span
+              className="mt-0.5 shrink-0 rounded bg-rose-50 px-1 py-px font-mono text-[10px] font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300"
+              title="高优先级"
+            >
+              P0
+            </span>
+          )}
+        </div>
 
         {/* 008：项目徽章。与「定时」徽标同款密度（一行 micro 文字），
             无归属不渲染——「未归类」不是错误状态，不该占视觉空间。
@@ -106,7 +120,7 @@ function RequestCardImpl({ request, draggable = true, onOpen }: Props) {
             to={`/?project=${request.project_id}`}
             onPointerDown={stopDrag}
             onClick={stopClick}
-            className="mt-1 inline-flex max-w-full items-center gap-1 rounded-md bg-surface-muted px-1.5 py-0.5 text-micro text-ink-muted transition-colors hover:bg-brand-50 hover:text-accent dark:hover:bg-brand-500/10"
+            className="mt-1 inline-flex max-w-full items-center gap-1 rounded bg-surface-muted px-1.5 py-0.5 text-micro text-ink-muted transition-colors hover:bg-surface-brand hover:text-accent"
             title={`按项目「${request.project_name}」筛选`}
           >
             <Icon name="layers" className="h-2.5 w-2.5 shrink-0" />
@@ -118,7 +132,7 @@ function RequestCardImpl({ request, draggable = true, onOpen }: Props) {
             卡片上直接说清，否则用户把 409 当成故障（US4）。hover 逐条标题。 */}
         {(request.unmet_count ?? 0) > 0 && (
           <span
-            className="mt-1 inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-micro text-amber-700 ring-1 ring-inset ring-amber-200/70 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/25"
+            className="mt-1 inline-flex items-center gap-1 rounded bg-signal-soft px-1.5 py-0.5 text-micro text-signal-ink ring-1 ring-inset ring-signal/30"
             title={`前置未完成：${(request.unmet_titles ?? []).join('、')}——打开详情查看`}
           >
             <Icon name="clock" className="h-2.5 w-2.5 shrink-0" />
@@ -145,7 +159,7 @@ function RequestCardImpl({ request, draggable = true, onOpen }: Props) {
 
           {request.attachments.length > 0 && (
             <span
-              className="inline-flex items-center gap-0.5 text-micro text-ink-faint"
+              className="inline-flex items-center gap-0.5 font-mono text-micro text-ink-faint"
               title={`${request.attachments.length} 个附件`}
             >
               <Icon name="paperclip" className="h-3 w-3" />
@@ -156,7 +170,7 @@ function RequestCardImpl({ request, draggable = true, onOpen }: Props) {
           {/* 运行数：区分「刚建的需求」和「已经跑过几轮」*/}
           {(request.runs_summary?.total ?? 0) > 0 && (
             <span
-              className="inline-flex items-center gap-0.5 text-micro text-ink-faint"
+              className="inline-flex items-center gap-0.5 font-mono text-micro text-ink-faint"
               title={`${request.runs_summary?.completed ?? 0} 完成 / ${
                 request.runs_summary?.failed ?? 0
               } 失败`}
@@ -165,7 +179,7 @@ function RequestCardImpl({ request, draggable = true, onOpen }: Props) {
             </span>
           )}
 
-          <span className="ml-auto text-micro tabular-nums text-ink-faint">
+          <span className="ml-auto font-mono text-micro tabular-nums text-ink-faint">
             {new Date(request.created_at).toLocaleDateString('zh-CN', {
               month: '2-digit',
               day: '2-digit',

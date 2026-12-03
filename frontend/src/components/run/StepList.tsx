@@ -53,37 +53,35 @@ export function StepList({ steps }: { steps: RunStep[] }) {
 
             <span
               className={cn(
-                // ring 用 surface 令牌而非写死 ring-white：深色主题下白环
-                // 在深底上非常突兀，也偏离了令牌体系
-                'relative z-10 mt-1 flex h-[27px] w-[27px] shrink-0 items-center justify-center rounded-full ring-4 ring-surface',
-                step.status === 'completed'
-                  ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-300'
+                'relative z-10 mt-1 flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-md ring-4 ring-surface',
+                step.status === 'running'
+                  ? 'bg-signal-soft text-signal-ink ring-1 ring-inset ring-signal/35'
                   : step.status === 'failed'
-                    ? 'bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-300'
-                    : 'bg-amber-50 text-amber-600 dark:bg-amber-500/10 dark:text-amber-300'
+                    ? 'bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-300'
+                    : step.kind === 'final'
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                      : step.kind === 'tool'
+                        ? 'bg-surface-brand text-accent'
+                        : 'bg-surface-subtle text-ink-soft'
               )}
             >
               {step.status === 'running' ? (
-                <span className="relative flex h-2 w-2">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
-                  <span className="relative inline-flex h-2 w-2 rounded-full bg-amber-500" />
-                </span>
+                <span className="h-2 w-2 rounded-full bg-signal signal-breathe" />
               ) : (
-                <Icon name={step.status === 'failed' ? 'x' : 'check'} className="h-3.5 w-3.5" />
+                <Icon name={step.status === 'failed' ? 'x' : kind.icon} className="h-3.5 w-3.5" />
               )}
             </span>
 
-            <div className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 py-2.5 shadow-card transition-colors hover:border-line-strong">
+            <div className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-3 py-2.5 transition-colors hover:border-ink-faint/50">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-micro font-medium tabular-nums text-ink-faint">
+                <span className="font-mono text-micro font-medium tabular-nums text-ink-faint">
                   #{step.seq}
                 </span>
                 <span className="inline-flex items-center gap-1 text-ui font-medium text-ink">
-                  <Icon name={kind.icon} className="h-3.5 w-3.5 text-ink-faint" />
                   {kind.label}
                 </span>
                 {step.tool_name && (
-                  <span className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-micro text-ink-soft">
+                  <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-micro text-accent ring-1 ring-inset ring-line">
                     {step.tool_name}
                   </span>
                 )}
@@ -94,8 +92,8 @@ export function StepList({ steps }: { steps: RunStep[] }) {
                 </span>
               </div>
 
-              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-micro text-ink-faint">
-                <span className="inline-flex items-center gap-1">
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-micro text-ink-faint">
+                <span className="inline-flex items-center gap-1 tabular-nums">
                   <Icon name="clock" className="h-3 w-3" />
                   {formatDuration(step.duration_ms)}
                 </span>

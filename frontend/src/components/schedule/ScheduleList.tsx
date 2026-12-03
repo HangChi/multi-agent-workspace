@@ -173,7 +173,7 @@ export function ScheduleList({
 
           {/* 目标失效：规则看起来正常，到点却必然失败 */}
           {targetBroken && (
-            <p className="mt-2 flex items-start gap-1.5 rounded-md bg-amber-50 px-2 py-1.5 text-xs leading-relaxed text-amber-800">
+            <p className="mt-2 flex items-start gap-1.5 rounded-md bg-signal-soft px-2 py-1.5 text-xs leading-relaxed text-signal-ink">
               <Icon name="alert-triangle" className="mt-px h-3.5 w-3.5 shrink-0" />
               {target.status === 'archived'
                 ? '执行目标已归档，该规则到点会失败。请编辑并选择新的目标，或停用此规则。'

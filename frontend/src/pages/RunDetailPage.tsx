@@ -1,9 +1,11 @@
 /** 运行详情页（T072，US5）：状态/成本/步骤/制品 + 实时事件 + 取消/重试/回复。 */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
 
 import * as api from '../api/endpoints'
+import { dictKeys } from '../api/queryKeys'
 import { extractError } from '../api/client'
 import { StepList } from '../components/run/StepList'
 import { ExecutionCard } from '../components/run/ExecutionCard'
@@ -22,6 +24,7 @@ import { Icon } from '../components/ui/Icons'
 import { Input } from '../components/ui/Field'
 import { Page } from '../components/ui/Page'
 import { Skeleton } from '../components/ui/Skeleton'
+import { StepTrack, StepTrackLegend } from '../components/ui/StepTrack'
 import { useConfirm } from '../components/ui/useConfirm'
 import { useToast } from '../components/ui/useToast'
 import { LogPanel } from '../components/run/LogPanel'
@@ -70,7 +73,7 @@ function RetryProgress({ attempt, nextRetryAt }: { attempt: number; nextRetryAt:
   const secondsLeft = useRetryCountdown(nextRetryAt)
   return (
     <span
-      className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700 ring-1 ring-inset ring-amber-200/70 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/25"
+      className="inline-flex items-center gap-1.5 rounded-[5px] bg-signal-soft px-2 py-0.5 font-mono text-xs font-medium text-signal-ink ring-1 ring-inset ring-signal/35"
       data-testid="retry-progress"
     >
       <Icon name="clock" className="h-3.5 w-3.5" />
@@ -81,7 +84,7 @@ function RetryProgress({ attempt, nextRetryAt }: { attempt: number; nextRetryAt:
 
 function MetaTile({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="rounded-lg border border-line/80 bg-surface-muted/70 px-3 py-2">
+    <div className="rounded-lg border border-line bg-surface-muted/70 px-3 py-2">
       <dt className="text-micro text-ink-faint">{label}</dt>
       <dd className="mt-0.5 truncate text-ui font-medium text-ink">{children}</dd>
     </div>
@@ -90,6 +93,7 @@ function MetaTile({ label, children }: { label: string; children: React.ReactNod
 
 export function RunDetailPage() {
   const { runId } = useParams<{ runId: string }>()
+  const qc = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
   const [run, setRun] = useState<api.RunDetail | null>(null)
@@ -473,13 +477,19 @@ export function RunDetailPage() {
   }
 
   const terminal = TERMINAL_STATUSES.has(run.status)
+  const cachedAgents = qc.getQueryData<{ items: api.Agent[] }>(dictKeys.activeAgents)
+  const matchedAgent =
+    run.assignee_type === 'agent'
+      ? cachedAgents?.items.find((a) => a.id === run.assignee_id)
+      : undefined
+  const stepCapacity = matchedAgent?.max_steps
 
   return (
     <Page width="wide">
       <div className="flex items-center justify-between gap-3">
         <Link
           to="/"
-          className="inline-flex h-9 items-center gap-1.5 rounded-lg px-1.5 text-ui text-ink-muted transition-colors hover:bg-surface-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-ui text-ink-muted transition-colors hover:bg-ink/[0.05] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45"
         >
           <Icon name="arrow-left" className="h-4 w-4" />
           返回看板
@@ -497,20 +507,17 @@ export function RunDetailPage() {
       {/* 概要 */}
       <Card>
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex min-w-0 items-start gap-3">
-            <Icon name="play" />
-            <div className="min-w-0">
-              <p className="label-caps mb-1">运行详情</p>
-              <h1 className="font-mono text-lg font-semibold tracking-tight text-ink">
-                {run.id.slice(0, 8)}
-                <span className="text-ink-faint">…{run.id.slice(-4)}</span>
-              </h1>
-              <p className="mt-0.5 text-xs text-ink-faint">
-                {run.assignee_type === 'agent' ? 'Agent' : '组'} {run.assignee_id.slice(0, 8)} ·
-                请求 {run.request_id.slice(0, 8)} ·{' '}
-                {new Date(run.created_at).toLocaleString('zh-CN')}
-              </p>
-            </div>
+          <div className="min-w-0">
+            <p className="label-caps mb-1">运行详情</p>
+            <h1 className="font-mono text-lg font-semibold tracking-tight text-ink">
+              {run.id.slice(0, 8)}
+              <span className="text-ink-faint">…{run.id.slice(-4)}</span>
+            </h1>
+            <p className="mt-0.5 font-mono text-xs text-ink-faint">
+              {run.assignee_type === 'agent' ? 'Agent' : '组'}{' '}
+              {matchedAgent?.name ?? run.assignee_id.slice(0, 8)} · 请求 {run.request_id.slice(0, 8)}{' '}
+              · {new Date(run.created_at).toLocaleString('zh-CN')}
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -529,40 +536,61 @@ export function RunDetailPage() {
                 取消运行
               </Button>
             )}
-            {(run.status === 'failed' || run.status === 'timeout') && (
+            {(run.status === 'failed' ||
+              run.status === 'timeout' ||
+              run.status === 'cancelled') && (
               <Button
                 size="sm"
-                variant="success"
+                variant="primary"
                 leftIcon="refresh"
                 loading={acting === 'retry'}
                 onClick={() => void handleRetry()}
               >
-                重试
+                {run.status === 'cancelled' ? '重新运行' : '重试'}
               </Button>
             )}
           </div>
         </div>
 
-        <dl className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {/* 标志元素：步进轨（Step Track），一段一步 + 剩余配额 + 等宽成本 */}
+        <div className="mt-4 rounded-lg border border-line bg-surface-muted/70 px-3.5 py-3">
+          <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+            <span className="font-mono text-xs text-ink-soft">
+              已执行 <span className="font-semibold text-ink">{run.steps.length}</span>
+              {stepCapacity ? ` / ${stepCapacity}` : ''} 步
+            </span>
+            <span className="font-mono text-sm font-semibold tabular-nums text-ink">
+              ¥{formatCostYuan(run.cost_cents, run.cost_micros)}
+            </span>
+          </div>
+          <StepTrack steps={run.steps} capacity={stepCapacity} />
+          <StepTrackLegend className="mt-2" />
+        </div>
+
+        <dl className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
           <MetaTile label="策略">{STRATEGY_LABEL[run.strategy] ?? run.strategy}</MetaTile>
           <MetaTile label="当前步骤">
-            {run.current_step > 0 ? `第 ${run.current_step} 步` : '未开始'}
+            <span className="font-mono">
+              {run.current_step > 0 ? `第 ${run.current_step} 步` : '未开始'}
+            </span>
           </MetaTile>
           <MetaTile label="累计成本">
-            <span className="tabular-nums">¥{formatCostYuan(run.cost_cents, run.cost_micros)}</span>
+            <span className="font-mono tabular-nums">
+              ¥{formatCostYuan(run.cost_cents, run.cost_micros)}
+            </span>
           </MetaTile>
           {run.attempt > 1 && <MetaTile label="尝试次数">第 {run.attempt} 次</MetaTile>}
           <MetaTile label="实时连接">
             {socketStatus === 'connected' ? (
-              <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-300">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse-ring" />
+              <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 signal-breathe" />
                 已连接
               </span>
             ) : TERMINAL_STATUSES.has(run.status) ? (
               <span className="text-ink-faint">已结束</span>
             ) : socketStatus === 'reconnecting' ? (
-              <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-300">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+              <span className="inline-flex items-center gap-1.5 text-signal-ink">
+                <span className="h-1.5 w-1.5 rounded-full bg-signal signal-breathe" />
                 重连中（第 {retryCount} 次）
               </span>
             ) : socketStatus === 'failed' ? (
@@ -579,7 +607,7 @@ export function RunDetailPage() {
           </MetaTile>
           <div className="col-span-2 text-xs sm:col-span-4">
             <dt className="inline text-ink-muted">工具授权快照：</dt>
-            <dd className="inline break-words text-ink">
+            <dd className="inline break-words font-mono text-ink">
               {run.tool_grants_snapshot == null
                 ? '未记录（旧版或待路由运行）'
                 : run.tool_grants_snapshot.length === 0
@@ -618,8 +646,8 @@ export function RunDetailPage() {
               <Icon name="alert-circle" className="h-3.5 w-3.5" />
             </IconTile>
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-amber-900">Agent 需要补充信息才能继续</p>
-              <p className="mt-0.5 text-xs text-amber-700/80">
+              <p className="text-sm font-medium text-ink">Agent 需要补充信息才能继续</p>
+              <p className="mt-0.5 text-xs text-signal-ink">
                 填写后点击「回复并继续」，运行会从当前步骤接着执行。
               </p>
               <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
@@ -668,7 +696,7 @@ export function RunDetailPage() {
 
                 className="flex items-start gap-2.5 rounded-lg border border-line-subtle bg-surface-muted/60 p-3"
               >
-                <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-amber-100 text-micro font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-signal-soft font-mono text-micro font-medium text-signal-ink">
                   {entry.attempt}
                 </span>
 
@@ -795,7 +823,7 @@ export function RunDetailPage() {
         }}
       />
       {socketStatus === 'failed' && !terminal && (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300">
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-signal/35 bg-signal-soft px-3 py-2 text-xs text-signal-ink">
           <Icon name="alert-triangle" className="h-3.5 w-3.5 shrink-0" />
           实时连接多次重连失败，已切换为每 10 秒轮询（可能看不到最新进度）。
           <Button

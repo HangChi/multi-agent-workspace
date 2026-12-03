@@ -7,20 +7,28 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { extractError } from '../api/client'
 import { dictKeys } from '../api/queryKeys'
 import {
+  addGroupMember,
+  Agent,
+  cancelRun,
+  createGroup,
   createRequest,
   fetchAgents,
   fetchGroups,
   fetchRequest,
   fetchProjects,
   fetchRequests,
+  fetchRuns,
   fetchUserOptions,
   openDownloadUrl,
+  replyRun,
   resolveAttachmentDownloadUrl,
+  retryRun,
   RoutingStrategy,
   WorkRequest,
 } from '../api/endpoints'
 import { Board } from '../components/board/Board'
-import { AssignModal } from '../components/board/AssignModal'
+import { AssignModal, AssignTarget } from '../components/board/AssignModal'
+import { WorkflowCanvas } from '../components/workflow/WorkflowCanvas'
 import { DispatchPanel } from '../components/board/DispatchPanel'
 import { DependencySection } from '../components/request/DependencySection'
 import { RejectModal } from '../components/board/RejectModal'
@@ -33,7 +41,6 @@ import { ErrorBanner } from '../components/ui/ErrorBanner'
 import { Icon } from '../components/ui/Icons'
 import { Modal } from '../components/ui/Modal'
 import { Page } from '../components/ui/Page'
-import { PageHeader } from '../components/ui/PageHeader'
 import { useToast } from '../components/ui/useToast'
 import { cn } from '../components/ui/cn'
 import { useAcceptRequest, useAssignRequest, useRejectRequest } from '../hooks/useRequests'
@@ -70,6 +77,23 @@ export function BoardPage() {
   const [showForm, setShowForm] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [detail, setDetail] = useState<WorkRequest | null>(null)
+  const [busyRunId, setBusyRunId] = useState<string | null>(null)
+  const [viewMode, setViewMode] = useState<'workflow' | 'kanban'>(() => {
+    try {
+      return window.localStorage.getItem('aw.board.viewMode') === 'kanban' ? 'kanban' : 'workflow'
+    } catch {
+      return 'workflow'
+    }
+  })
+
+  const switchViewMode = (mode: 'workflow' | 'kanban') => {
+    setViewMode(mode)
+    try {
+      window.localStorage.setItem('aw.board.viewMode', mode)
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   /** 重拉单个需求的完整详情（经手链/dependencies 只有详情端有）。 */
   const refreshDetail = useCallback((id: string) => {
@@ -173,6 +197,23 @@ export function BoardPage() {
     queryFn: () => fetchGroups({ all: true }),
   })
 
+  // 工作流画布：拉取各 Agent 节点与编排组的运行摘要（活跃运行时 2.5s 刷新，静默时 12s）
+  const { data: runsData } = useQuery({
+    queryKey: ['runs', project],
+    queryFn: () =>
+      typeof fetchRuns === 'function'
+        ? fetchRuns({ project_id: project }).catch(() => ({ items: [], total: 0 }))
+        : Promise.resolve({ items: [], total: 0 }),
+    enabled: viewMode === 'workflow',
+    refetchInterval: (q) => {
+      const items = q.state.data?.items ?? []
+      const hasActive = items.some((r) =>
+        ['queued', 'running', 'retrying', 'needs_input'].includes(r.status)
+      )
+      return hasActive ? 2500 : 12000
+    },
+  })
+
   const createMut = useMutation({
     mutationFn: createRequest,
     onSuccess: () => {
@@ -184,15 +225,142 @@ export function BoardPage() {
     onError: (err) => setError(extractError(err)),
   })
 
-  const { assign, isPending: assigning } = useAssignRequest((err) => {
+  const { assign, assignAsync, isPending: assigning } = useAssignRequest((err) => {
     if (err) setError(err)
     else {
-      closeAssign()
-      toast.success(
-        pending?.target.kind === 'user' ? '已分派，对方会收到通知' : '已分配并进入执行队列'
-      )
+      if (pending) {
+        closeAssign()
+        toast.success(
+          pending.target.kind === 'user' ? '已分派，对方会收到通知' : '已分配并进入执行队列'
+        )
+      }
+      void qc.invalidateQueries({ queryKey: ['runs'] })
     }
   })
+
+  /** 工作流画布：单 Agent / 编排组磁吸松手直接入队执行（免弹窗）。 */
+  const handleDirectAssign = useCallback(
+    (req: WorkRequest, target: AssignTarget, strategy?: RoutingStrategy) => {
+      setError(null)
+      const label =
+        target.kind === 'agent'
+          ? (agents?.items ?? []).find((a) => a.id === target.id)?.name
+          : (groups?.items ?? []).find((g) => g.id === target.id)?.name
+      void assignAsync({
+        requestId: req.id,
+        payload: {
+          assignee_type: target.kind,
+          assignee_id: target.id,
+          strategy,
+        },
+        assigneeLabel: label,
+      })
+        .then(() => {
+          toast.success(`已派发给「${label ?? '目标节点'}」`, '任务已进入该节点执行队列')
+          void qc.invalidateQueries({ queryKey: ['runs'] })
+        })
+        .catch(() => undefined)
+    },
+    [agents?.items, groups?.items, assignAsync, qc, toast]
+  )
+
+  /** 节点级任务控制：中断 / 失败重试 / 中断重试 / 补充回复 / 画布拉线建流水线组。 */
+  const handleNodeCancelRun = useCallback(
+    async (runId: string) => {
+      setBusyRunId(runId)
+      setError(null)
+      try {
+        await cancelRun(runId)
+        toast.info('已中断该任务', '可随时在节点上点击「中断重试」恢复运行')
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: ['runs'] }),
+          qc.invalidateQueries({ queryKey: ['requests'] }),
+        ])
+      } catch (e) {
+        setError(extractError(e))
+      } finally {
+        setBusyRunId(null)
+      }
+    },
+    [qc, toast]
+  )
+
+  const handleNodeRetryRun = useCallback(
+    async (runId: string, fromCancelled: boolean) => {
+      setBusyRunId(runId)
+      setError(null)
+      try {
+        await retryRun(runId)
+        toast.success(fromCancelled ? '中断任务已重新入队' : '失败任务已重新入队重试')
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: ['runs'] }),
+          qc.invalidateQueries({ queryKey: ['requests'] }),
+        ])
+      } catch (e) {
+        setError(extractError(e))
+      } finally {
+        setBusyRunId(null)
+      }
+    },
+    [qc, toast]
+  )
+
+  const handleNodeReplyRun = useCallback(
+    async (runId: string, message: string): Promise<boolean> => {
+      setBusyRunId(runId)
+      setError(null)
+      try {
+        await replyRun(runId, message)
+        toast.success('已提交补充信息，Agent 继续执行')
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: ['runs'] }),
+          qc.invalidateQueries({ queryKey: ['requests'] }),
+        ])
+        return true
+      } catch (e) {
+        setError(extractError(e))
+        return false
+      } finally {
+        setBusyRunId(null)
+      }
+    },
+    [qc, toast]
+  )
+
+  const handleConnectAgents = useCallback(
+    async (fromAgent: Agent, toAgent: Agent, existingGroupId?: string) => {
+      setError(null)
+      try {
+        if (existingGroupId) {
+          const existing = (groups?.items ?? []).find((g) => g.id === existingGroupId)
+          if (existing?.members.some((m) => m.agent_id === toAgent.id)) {
+            toast.info('该 Agent 已在此流水线中')
+            return
+          }
+          await addGroupMember(existingGroupId, {
+            agent_id: toAgent.id,
+            position: existing?.members.length ?? 1,
+          })
+          await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
+          toast.success(`已将「${toAgent.name}」串联到流水线末尾`)
+          return
+        }
+        const baseName = `${fromAgent.name} → ${toAgent.name}`.slice(0, 56)
+        const created = await createGroup({
+          name: baseName,
+          description: '由工作流画布连线创建',
+          routing_strategy: 'pipeline',
+        })
+        await addGroupMember(created.id, { agent_id: fromAgent.id, position: 0 })
+        await addGroupMember(created.id, { agent_id: toAgent.id, position: 1 })
+        await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
+        toast.success(`已创建串联流水线「${baseName}」`)
+      } catch (e) {
+        setError(extractError(e))
+      }
+    },
+    [groups?.items, qc, toast]
+  )
 
   const { accept, isPending: accepting } = useAcceptRequest((err) => {
     if (err) setError(err)
@@ -264,70 +432,110 @@ export function BoardPage() {
   }
 
   return (
-    <Page>
-      <PageHeader
-        eyebrow="工作台"
-        title="需求看板"
-        description={
-          scope === 'relevant'
-            ? '我的需求与分派给我的需求同板显示；拖到员工卡是转交责任，拖到 Agent/组是启动执行。'
-            : '仅显示我创建的需求。'
-        }
-        icon={<Icon name="grid" />}
-        actions={
-          <>
-            {/* 007：范围切换（relevant 默认 / mine 兼容旧视图）。
-                iOS/Linear 式分段控件：灰轨道 + 白 pill + 投影。
-                实心蓝 pill 在白底上像「另一个按钮」，白 pill 才像
-                「被选中的段」——两者视觉语义完全不同。 */}
-            <div
-              role="group"
-              aria-label="看板范围"
-              className="hidden items-center gap-0.5 rounded-lg border border-line/80 bg-surface-subtle p-0.5 shadow-card sm:flex"
-            >
-              {(
-                [
-                  ['relevant', '与我相关'],
-                  ['mine', '我创建的'],
-                ] as const
-              ).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={scope === value}
-                  onClick={() => setScope(value)}
-                  className={cn(
-                    'rounded-md px-2.5 py-1 text-xs font-medium transition-all duration-150',
-                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40',
-                    scope === value
-                      ? 'bg-surface text-accent shadow-card ring-1 ring-inset ring-line/70'
-                      : 'text-ink-muted hover:text-ink'
-                  )}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            {counts.running > 0 && (
-              <span className="hidden items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink-muted shadow-card sm:flex">
-                <span className="h-1.5 w-1.5 rounded-full bg-sky-500 animate-pulse-ring" />
-                <span className="font-semibold tabular-nums text-ink">{counts.running}</span>
-                个正在执行
-              </span>
-            )}
-            <Button
-              variant={showForm ? 'secondary' : 'primary'}
-              leftIcon={showForm ? 'chevron-up' : 'plus'}
-              onClick={() => {
-                setShowForm((v) => !v)
-                setError(null)
-              }}
-            >
-              {showForm ? '收起表单' : '新建需求'}
-            </Button>
-          </>
-        }
-      />
+    <Page className="space-y-3 sm:space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <h1 className="font-display text-page-title-sm font-semibold text-ink sm:text-page-title">
+            需求看板
+          </h1>
+          <span
+            tabIndex={0}
+            role="note"
+            aria-label={
+              scope === 'relevant'
+                ? '我的需求与分派给我的需求同板显示；拖到员工卡是转交责任，拖到 Agent/组是启动执行。'
+                : '仅显示我创建的需求。'
+            }
+            title={
+              scope === 'relevant'
+                ? '我的需求与分派给我的需求同板显示；拖到员工卡是转交责任，拖到 Agent/组是启动执行。'
+                : '仅显示我创建的需求。'
+            }
+            className="inline-flex h-5 w-5 cursor-help items-center justify-center rounded-full border border-line-strong text-micro font-mono text-ink-faint transition-colors hover:border-ink-faint hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45"
+          >
+            ?
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {/* 工作流画布 ⇄ 经典看板 视图切换 */}
+          <div
+            role="group"
+            aria-label="视图模式"
+            className="inline-flex items-center gap-0.5 rounded-lg bg-surface-subtle p-0.5"
+          >
+            {(
+              [
+                ['workflow', '工作流画布'],
+                ['kanban', '经典看板'],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={viewMode === mode}
+                onClick={() => switchViewMode(mode)}
+                className={cn(
+                  'rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-150',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40',
+                  viewMode === mode
+                    ? 'bg-ink text-on-ink shadow-[0_1px_2px_rgb(var(--shadow)/0.12)]'
+                    : 'text-ink-muted hover:text-ink'
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div
+            role="group"
+            aria-label="看板范围"
+            className="inline-flex items-center gap-0.5 rounded-lg bg-surface-subtle p-0.5"
+          >
+            {(
+              [
+                ['relevant', '与我相关'],
+                ['mine', '我创建的'],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={scope === value}
+                onClick={() => setScope(value)}
+                className={cn(
+                  'rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-150',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40',
+                  scope === value
+                    ? 'bg-surface text-ink shadow-[0_1px_2px_rgb(var(--shadow)/0.08)] ring-1 ring-inset ring-line'
+                    : 'text-ink-muted hover:text-ink'
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {counts.running > 0 && (
+            <span className="hidden items-center gap-1.5 rounded-lg border border-signal/35 bg-signal-soft px-2.5 py-1 text-xs text-signal-ink sm:flex">
+              <span className="h-1.5 w-1.5 rounded-full bg-signal signal-breathe" />
+              <span className="font-mono font-semibold tabular-nums">{counts.running}</span>
+              个正在执行
+            </span>
+          )}
+          <Button
+            variant={showForm ? 'secondary' : 'primary'}
+            size="sm"
+            leftIcon={showForm ? 'chevron-up' : 'plus'}
+            onClick={() => {
+              setShowForm((v) => !v)
+              setError(null)
+            }}
+          >
+            {showForm ? '收起表单' : '新建需求'}
+          </Button>
+        </div>
+      </div>
 
       {error && !pending && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
 
@@ -366,28 +574,56 @@ export function BoardPage() {
         />
       )}
 
-      <Board
-        requests={requests}
-        agents={activeAgents}
-        groups={allGroups}
-        users={userOptions?.items ?? []}
-        projects={projectOptions?.items ?? []}
-        project={project}
-        onProjectChange={onProjectChange}
-        isLoading={isLoading}
-        onAssignStart={(r, t) => {
-          // 新开一次分配先清掉上一次的失败错误：否则新弹窗一打开
-          // 就挂着旧的错误文案，用户会误以为是当前这次失败
-          setError(null)
-          openAssign(r, t)
-        }}
-        onOpenDetail={handleOpenDetail}
-        emptyAction={
-          <Button variant="primary" leftIcon="plus" onClick={() => setShowForm(true)}>
-            新建第一张需求
-          </Button>
-        }
-      />
+      {viewMode === 'workflow' ? (
+        <WorkflowCanvas
+          requests={requests}
+          runs={runsData?.items ?? []}
+          agents={activeAgents}
+          groups={allGroups}
+          users={userOptions?.items ?? []}
+          projects={projectOptions?.items ?? []}
+          project={project}
+          onProjectChange={onProjectChange}
+          isLoading={isLoading}
+          busyRunId={busyRunId}
+          onDirectAssign={handleDirectAssign}
+          onColleagueAssignStart={(r, t) => {
+            setError(null)
+            openAssign(r, t)
+          }}
+          onConnectAgents={handleConnectAgents}
+          onCancelRun={(id) => void handleNodeCancelRun(id)}
+          onRetryRun={(id, fromCancelled) => void handleNodeRetryRun(id, fromCancelled)}
+          onReplyRun={handleNodeReplyRun}
+          onOpenDetail={handleOpenDetail}
+          emptyAction={
+            <Button variant="primary" leftIcon="plus" onClick={() => setShowForm(true)}>
+              新建第一张需求
+            </Button>
+          }
+        />
+      ) : (
+        <Board
+          requests={requests}
+          agents={activeAgents}
+          groups={allGroups}
+          users={userOptions?.items ?? []}
+          projects={projectOptions?.items ?? []}
+          project={project}
+          onProjectChange={onProjectChange}
+          isLoading={isLoading}
+          onAssignStart={(r, t) => {
+            setError(null)
+            openAssign(r, t)
+          }}
+          onOpenDetail={handleOpenDetail}
+          emptyAction={
+            <Button variant="primary" leftIcon="plus" onClick={() => setShowForm(true)}>
+              新建第一张需求
+            </Button>
+          }
+        />
+      )}
 
       {/* 分配 / 分派确认弹窗 */}
       {pending && (

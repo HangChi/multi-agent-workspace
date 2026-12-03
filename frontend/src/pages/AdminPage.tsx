@@ -21,7 +21,7 @@ import { ExternalToolServers } from '../components/admin/ExternalToolServers'
 import { InviteCodes } from '../components/admin/InviteCodes'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
-import { Card, IconTile } from '../components/ui/Card'
+import { Card } from '../components/ui/Card'
 import { EmptyState } from '../components/ui/EmptyState'
 import { ErrorBanner } from '../components/ui/ErrorBanner'
 import { Input } from '../components/ui/Field'
@@ -275,14 +275,9 @@ export function AdminPage() {
   return (
     <Page>
       <PageHeader
-        eyebrow="设置"
         title="管理后台"
         description="查看全站操作审计日志，支持按用户与动作筛选。"
-        icon={
-          <IconTile tone="slate" size="lg">
-            <Icon name="shield" className="h-5 w-5" />
-          </IconTile>
-        }
+        icon={<Icon name="shield" />}
         actions={
           <Button
             variant="secondary"
@@ -812,7 +807,7 @@ export function AdminPage() {
                     <tr
                       key={`${access.occurred_at}-${index}`}
                       className={
-                        access.target_domain == null ? 'bg-amber-50/60 dark:bg-amber-500/10' : ''
+                        access.target_domain == null ? 'bg-signal-soft/70' : ''
                       }
                     >
                       <td className="px-2 py-2 font-mono text-ink">

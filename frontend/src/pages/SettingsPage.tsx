@@ -50,29 +50,38 @@ function ThemePreview({ mode }: { mode: ThemeMode }) {
       aria-hidden="true"
       className={cn(
         'relative block h-[54px] w-full overflow-hidden rounded-md border',
-        dark ? 'border-slate-700 bg-slate-900' : 'border-line bg-white'
+        dark ? 'border-[#262932] bg-[#0E0F13]' : 'border-line bg-[#ECEEF1]'
       )}
     >
       <span
-        className={cn('absolute inset-y-0 left-0 w-[22%]', dark ? 'bg-slate-800' : 'bg-slate-100')}
+        className={cn(
+          'absolute inset-x-0 top-0 h-2.5 border-b',
+          dark ? 'border-[#262932] bg-[#16181E]' : 'border-[#DADDE3] bg-white'
+        )}
       />
-      <span className="absolute left-[30%] right-3 top-2 space-y-1.5">
+      <span className="absolute left-2.5 right-2.5 top-4 space-y-1.5">
         <span
-          className={cn('block h-1.5 w-8/12 rounded-full', dark ? 'bg-slate-600' : 'bg-slate-300')}
+          className={cn('block h-1.5 w-7/12 rounded-sm', dark ? 'bg-[#545A68]' : 'bg-[#15171C]/70')}
         />
-        <span
-          className={cn('block h-1.5 w-5/12 rounded-full', dark ? 'bg-slate-700' : 'bg-slate-200')}
-        />
-        <span className="mt-2 flex gap-1.5">
+        <span className="flex gap-1">
+          <span className="h-1 w-4 rounded-[1px] bg-[#3B3BF0]" />
+          <span className="h-1 w-4 rounded-[1px] bg-[#F0A01A]" />
           <span
-            className={cn('block h-4 flex-1 rounded', dark ? 'bg-slate-800' : 'bg-slate-100')}
+            className={cn('h-1 flex-1 rounded-[1px]', dark ? 'bg-[#262932]' : 'bg-[#DADDE3]')}
           />
-          <span className="block h-4 flex-1 rounded bg-brand-500/70" />
+        </span>
+        <span className="flex gap-1.5 pt-0.5">
+          <span
+            className={cn('block h-3.5 flex-1 rounded-sm', dark ? 'bg-[#16181E]' : 'bg-white')}
+          />
+          <span
+            className={cn('block h-3.5 flex-1 rounded-sm', dark ? 'bg-[#16181E]' : 'bg-white')}
+          />
         </span>
       </span>
       {auto && (
         <span className="absolute inset-0 flex">
-          <span className="h-full w-1/2 bg-slate-900/85" />
+          <span className="h-full w-1/2 bg-[#0E0F13]/85" />
         </span>
       )}
     </span>
@@ -80,8 +89,8 @@ function ThemePreview({ mode }: { mode: ThemeMode }) {
 }
 
 const THEME_OPTIONS: { value: ThemeMode; label: string; hint: string; icon: IconName }[] = [
-  { value: 'light', label: '浅色', hint: '蓝白，日间默认', icon: 'sun' },
-  { value: 'dark', label: '深色', hint: '深海军蓝，夜间护眼', icon: 'moon' },
+  { value: 'light', label: '浅色', hint: '雾面与墨色，日间默认', icon: 'sun' },
+  { value: 'dark', label: '深色', hint: '深墨调度台，夜间护眼', icon: 'moon' },
   { value: 'system', label: '跟随系统', hint: '随系统外观自动切换', icon: 'monitor' },
 ]
 
@@ -96,7 +105,6 @@ export function SettingsPage() {
   return (
     <Page>
       <PageHeader
-        eyebrow="设置"
         title="通用设置"
         description="外观、账号与系统信息。低频但又必须能找到的东西，都放在这里。"
         icon={<Icon name="settings" />}
@@ -131,7 +139,7 @@ export function SettingsPage() {
                     'group rounded-xl border p-2.5 text-left transition-all duration-150',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40 focus-visible:ring-offset-1',
                     active
-                      ? 'border-brand-400 bg-brand-50/50 ring-1 ring-brand-500/20'
+                      ? 'border-brand-600 bg-surface-brand ring-1 ring-brand-600/25'
                       : 'border-line hover:border-line-strong hover:bg-surface-muted'
                   )}
                 >
@@ -167,7 +175,7 @@ export function SettingsPage() {
           </div>
 
           <div className="mt-4 flex items-center gap-3 rounded-xl bg-surface-muted p-3">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-brand-500 to-brand-700 text-sm font-semibold text-white">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-ink font-mono text-sm font-semibold text-on-ink">
               {(user?.email ?? '?').slice(0, 1).toUpperCase()}
             </span>
             <div className="min-w-0 flex-1">
@@ -205,7 +213,7 @@ export function SettingsPage() {
               <Link
                 key={item.to}
                 to={item.to}
-                className="group flex items-start gap-3 rounded-xl border border-line/80 bg-surface p-3.5 shadow-card transition-all duration-200 ease-out-expo hover:-translate-y-0.5 hover:border-line-strong hover:shadow-panel focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40"
+                className="group flex items-start gap-3 rounded-xl border border-line bg-surface p-3.5 transition-[border-color,box-shadow] duration-150 hover:border-ink-faint/60 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40"
               >
                 <IconTile tone="slate" size="md">
                   <Icon name={item.icon} className="h-4 w-4" />
@@ -237,9 +245,9 @@ export function SettingsPage() {
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-ink">系统信息</h2>
               <p className="mt-0.5 text-ui leading-relaxed text-ink-muted">
-                前端 v0.1.0 · 时区 Asia/Shanghai · 构建产物经 Nginx 提供静态服务。
-                这里只放不随运行状态变化的信息——界面不再显示「系统正常」徽标，
-                需要看运行情况请到仪表盘。
+                Agent 工作台 · 内部协作平台 · 前端 <span className="font-mono">v0.2.0</span> · 时区{' '}
+                <span className="font-mono">Asia/Shanghai</span> · 构建产物经 Nginx 提供静态服务。
+                需要看实时运行情况请到仪表盘。
               </p>
             </div>
           </div>
