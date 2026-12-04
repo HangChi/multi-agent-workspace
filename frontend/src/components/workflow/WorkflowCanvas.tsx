@@ -197,7 +197,7 @@ export function WorkflowCanvas({
   const toast = useToast()
   const [q, setQ] = useState('')
   const [userFilter, setUserFilter] = useState('')
-  const [showCompletedRequests, setShowCompletedRequests] = useState(false)
+  const [railTab, setRailTab] = useState<'inbox' | 'history'>('inbox')
 
   // 入口节点的投递模式偏好（默认 true = 启动整条串联工作流；false = 仅单跑该节点）
   const [entrySingleOnly, setEntrySingleOnly] = useState<Record<string, boolean>>({})
@@ -252,32 +252,47 @@ export function WorkflowCanvas({
   }, [groups])
 
   // 统一把所有 Run 汇聚到对应的唯一单 Agent 节点（单跑 + 工作流子任务全在同一个节点上，绝不分家！）
-  const { runsByAgent, activeRunsByGroup, latestFailedRunByRequest } = useMemo(() => {
-    const runsByAgent = new Map<string, RunSummary[]>()
-    const activeRunsByGroup = new Map<string, RunSummary[]>()
-    const latestFailedRunByRequest = new Map<string, RunSummary>()
+  const { runsByAgent, activeRunsByGroup, latestFailedRunByRequest, latestRunByRequest } =
+    useMemo(() => {
+      const runsByAgent = new Map<string, RunSummary[]>()
+      const activeRunsByGroup = new Map<string, RunSummary[]>()
+      const latestFailedRunByRequest = new Map<string, RunSummary>()
+      const latestRunByRequest = new Map<string, RunSummary>()
+      const activeSet = new Set(['queued', 'running', 'retrying', 'needs_input'])
 
-    for (const run of runs) {
-      if (run.assignee_type === 'agent') {
-        const list = runsByAgent.get(run.assignee_id) ?? []
-        list.push(run)
-        runsByAgent.set(run.assignee_id, list)
-      } else if (run.assignee_type === 'group') {
-        if (['queued', 'running', 'retrying', 'needs_input'].includes(run.status)) {
-          const list = activeRunsByGroup.get(run.assignee_id) ?? []
+      for (const run of runs) {
+        if (run.assignee_type === 'agent') {
+          const list = runsByAgent.get(run.assignee_id) ?? []
           list.push(run)
-          activeRunsByGroup.set(run.assignee_id, list)
+          runsByAgent.set(run.assignee_id, list)
+        } else if (run.assignee_type === 'group') {
+          if (activeSet.has(run.status)) {
+            const list = activeRunsByGroup.get(run.assignee_id) ?? []
+            list.push(run)
+            activeRunsByGroup.set(run.assignee_id, list)
+          }
+        }
+        if (
+          ['failed', 'timeout', 'cancelled'].includes(run.status) &&
+          !latestFailedRunByRequest.has(run.request_id)
+        ) {
+          latestFailedRunByRequest.set(run.request_id, run)
+        }
+        const prev = latestRunByRequest.get(run.request_id)
+        if (!prev) {
+          latestRunByRequest.set(run.request_id, run)
+        } else if (activeSet.has(run.status) && !activeSet.has(prev.status)) {
+          latestRunByRequest.set(run.request_id, run)
+        } else if (
+          activeSet.has(run.status) === activeSet.has(prev.status) &&
+          run.assignee_type === 'agent' &&
+          prev.assignee_type !== 'agent'
+        ) {
+          latestRunByRequest.set(run.request_id, run)
         }
       }
-      if (
-        ['failed', 'timeout', 'cancelled'].includes(run.status) &&
-        !latestFailedRunByRequest.has(run.request_id)
-      ) {
-        latestFailedRunByRequest.set(run.request_id, run)
-      }
-    }
-    return { runsByAgent, activeRunsByGroup, latestFailedRunByRequest }
-  }, [runs])
+      return { runsByAgent, activeRunsByGroup, latestFailedRunByRequest, latestRunByRequest }
+    }, [runs])
 
   // 推导画布上的全部有向边（GraphEdgeSpec[]）
   const edgeSpecs = useMemo<GraphEdgeSpec[]>(() => {
@@ -949,169 +964,294 @@ export function WorkflowCanvas({
         </div>
       </div>
 
-      {/* 主工作区：左侧需求/异常回流池 + 右侧单节点有向图画布 */}
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-[292px_minmax(0,1fr)]">
+      {/* 主工作区：左右严格等高锁定（lg:h-[calc(100vh-12.5rem)]），左侧顶部双视图切换自上而下展开 */}
+      <div className="grid grid-cols-1 gap-3 lg:h-[calc(100vh-12.5rem)] lg:min-h-[560px] lg:max-h-[820px] lg:grid-cols-[296px_minmax(0,1fr)]">
         <aside
           aria-label="待派发需求池"
-          className="flex flex-col rounded-xl border border-line bg-surface p-2.5 lg:max-h-[calc(100vh-10.5rem)]"
+          className="flex max-h-[460px] min-h-0 flex-col rounded-xl border border-line bg-surface p-2.5 lg:h-full lg:max-h-none"
         >
-          <div className="flex-1 space-y-3 overflow-y-auto pr-0.5">
-            {/* 分区 1：待派发需求 */}
-            <div>
-              <div className="mb-1.5 flex items-center justify-between px-1">
-                <span className="label-caps">待派发需求</span>
-                <span className="font-mono text-xs font-medium text-ink-faint">
-                  {isLoading ? '·' : inboxRequests.length}
-                </span>
-              </div>
+          {/* 顶部切换栏：待派发 vs 执行中/已完成（彻底告别底部向上弹的别扭抽屉） */}
+          <div
+            role="tablist"
+            aria-label="需求池视图"
+            className="mb-2.5 grid shrink-0 grid-cols-2 gap-1 rounded-lg bg-surface-subtle p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={railTab === 'inbox'}
+              onClick={() => setRailTab('inbox')}
+              className={cn(
+                'inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors',
+                railTab === 'inbox'
+                  ? 'bg-surface text-ink shadow-xs ring-1 ring-inset ring-line'
+                  : 'text-ink-muted hover:text-ink'
+              )}
+            >
+              <span>待派发</span>
+              <span className="font-mono text-[11px] tabular-nums text-ink-faint">
+                {isLoading ? '·' : inboxRequests.length}
+              </span>
+              {failedOrCancelledRequests.length > 0 && (
+                <span
+                  className="h-1.5 w-1.5 rounded-full bg-rose-500"
+                  title={`${failedOrCancelledRequests.length} 个失败/已中断任务待处理`}
+                />
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={railTab === 'history'}
+              onClick={() => setRailTab('history')}
+              className={cn(
+                'inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium transition-colors',
+                railTab === 'history'
+                  ? 'bg-surface text-ink shadow-xs ring-1 ring-inset ring-line'
+                  : 'text-ink-muted hover:text-ink'
+              )}
+            >
+              <span>执行中 / 已完成</span>
+              <span className="font-mono text-[11px] tabular-nums text-ink-faint">
+                {isLoading ? '·' : runningOrDoneRequests.length}
+              </span>
+            </button>
+          </div>
 
-              <div className="space-y-2">
-                {isLoading ? (
-                  <>
-                    <Skeleton className="h-16 rounded-lg" />
-                    <Skeleton className="h-16 rounded-lg opacity-60" />
-                  </>
-                ) : inboxRequests.length === 0 ? (
-                  <div className="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-line px-3 py-4 text-center">
-                    <span className="text-xs font-medium text-ink-muted">没有待派发新需求</span>
-                    <span className="text-micro text-ink-faint">
-                      点右上角「新建需求」，再从这里拖线到右侧节点启动
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-0.5">
+            {railTab === 'inbox' ? (
+              <>
+                {/* 分区 1：待派发需求 */}
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between px-1">
+                    <span className="label-caps">待派发需求</span>
+                    <span className="font-mono text-xs font-medium text-ink-faint">
+                      {isLoading ? '·' : inboxRequests.length}
                     </span>
                   </div>
-                ) : (
-                  inboxRequests.map((req) => (
-                    <RequestPoolCard
-                      key={req.id}
-                      req={req}
-                      agents={agents}
-                      pipelineRoleByAgent={pipelineRoleByAgent}
-                      controlGroups={controlGroups}
-                      beingDragged={
-                        dragWire?.mode === 'request' && dragWire.request.id === req.id
-                      }
-                      onStartWireDrag={(e) => startRequestWireDrag(e, req)}
-                      onDispatchAgent={(agentId) => dispatchToAgentNode(req, agentId)}
-                      onDispatchControl={(g) =>
-                        onDirectAssign(req, { kind: 'group', id: g.id }, g.routing_strategy)
-                      }
-                      onOpenDetail={() => {
-                        if (!dragWire) onOpenDetail(req)
-                      }}
-                    />
-                  ))
-                )}
-              </div>
-            </div>
 
-            {/* 分区 2：异常 / 已中断回流区（有失败或中断时自动常驻展示，绝不藏起来！） */}
-            {failedOrCancelledRequests.length > 0 && (
-              <div className="border-t border-line-subtle pt-2.5">
-                <div className="mb-1.5 flex items-center justify-between px-1">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.1em] text-rose-700 dark:text-rose-300">
-                    <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
-                    失败 / 已中断回流
-                  </span>
-                  <span className="font-mono text-xs font-semibold text-rose-700 dark:text-rose-300">
-                    {failedOrCancelledRequests.length}
-                  </span>
+                  <div className="space-y-2">
+                    {isLoading ? (
+                      <>
+                        <Skeleton className="h-16 rounded-lg" />
+                        <Skeleton className="h-16 rounded-lg opacity-60" />
+                      </>
+                    ) : inboxRequests.length === 0 ? (
+                      <div className="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-line px-3 py-4 text-center">
+                        <span className="text-xs font-medium text-ink-muted">没有待派发新需求</span>
+                        <span className="text-micro text-ink-faint">
+                          点右上角「新建需求」，再从这里拖线到右侧节点启动
+                        </span>
+                      </div>
+                    ) : (
+                      inboxRequests.map((req) => (
+                        <RequestPoolCard
+                          key={req.id}
+                          req={req}
+                          agents={agents}
+                          pipelineRoleByAgent={pipelineRoleByAgent}
+                          controlGroups={controlGroups}
+                          beingDragged={
+                            dragWire?.mode === 'request' && dragWire.request.id === req.id
+                          }
+                          onStartWireDrag={(e) => startRequestWireDrag(e, req)}
+                          onDispatchAgent={(agentId) => dispatchToAgentNode(req, agentId)}
+                          onDispatchControl={(g) =>
+                            onDirectAssign(req, { kind: 'group', id: g.id }, g.routing_strategy)
+                          }
+                          onOpenDetail={() => {
+                            if (!dragWire) onOpenDetail(req)
+                          }}
+                        />
+                      ))
+                    )}
+                  </div>
                 </div>
 
-                <div className="space-y-2">
-                  {failedOrCancelledRequests.map((req) => {
-                    const lastRun = latestFailedRunByRequest.get(req.id)
-                    const failedAgentName =
-                      lastRun?.assignee_type === 'agent'
-                        ? agentMap.get(lastRun.assignee_id)?.name
-                        : groups.find((g) => g.id === lastRun?.assignee_id)?.name
-                    const isCancelled = req.status === 'cancelled'
-                    const beingDragged =
-                      dragWire?.mode === 'request' && dragWire.request.id === req.id
+                {/* 分区 2：异常 / 已中断回流区（有失败或中断时自动常驻展示，绝不藏起来！） */}
+                {failedOrCancelledRequests.length > 0 && (
+                  <div className="border-t border-line-subtle pt-2.5">
+                    <div className="mb-1.5 flex items-center justify-between px-1">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.1em] text-rose-700 dark:text-rose-300">
+                        <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+                        失败 / 已中断回流
+                      </span>
+                      <span className="font-mono text-xs font-semibold text-rose-700 dark:text-rose-300">
+                        {failedOrCancelledRequests.length}
+                      </span>
+                    </div>
 
-                    return (
+                    <div className="space-y-2">
+                      {failedOrCancelledRequests.map((req) => {
+                        const lastRun = latestFailedRunByRequest.get(req.id)
+                        const failedAgentName =
+                          lastRun?.assignee_type === 'agent'
+                            ? agentMap.get(lastRun.assignee_id)?.name
+                            : groups.find((g) => g.id === lastRun?.assignee_id)?.name
+                        const isCancelled = req.status === 'cancelled'
+                        const beingDragged =
+                          dragWire?.mode === 'request' && dragWire.request.id === req.id
+
+                        return (
+                          <article
+                            key={req.id}
+                            onPointerDown={(e) => startRequestWireDrag(e, req)}
+                            onClick={() => {
+                              if (!dragWire) onOpenDetail(req)
+                            }}
+                            className={cn(
+                              'group relative select-none touch-none overflow-visible rounded-lg border p-2.5 pl-3 transition-[border-color,box-shadow]',
+                              isCancelled
+                                ? 'cursor-grab border-line-strong bg-surface-muted/60 hover:shadow-lift'
+                                : 'cursor-grab border-rose-200 bg-rose-50/55 hover:border-rose-300 hover:shadow-lift dark:border-rose-500/35 dark:bg-rose-500/10',
+                              beingDragged && 'border-brand-600 ring-2 ring-brand-500/20'
+                            )}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                'absolute inset-y-0 left-0 w-[3px] rounded-l-lg',
+                                isCancelled ? 'bg-ink-faint' : 'bg-rose-500'
+                              )}
+                            />
+                            {/* 右侧重派发连线栓：可拖到别的节点重跑！ */}
+                            <span
+                              aria-hidden="true"
+                              title="按住向右拖出连线，改派给其他节点重新执行"
+                              className="absolute -right-2 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded-full border-2 border-rose-400 bg-surface transition-transform group-hover:scale-110 group-hover:border-brand-600"
+                            >
+                              <span className="h-1.5 w-1.5 rounded-full bg-rose-500 group-hover:bg-brand-600" />
+                            </span>
+
+                            <div className="flex items-start justify-between gap-1.5 pr-1">
+                              <h4 className="line-clamp-2 text-xs font-medium leading-snug text-ink">
+                                {req.title}
+                              </h4>
+                              <span
+                                className={cn(
+                                  'shrink-0 rounded px-1 py-px text-[10px] font-medium',
+                                  isCancelled
+                                    ? 'bg-surface text-ink-muted'
+                                    : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                                )}
+                              >
+                                {isCancelled ? '已中断' : '执行失败'}
+                              </span>
+                            </div>
+
+                            {lastRun?.error && (
+                              <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-rose-700 dark:text-rose-300">
+                                {lastRun.error}
+                              </p>
+                            )}
+
+                            <div
+                              className="mt-2 flex items-center justify-between gap-1.5"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <span className="truncate text-[11px] text-ink-faint">
+                                {failedAgentName ? `节点：${failedAgentName}` : '可拖线换节点重跑'}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1">
+                                {lastRun && (
+                                  <button
+                                    type="button"
+                                    disabled={busyRunId === lastRun.id}
+                                    onClick={() => onRetryRun(lastRun.id, isCancelled)}
+                                    className="inline-flex h-6 items-center gap-1 rounded bg-ink px-2 text-[11px] font-medium text-on-ink hover:bg-ink-soft disabled:opacity-50"
+                                  >
+                                    <Icon name="refresh" className="h-3 w-3" />
+                                    {isCancelled ? '中断重试' : '失败重试'}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </article>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : runningOrDoneRequests.length === 0 ? (
+              <div className="flex min-h-[120px] flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-line px-3 py-6 text-center">
+                <span className="text-xs font-medium text-ink-muted">暂无执行中或已完成需求</span>
+                <span className="text-micro text-ink-faint">
+                  派发给右侧 Agent 节点后的任务会在这里自上而下展示
+                </span>
+              </div>
+            ) : (
+              <ul className="space-y-2">
+                {runningOrDoneRequests.map((r) => {
+                  const matchedRun = latestRunByRequest.get(r.id)
+                  const isRunning = r.status === 'running'
+                  const assigneeLabel = matchedRun
+                    ? matchedRun.assignee_type === 'agent'
+                      ? agentMap.get(matchedRun.assignee_id)?.name
+                      : groups.find((g) => g.id === matchedRun.assignee_id)?.name
+                    : undefined
+
+                  return (
+                    <li key={r.id}>
                       <article
-                        key={req.id}
-                        onPointerDown={(e) => startRequestWireDrag(e, req)}
-                        onClick={() => {
-                          if (!dragWire) onOpenDetail(req)
-                        }}
-                        className={cn(
-                          'group relative select-none touch-none overflow-visible rounded-lg border p-2.5 pl-3 transition-[border-color,box-shadow]',
-                          isCancelled
-                            ? 'cursor-grab border-line-strong bg-surface-muted/60 hover:shadow-lift'
-                            : 'cursor-grab border-rose-200 bg-rose-50/55 hover:border-rose-300 hover:shadow-lift dark:border-rose-500/35 dark:bg-rose-500/10',
-                          beingDragged && 'border-brand-600 ring-2 ring-brand-500/20'
-                        )}
+                        onClick={() => onOpenDetail(r)}
+                        className="group relative cursor-pointer overflow-hidden rounded-lg border border-line bg-surface p-2.5 pl-3 transition-[border-color,box-shadow] hover:border-line-strong hover:shadow-lift"
                       >
                         <span
                           aria-hidden="true"
                           className={cn(
-                            'absolute inset-y-0 left-0 w-[3px] rounded-l-lg',
-                            isCancelled ? 'bg-ink-faint' : 'bg-rose-500'
+                            'absolute inset-y-0 left-0 w-[3px]',
+                            isRunning ? 'bg-signal signal-breathe' : 'bg-emerald-500/75'
                           )}
                         />
-                        {/* 右侧重派发连线栓：可拖到别的节点重跑！ */}
-                        <span
-                          aria-hidden="true"
-                          title="按住向右拖出连线，改派给其他节点重新执行"
-                          className="absolute -right-2 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded-full border-2 border-rose-400 bg-surface transition-transform group-hover:scale-110 group-hover:border-brand-600"
-                        >
-                          <span className="h-1.5 w-1.5 rounded-full bg-rose-500 group-hover:bg-brand-600" />
-                        </span>
-
-                        <div className="flex items-start justify-between gap-1.5 pr-1">
+                        <div className="flex items-start justify-between gap-1.5">
                           <h4 className="line-clamp-2 text-xs font-medium leading-snug text-ink">
-                            {req.title}
+                            {r.title}
                           </h4>
                           <span
                             className={cn(
-                              'shrink-0 rounded px-1 py-px text-[10px] font-medium',
-                              isCancelled
-                                ? 'bg-surface text-ink-muted'
-                                : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                              'shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium',
+                              isRunning
+                                ? 'bg-signal-soft text-signal-ink'
+                                : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
                             )}
                           >
-                            {isCancelled ? '已中断' : '执行失败'}
+                            {isRunning ? '执行中' : '已完成'}
                           </span>
                         </div>
 
-                        {lastRun?.error && (
-                          <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-rose-700 dark:text-rose-300">
-                            {lastRun.error}
-                          </p>
-                        )}
-
-                        <div
-                          className="mt-2 flex items-center justify-between gap-1.5"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <span className="truncate text-[11px] text-ink-faint">
-                            {failedAgentName ? `节点：${failedAgentName}` : '可拖线换节点重跑'}
+                        <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-ink-faint">
+                          <span className="truncate">
+                            {assigneeLabel ??
+                              new Date(r.created_at).toLocaleDateString('zh-CN', {
+                                month: '2-digit',
+                                day: '2-digit',
+                              })}
                           </span>
-                          <div className="flex shrink-0 items-center gap-1">
-                            {lastRun && (
-                              <button
-                                type="button"
-                                disabled={busyRunId === lastRun.id}
-                                onClick={() => onRetryRun(lastRun.id, isCancelled)}
-                                className="inline-flex h-6 items-center gap-1 rounded bg-ink px-2 text-[11px] font-medium text-on-ink hover:bg-ink-soft disabled:opacity-50"
-                              >
-                                <Icon name="refresh" className="h-3 w-3" />
-                                {isCancelled ? '中断重试' : '失败重试'}
-                              </button>
-                            )}
-                          </div>
+                          {matchedRun ? (
+                            <Link
+                              to={`/runs/${matchedRun.id}`}
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex shrink-0 items-center gap-1 rounded bg-surface-brand px-1.5 py-0.5 font-medium text-accent hover:bg-brand-100/70 dark:hover:bg-brand-500/20"
+                            >
+                              <Icon name="activity" className="h-2.5 w-2.5" />
+                              执行详情
+                            </Link>
+                          ) : (
+                            <span className="text-ink-muted group-hover:text-ink">查看需求</span>
+                          )}
                         </div>
                       </article>
-                    )
-                  })}
-                </div>
-              </div>
+                    </li>
+                  )
+                })}
+              </ul>
             )}
           </div>
 
-          {/* 同事转交区 */}
+          {/* 同事转交区（稳固停靠底部，不随上方列表切换跳动） */}
           {users.length > 0 && (
-            <div className="mt-2.5 border-t border-line-subtle pt-2.5">
+            <div className="mt-2.5 shrink-0 border-t border-line-subtle pt-2.5">
               <div className="mb-1.5 flex items-center justify-between gap-1.5 px-1">
                 <span className="label-caps">转交同事 ({users.length})</span>
                 {users.length > 4 && (
@@ -1154,51 +1294,16 @@ export function WorkflowCanvas({
               </div>
             </div>
           )}
-
-          {/* 进行中/已完成需求归档抽屉 */}
-          {runningOrDoneRequests.length > 0 && (
-            <div className="mt-2 border-t border-line-subtle pt-2">
-              <button
-                type="button"
-                onClick={() => setShowCompletedRequests((v) => !v)}
-                className="flex w-full items-center justify-between rounded px-1 py-1 text-micro text-ink-faint hover:bg-surface-muted hover:text-ink-soft"
-              >
-                <span>执行中 / 已完成需求 ({runningOrDoneRequests.length})</span>
-                <Icon
-                  name={showCompletedRequests ? 'chevron-up' : 'chevron-down'}
-                  className="h-3 w-3"
-                />
-              </button>
-              {showCompletedRequests && (
-                <ul className="mt-1 max-h-32 space-y-1 overflow-y-auto">
-                  {runningOrDoneRequests.slice(0, 20).map((r) => (
-                    <li key={r.id}>
-                      <button
-                        type="button"
-                        onClick={() => onOpenDetail(r)}
-                        className="flex w-full items-center justify-between gap-2 rounded px-1.5 py-1 text-left text-micro text-ink-soft hover:bg-surface-muted"
-                      >
-                        <span className="truncate">{r.title}</span>
-                        <span className="shrink-0 font-mono text-[10px] text-ink-faint">
-                          {r.status}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
         </aside>
 
-        {/* 右侧：纯单节点有向图工作流画布 */}
+        {/* 右侧：纯单节点有向图工作流画布（与左侧栏高度严格一比一对齐） */}
         <section
           ref={viewportRef}
           aria-label="工作流调度画布"
           onPointerDown={startCanvasPan}
           onWheel={onCanvasWheel}
           style={{ backgroundPosition: `${pan.x}px ${pan.y}px` }}
-          className="canvas-dots relative min-h-[600px] select-none overflow-auto rounded-xl border border-line bg-surface-muted/55"
+          className="canvas-dots relative h-[560px] min-h-0 select-none overflow-auto rounded-xl border border-line bg-surface-muted/55 lg:h-full"
         >
           {agents.length === 0 && controlGroups.length === 0 && !isLoading ? (
             <div className="flex h-full min-h-[480px] items-center justify-center p-6">
