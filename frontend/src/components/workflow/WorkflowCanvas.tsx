@@ -104,6 +104,23 @@ function bezierPath(x1: number, y1: number, x2: number, y2: number): string {
   return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
 }
 
+/**
+ * 拖拽期间全局禁止页面文字被附带反白选中（覆盖 Safari / Chrome / Firefox）。
+ * 返回释放函数，在 pointerup / pointercancel / 组件卸载时调用。
+ */
+function acquireDragSelectionLock(): () => void {
+  window.getSelection?.()?.removeAllRanges()
+  document.documentElement.classList.add('aw-dragging')
+  const prevent = (ev: Event) => ev.preventDefault()
+  window.addEventListener('selectstart', prevent, true)
+  window.addEventListener('dragstart', prevent, true)
+  return () => {
+    document.documentElement.classList.remove('aw-dragging')
+    window.removeEventListener('selectstart', prevent, true)
+    window.removeEventListener('dragstart', prevent, true)
+  }
+}
+
 export interface WorkflowCanvasProps {
   requests: WorkRequest[]
   runs: RunSummary[]
@@ -382,7 +399,9 @@ export function WorkflowCanvas({
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onUp)
     window.addEventListener('keydown', onKeyDown)
+    const releaseSelectionLock = acquireDragSelectionLock()
     return () => {
+      releaseSelectionLock()
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
@@ -399,13 +418,17 @@ export function WorkflowCanvas({
     connecting,
   ])
 
-  // 从需求卡片启动连线拖拽（5px 激活阈值区分点击开详情与拖拽派发）
+  // 从需求卡片启动连线拖拽（6px 激活阈值区分点击开详情与拖拽派发，全程禁原生文字选中）
   const startRequestWireDrag = (e: React.PointerEvent<HTMLElement>, req: WorkRequest) => {
     if (e.button !== 0) return
     if ((e.target as HTMLElement).closest('button, a')) return
+    e.preventDefault()
+    window.getSelection?.()?.removeAllRanges()
     const cardEl = e.currentTarget
     const originX = e.clientX
     const originY = e.clientY
+    const blockSelect = (ev: Event) => ev.preventDefault()
+    window.addEventListener('selectstart', blockSelect, true)
 
     const onMoveCheck = (moveEv: PointerEvent) => {
       if (Math.hypot(moveEv.clientX - originX, moveEv.clientY - originY) < 6) return
@@ -431,6 +454,7 @@ export function WorkflowCanvas({
     }
 
     const cleanupCheck = () => {
+      window.removeEventListener('selectstart', blockSelect, true)
       window.removeEventListener('pointermove', onMoveCheck)
       window.removeEventListener('pointerup', onUpCheck)
       window.removeEventListener('pointercancel', onUpCheck)
@@ -445,6 +469,7 @@ export function WorkflowCanvas({
   const startAgentLinkDrag = useCallback(
     (e: React.PointerEvent<HTMLButtonElement>, agent: Agent, fromGroupId?: string) => {
       if (e.button !== 0) return
+      e.preventDefault()
       const rect = e.currentTarget.getBoundingClientRect()
       setDragWire({
         mode: 'link-agent',
@@ -464,7 +489,9 @@ export function WorkflowCanvas({
   const startNodeMove = (e: React.PointerEvent<HTMLElement>, nodeKey: string) => {
     if (e.button !== 0) return
     if ((e.target as HTMLElement).closest('button, a, input')) return
+    e.preventDefault()
     e.stopPropagation()
+    const releaseLock = acquireDragSelectionLock()
     const startClientX = e.clientX
     const startClientY = e.clientY
     const initial = getPos(nodeKey)
@@ -484,12 +511,15 @@ export function WorkflowCanvas({
     }
 
     const onUp = () => {
+      releaseLock()
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
     }
 
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
   }
 
   // 拖动空白画布平移
@@ -502,17 +532,22 @@ export function WorkflowCanvas({
     ) {
       return
     }
+    e.preventDefault()
+    const releaseLock = acquireDragSelectionLock()
     const startX = e.clientX - pan.x
     const startY = e.clientY - pan.y
     const onMove = (ev: PointerEvent) => {
       setPan({ x: ev.clientX - startX, y: ev.clientY - startY })
     }
     const onUp = () => {
+      releaseLock()
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
     }
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
   }
 
   // Ctrl/Cmd + 滚轮缩放画布
@@ -681,7 +716,7 @@ export function WorkflowCanvas({
                       if (!dragWire) onOpenDetail(req)
                     }}
                     className={cn(
-                      'group relative overflow-visible rounded-lg border bg-surface px-3 py-2.5 pl-3.5 transition-[border-color,box-shadow,opacity]',
+                      'group relative select-none touch-none overflow-visible rounded-lg border bg-surface px-3 py-2.5 pl-3.5 transition-[border-color,box-shadow,opacity]',
                       blocked
                         ? 'cursor-not-allowed border-line opacity-80'
                         : 'cursor-grab border-line hover:border-ink-faint/70 hover:shadow-lift active:cursor-grabbing',
@@ -908,7 +943,7 @@ export function WorkflowCanvas({
           style={{
             backgroundPosition: `${pan.x}px ${pan.y}px`,
           }}
-          className="canvas-dots relative min-h-[580px] overflow-auto rounded-xl border border-line bg-surface-muted/55 lg:overflow-hidden"
+          className="canvas-dots relative min-h-[580px] select-none overflow-auto rounded-xl border border-line bg-surface-muted/55 lg:overflow-hidden"
         >
           {agents.length === 0 && groups.length === 0 && !isLoading ? (
             <div className="flex h-full min-h-[460px] items-center justify-center p-6">

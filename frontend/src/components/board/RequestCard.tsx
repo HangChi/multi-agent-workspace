@@ -82,7 +82,7 @@ function RequestCardImpl({ request, draggable = true, onOpen }: Props) {
       // 卡片内的链接/按钮各自 stopClick，导航与开详情不打架。
       onClick={onOpen && !isDragging ? handleOpen : undefined}
       className={cn(
-        'group relative overflow-hidden rounded-lg border border-line bg-surface transition-[box-shadow,border-color,opacity] duration-150 ease-out',
+        'group relative select-none overflow-hidden rounded-lg border border-line bg-surface transition-[box-shadow,border-color,opacity] duration-150 ease-out',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 focus-visible:ring-offset-1',
         isDragging
           ? 'cursor-grabbing border-dashed border-brand-500 bg-surface-brand/60 opacity-55 shadow-none'

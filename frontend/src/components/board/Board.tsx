@@ -193,17 +193,19 @@ export function Board({
   )
 
   const handleDragStart = (e: DragStartEvent) => {
+    window.getSelection?.()?.removeAllRanges()
+    document.documentElement.classList.add('aw-dragging')
     const id = String(e.active.id).replace(/^request:/, '')
     setActive(requests.find((r) => r.id === id) ?? null)
   }
 
   const handleDragCancel = () => {
-    // 指针取消 / 窗口失焦也会触发 onDragCancel：不清 active 的话，
-    // DragOverlay 的幻影卡片会悬在页面上，还可能污染下一次 onDragEnd 的目标判断
+    document.documentElement.classList.remove('aw-dragging')
     setActive(null)
   }
 
   const handleDragEnd = (e: DragEndEvent) => {
+    document.documentElement.classList.remove('aw-dragging')
     const over = e.over
     const activeReq = active
     setActive(null)
