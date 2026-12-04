@@ -61,7 +61,7 @@ export function LogoMark({ size = 32, className, title = 'Agent 工作台' }: Lo
   )
 }
 
-/** 标识 + 文字组合，用于顶栏与登录页。 */
+/** 标识 + 文字组合，用于顶栏与登录页（与 Topbar / AuthShell 字重与字族严格一致）。 */
 export function LogoWordmark({
   size = 30,
   className,
@@ -72,11 +72,15 @@ export function LogoWordmark({
   textClassName?: string
 }) {
   return (
-    <span className={cn('flex items-center gap-2.5', className)}>
-      <LogoMark size={size} />
-      <span className={cn('flex items-baseline gap-1 text-[15px] leading-none', textClassName)}>
-        <span className="font-display font-semibold tracking-tight text-ink">Agent</span>
-        <span className="font-normal text-ink-muted">工作台</span>
+    <span className={cn('inline-flex items-center gap-2.5', className)}>
+      <LogoMark size={size} title="" />
+      <span
+        className={cn(
+          'font-display text-[15px] font-semibold leading-none tracking-tight text-ink',
+          textClassName
+        )}
+      >
+        Agent 工作台
       </span>
     </span>
   )

@@ -705,6 +705,10 @@ export function RunDetailPage() {
       : null
 
   const executedStepsCount = Math.max(run.steps.length, run.current_step)
+  const llmRoundsCount = run.steps.filter((s) => s.kind === 'llm').length
+  const trackCapacity = stepCapacity
+    ? run.steps.length + Math.max(0, stepCapacity - llmRoundsCount)
+    : undefined
 
   return (
     <Page width="wide" className="space-y-3">
@@ -915,10 +919,17 @@ export function RunDetailPage() {
                   />
                 </dd>
               </div>
-              <div className="px-3">
-                <dt className="text-[10px] text-ink-faint">步骤</dt>
+              <div
+                className="px-3"
+                title={
+                  stepCapacity
+                    ? `已用 ${llmRoundsCount} 轮模型推理 / 当前 Agent 配置上限 ${stepCapacity} 轮（可在 Agent 编辑页调至 1~100）`
+                    : `共执行 ${executedStepsCount} 个步骤`
+                }
+              >
+                <dt className="text-[10px] text-ink-faint">{stepCapacity ? '推理轮次' : '步骤'}</dt>
                 <dd className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-ink">
-                  {executedStepsCount}
+                  {stepCapacity ? llmRoundsCount : executedStepsCount}
                   {stepCapacity ? (
                     <span className="font-normal text-ink-faint">/{stepCapacity}</span>
                   ) : null}
@@ -935,7 +946,7 @@ export function RunDetailPage() {
 
           {run.steps.length > 0 && (
             <div className="mt-3">
-              <StepTrack steps={run.steps} capacity={stepCapacity} />
+              <StepTrack steps={run.steps} capacity={trackCapacity} />
             </div>
           )}
 
@@ -957,10 +968,10 @@ export function RunDetailPage() {
           )}
         </div>
 
-        {/* 主分栏体：768px 起即保持左轨迹栏 + 右内容舞台并排 */}
-        <div className="grid min-h-[460px] divide-y divide-line md:grid-cols-[248px_minmax(0,1fr)] md:divide-x md:divide-y-0 lg:grid-cols-[272px_minmax(0,1fr)]">
-          {/* 左栏：紧凑执行轨迹 */}
-          <aside className="bg-surface-muted/40 p-3">
+        {/* 主分栏体：固定视口高度窗口，左右两栏各自独立在固定窗口内滚动，绝不无限拉长整页 */}
+        <div className="grid divide-y divide-line md:h-[calc(100vh-252px)] md:min-h-[440px] md:max-h-[660px] md:grid-cols-[248px_minmax(0,1fr)] md:divide-x md:divide-y-0 lg:grid-cols-[272px_minmax(0,1fr)]">
+          {/* 左栏：紧凑执行轨迹（超长步骤也在固定窗口内独立滚动） */}
+          <aside className="max-h-[240px] min-h-0 overflow-y-auto bg-surface-muted/40 p-3 md:h-full md:max-h-none">
             <div className="mb-2 flex items-center justify-between px-2">
               <span className="text-xs font-semibold tracking-tight text-ink-soft">
                 执行轨迹
@@ -1014,8 +1025,8 @@ export function RunDetailPage() {
             )}
           </aside>
 
-          {/* 右栏：输出文档舞台 */}
-          <section className="flex min-w-0 flex-col bg-surface">
+          {/* 右栏：输出文档舞台（固定窗口高度，内部平滑滚动） */}
+          <section className="flex min-h-0 min-w-0 flex-col bg-surface md:h-full">
             {/* 轻量底线标签栏 */}
             <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line-subtle px-5">
               <div className="flex h-full items-center gap-4">
@@ -1119,11 +1130,11 @@ export function RunDetailPage() {
               </div>
             </div>
 
-            {/* 舞台内容区 */}
+            {/* 舞台内容区（严格受限于固定窗口高度，内容超出时在框内纵向滑动） */}
             <div
               ref={streamStageRef}
               onScroll={handleStageScroll}
-              className="flex-1 overflow-y-auto px-6 py-5"
+              className="max-h-[460px] min-h-[300px] flex-1 overflow-y-auto overscroll-contain px-6 py-5 md:max-h-none md:min-h-0"
               data-testid="run-output-stage"
             >
               {activeTab === 'logs' && !inspectedStep ? (

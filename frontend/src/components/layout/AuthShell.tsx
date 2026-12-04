@@ -17,7 +17,7 @@ const DEMO_RUNS: { title: string; agent: string; cost: string; steps: StepTrackS
   {
     title: '整理上周客诉并归类',
     agent: '客服分析 Agent',
-    cost: '$0.042',
+    cost: '¥0.042',
     cap: 12,
     steps: [
       { kind: 'llm', status: 'completed' },
@@ -31,7 +31,7 @@ const DEMO_RUNS: { title: string; agent: string; cost: string; steps: StepTrackS
   {
     title: '生成 Q4 渠道周报',
     agent: '报表流水线 · 3 个成员',
-    cost: '$0.118',
+    cost: '¥0.118',
     cap: 10,
     steps: [
       { kind: 'llm', status: 'completed' },
@@ -47,7 +47,7 @@ const DEMO_RUNS: { title: string; agent: string; cost: string; steps: StepTrackS
   {
     title: '核对合同条款差异',
     agent: '法务助手 Agent',
-    cost: '$0.009',
+    cost: '¥0.009',
     cap: 8,
     steps: [
       { kind: 'llm', status: 'completed' },
