@@ -40,6 +40,10 @@ interface Props {
   request: WorkRequest
   /** 是否可拖拽（created/pending/accepted/assigned 可转交或分配）。 */
   draggable?: boolean
+  /** 后端 /runs 聚合出的最新关联运行 ID（刷新页面后仍持久可见，全为原始类型以保持 memo 生效） */
+  latestRunId?: string
+  latestRunStatus?: string
+  latestAgentName?: string
   /**
    * 打开详情弹层。
    *
@@ -50,14 +54,22 @@ interface Props {
   onOpen?: (request: WorkRequest) => void
 }
 
-function RequestCardImpl({ request, draggable = true, onOpen }: Props) {
+function RequestCardImpl({
+  request,
+  draggable = true,
+  latestRunId,
+  latestRunStatus,
+  latestAgentName,
+  onOpen,
+}: Props) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `request:${request.id}`,
     data: { kind: 'request', id: request.id, title: request.title },
     disabled: !draggable,
   })
 
-  const runId = useBoardStore((s) => s.runByRequest[request.id])
+  const storeRunId = useBoardStore((s) => s.runByRequest[request.id])
+  const runId = latestRunId ?? storeRunId
 
   const handleOpen = useCallback(() => {
     onOpen?.(request)
@@ -76,9 +88,9 @@ function RequestCardImpl({ request, draggable = true, onOpen }: Props) {
     <article
       ref={setNodeRef}
       style={style}
-      {...attributes}
-      {...listeners}
-      // 整卡点击开详情：拖拽有 6px 激活约束兜底，不会误触。
+      {...(draggable ? attributes : {})}
+      {...(draggable ? listeners : {})}
+      // 整卡点击开详情：拖拽有 6px 激活约束兜底，不会误触；非可拖拽态不挂 dnd-kit 的 aria-disabled。
       // 卡片内的链接/按钮各自 stopClick，导航与开详情不打架。
       onClick={onOpen && !isDragging ? handleOpen : undefined}
       className={cn(
@@ -187,20 +199,34 @@ function RequestCardImpl({ request, draggable = true, onOpen }: Props) {
           </span>
         </div>
 
-        {/* 操作行：常驻只保留「查看运行」（有运行时才有意义），
-            其余按需出现，避免每张卡都挂一排按钮 */}
+        {/* 操作行：有运行时常驻展示执行 Agent 与「执行详情」直达入口 */}
         {(runId || onOpen) && (
-          <div className="mt-1.5 flex items-center gap-1.5">
+          <div className="mt-2 flex items-center gap-1.5 border-t border-line-subtle pt-1.5">
             {runId ? (
-              <Link
-                to={`/runs/${runId}`}
-                onPointerDown={stopDrag}
-                onClick={stopClick}
-                className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-micro font-medium text-accent transition-colors hover:bg-brand-50 dark:hover:bg-brand-500/10"
-              >
-                <Icon name="play" className="h-2.5 w-2.5" />
-                查看运行
-              </Link>
+              <>
+                {latestAgentName && (
+                  <span className="inline-flex min-w-0 items-center gap-1 truncate text-micro text-ink-muted">
+                    <Icon name="bot" className="h-3 w-3 shrink-0 text-ink-faint" />
+                    <span className="truncate">{latestAgentName}</span>
+                  </span>
+                )}
+                <Link
+                  to={`/runs/${runId}`}
+                  onPointerDown={stopDrag}
+                  onClick={stopClick}
+                  className={cn(
+                    'inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-micro font-medium transition-colors',
+                    latestRunStatus === 'running' || latestRunStatus === 'needs_input'
+                      ? 'bg-signal-soft text-signal-ink hover:bg-signal/20'
+                      : latestRunStatus === 'failed'
+                        ? 'bg-rose-50 text-rose-700 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300'
+                        : 'bg-surface-brand text-accent hover:bg-brand-100/70 dark:hover:bg-brand-500/20'
+                  )}
+                >
+                  <Icon name="activity" className="h-2.5 w-2.5" />
+                  执行详情
+                </Link>
+              </>
             ) : (
               <span className="text-micro text-ink-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
                 拖拽分配
@@ -214,7 +240,7 @@ function RequestCardImpl({ request, draggable = true, onOpen }: Props) {
                   e.stopPropagation()
                   handleOpen()
                 }}
-                className="ml-auto rounded px-1.5 py-0.5 text-micro text-ink-muted transition-all hover:bg-surface-subtle hover:text-ink focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40 group-hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+                className="ml-auto shrink-0 rounded px-1.5 py-0.5 text-micro text-ink-muted transition-all hover:bg-surface-subtle hover:text-ink focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40 group-hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
               >
                 详情
               </button>

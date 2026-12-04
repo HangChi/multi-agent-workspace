@@ -37,6 +37,7 @@ import { DependencySection } from '../components/request/DependencySection'
 import { RejectModal } from '../components/board/RejectModal'
 import { AttachmentUploader } from '../components/request/AttachmentUploader'
 import { RequestForm, RequestFormValues } from '../components/request/RequestForm'
+import { RETRY_STATUS_META } from '../components/run/RetryStatus'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { IconTile } from '../components/ui/Card'
@@ -49,6 +50,7 @@ import { cn } from '../components/ui/cn'
 import { useAcceptRequest, useAssignRequest, useRejectRequest } from '../hooks/useRequests'
 import { useAuthStore } from '../stores/authStore'
 import { useBoardStore } from '../stores/boardStore'
+import { formatCostYuan } from '../utils/formatCost'
 
 const PRIORITY_LABEL: Record<string, string> = {
   high: '高优先级',
@@ -200,14 +202,13 @@ export function BoardPage() {
     queryFn: () => fetchGroups({ all: true }),
   })
 
-  // 工作流画布：拉取各 Agent 节点与编排组的运行摘要（活跃运行时 2.5s 刷新，静默时 12s）
+  // 工作流画布与经典看板共用运行摘要（活跃运行时 2.5s 刷新，静默时 12s），让经典看板卡片与详情弹窗也能直达 Agent 运行详情
   const { data: runsData } = useQuery({
     queryKey: ['runs', project],
     queryFn: () =>
       typeof fetchRuns === 'function'
         ? fetchRuns({ project_id: project }).catch(() => ({ items: [], total: 0 }))
         : Promise.resolve({ items: [], total: 0 }),
-    enabled: viewMode === 'workflow',
     refetchInterval: (q) => {
       const items = q.state.data?.items ?? []
       const hasActive = items.some((r) =>
@@ -739,6 +740,7 @@ export function BoardPage() {
       ) : (
         <Board
           requests={requests}
+          runs={runsData?.items ?? []}
           agents={activeAgents}
           groups={allGroups}
           users={userOptions?.items ?? []}
@@ -860,29 +862,119 @@ export function BoardPage() {
               />
             )}
 
-            {currentDetail.runs_summary && currentDetail.runs_summary.total > 0 && (
+            {((currentDetail.runs_summary && currentDetail.runs_summary.total > 0) ||
+              (runsData?.items ?? []).some((r) => r.request_id === currentDetail.id)) && (
               <div>
-                <p className="mb-1 text-ui font-medium text-ink-soft">运行结果</p>
-                <p className="rounded-lg bg-surface-muted px-3 py-2.5 text-sm text-ink-soft">
-                  {[
-                    `${currentDetail.runs_summary.completed} 完成`,
-                    currentDetail.runs_summary.failed > 0
-                      ? `${currentDetail.runs_summary.failed} 失败`
-                      : null,
-                    currentDetail.runs_summary.cancelled > 0
-                      ? `${currentDetail.runs_summary.cancelled} 取消`
-                      : null,
-                    currentDetail.runs_summary.active > 0
-                      ? `${currentDetail.runs_summary.active} 进行中`
-                      : null,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                  <span className="text-ink-faint">
-                    {' '}
-                    / 共 {currentDetail.runs_summary.total} 个
-                  </span>
-                </p>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <p className="text-ui font-medium text-ink-soft">Agent 执行记录</p>
+                  {currentDetail.runs_summary && currentDetail.runs_summary.total > 0 && (
+                    <span className="text-xs text-ink-faint">
+                      {[
+                        `${currentDetail.runs_summary.completed} 完成`,
+                        currentDetail.runs_summary.failed > 0
+                          ? `${currentDetail.runs_summary.failed} 失败`
+                          : null,
+                        currentDetail.runs_summary.cancelled > 0
+                          ? `${currentDetail.runs_summary.cancelled} 取消`
+                          : null,
+                        currentDetail.runs_summary.active > 0
+                          ? `${currentDetail.runs_summary.active} 进行中`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}{' '}
+                      / 共 {currentDetail.runs_summary.total} 个
+                    </span>
+                  )}
+                </div>
+
+                {(() => {
+                  const detailRuns = (runsData?.items ?? []).filter(
+                    (r) => r.request_id === currentDetail.id
+                  )
+                  if (detailRuns.length === 0) {
+                    return (
+                      <p className="rounded-lg bg-surface-muted px-3 py-2.5 text-sm text-ink-soft">
+                        共有 {currentDetail.runs_summary?.total ?? 0} 条历史执行记录
+                      </p>
+                    )
+                  }
+                  return (
+                    <ul className="space-y-1.5">
+                      {detailRuns.map((r) => {
+                        const meta = RETRY_STATUS_META[r.status] ?? {
+                          label: r.status,
+                          tone: 'slate' as const,
+                        }
+                        const assigneeName =
+                          r.assignee_type === 'agent'
+                            ? (activeAgents.find((a) => a.id === r.assignee_id)?.name ??
+                              `Agent ${r.assignee_id.slice(0, 6)}`)
+                            : (allGroups.find((g) => g.id === r.assignee_id)?.name ??
+                              `编排组 ${r.assignee_id.slice(0, 6)}`)
+                        return (
+                          <li
+                            key={r.id}
+                            className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface-muted/60 px-3 py-2 text-xs"
+                          >
+                            <Icon
+                              name={r.assignee_type === 'agent' ? 'bot' : 'users'}
+                              className="h-3.5 w-3.5 shrink-0 text-ink-muted"
+                            />
+                            <span className="font-medium text-ink">{assigneeName}</span>
+                            {r.strategy === 'pipeline' && r.parent_run_id && (
+                              <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-ink-faint ring-1 ring-inset ring-line-subtle">
+                                Stage #{r.sequence}
+                              </span>
+                            )}
+                            <Badge
+                              tone={meta.tone}
+                              dot
+                              pulse={r.status === 'running'}
+                            >
+                              {meta.label}
+                            </Badge>
+                            <span className="font-mono text-[11px] tabular-nums text-ink-faint">
+                              {r.current_step > 0 ? `${r.current_step} 步 · ` : ''}¥
+                              {formatCostYuan(r.cost_cents, r.cost_micros)}
+                            </span>
+                            <div className="ml-auto flex items-center gap-1.5">
+                              {(r.status === 'failed' ||
+                                r.status === 'timeout' ||
+                                r.status === 'cancelled') && (
+                                <Button
+                                  size="xs"
+                                  variant="ghost"
+                                  leftIcon="refresh"
+                                  loading={busyRunId === r.id}
+                                  onClick={() =>
+                                    void handleNodeRetryRun(r.id, r.status === 'cancelled')
+                                  }
+                                >
+                                  重试
+                                </Button>
+                              )}
+                              <Button
+                                as="link"
+                                to={`/runs/${r.id}`}
+                                size="xs"
+                                variant="secondary"
+                                rightIcon="arrow-right"
+                              >
+                                执行详情
+                              </Button>
+                            </div>
+                            {r.error && (
+                              <p className="w-full truncate text-[11px] text-rose-600 dark:text-rose-300">
+                                {r.error}
+                              </p>
+                            )}
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )
+                })()}
               </div>
             )}
 

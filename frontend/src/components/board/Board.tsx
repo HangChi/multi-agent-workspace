@@ -29,9 +29,9 @@ import {
   useSensor,
   useSensors,
 } from '@dnd-kit/core'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { Agent, Group, Project, UserOption, WorkRequest } from '../../api/endpoints'
+import { Agent, Group, Project, RunSummary, UserOption, WorkRequest } from '../../api/endpoints'
 import { IconButton } from '../ui/Button'
 import { EmptyState } from '../ui/EmptyState'
 import { Icon } from '../ui/Icons'
@@ -77,8 +77,12 @@ const EMPTY_ITEMS: WorkRequest[] = []
 
 type Filter = 'all' | WorkRequest['status']
 
+/** 「全部」视图常驻核心三列；其余中间/异常态列仅在有卡片时自动展开，避免空列撑出视口导致首屏像空白 */
+const ALWAYS_VISIBLE_IN_ALL = new Set<WorkRequest['status']>(['created', 'running', 'completed'])
+
 interface Props {
   requests: WorkRequest[]
+  runs?: RunSummary[]
   agents: Agent[]
   groups: Group[]
   /** 007：在职员工（分派落点）。 */
@@ -124,6 +128,7 @@ const DRAG_ANNOUNCEMENTS = {
 
 export function Board({
   requests,
+  runs = [],
   agents,
   groups,
   users,
@@ -138,7 +143,43 @@ export function Board({
   const [q, setQ] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   const [active, setActive] = useState<WorkRequest | null>(null)
+  const columnsScrollRef = useRef<HTMLDivElement>(null)
   const toast = useToast()
+
+  // 切换状态筛选回到「全部」时复位横向滚动偏移，防止保留上次偏移
+  useEffect(() => {
+    if (columnsScrollRef.current) {
+      columnsScrollRef.current.scrollLeft = 0
+    }
+  }, [filter])
+
+  const agentNameMap = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const a of agents) map.set(a.id, a.name)
+    for (const g of groups) map.set(g.id, g.name)
+    return map
+  }, [agents, groups])
+
+  /** 每个需求对应的最优展示 Run：优先活跃中的 Agent 子运行，其次最新创建的 Agent 运行 */
+  const latestRunByRequest = useMemo(() => {
+    const map = new Map<string, RunSummary>()
+    const activeSet = new Set(['running', 'needs_input', 'retrying', 'queued'])
+    for (const r of runs) {
+      const prev = map.get(r.request_id)
+      if (!prev) {
+        map.set(r.request_id, r)
+        continue
+      }
+      const rActive = activeSet.has(r.status)
+      const prevActive = activeSet.has(prev.status)
+      if (rActive && !prevActive) {
+        map.set(r.request_id, r)
+      } else if (rActive === prevActive && r.assignee_type === 'agent' && prev.assignee_type !== 'agent') {
+        map.set(r.request_id, r)
+      }
+    }
+    return map
+  }, [runs])
 
   /**
    * 传感器：指针 6px 激活约束（区分点击与拖拽，卡片整卡可点开详情），
@@ -172,8 +213,10 @@ export function Board({
     const counts: Record<string, number> = {}
     const byStatus: Record<string, WorkRequest[]> = {}
     for (const r of filtered) {
-      counts[r.status] = (counts[r.status] ?? 0) + 1
-      ;(byStatus[r.status] ??= []).push(r)
+      // assigned 是入队瞬态，归入「执行中」桶以免在「全部」视图里漏显
+      const bucket = r.status === 'assigned' ? 'running' : r.status
+      counts[bucket] = (counts[bucket] ?? 0) + 1
+      ;(byStatus[bucket] ??= []).push(r)
     }
     return { counts, byStatus }
   }, [filtered])
@@ -181,13 +224,15 @@ export function Board({
   /**
    * 可见列：
    * - 选了具体状态 → 只显示该列；
-   * - 全部视图 → 四个工作状态恒定显示，「已取消」只在有数据时出现。
-   *   空列在视图里就是白占宽度，而它又极少需要盯着看。
+   * - 全部视图 → 常驻「待处理 / 执行中 / 已完成」核心三列，分派中间态与异常态（待接收/已接收/失败/已取消）
+   *   在有数据时自动并排展开，杜绝大片 0 卡片空列把真实有数据的列挤出首屏视口。
    */
   const visibleColumns = useMemo(
     () =>
       filter === 'all'
-        ? COLUMNS.filter((c) => c.status !== 'cancelled' || (counts['cancelled'] ?? 0) > 0)
+        ? COLUMNS.filter(
+            (c) => ALWAYS_VISIBLE_IN_ALL.has(c.status) || (counts[c.status] ?? 0) > 0
+          )
         : COLUMNS.filter((c) => c.status === filter),
     [filter, counts]
   )
@@ -357,9 +402,10 @@ export function Board({
         >
           <div className="relative mt-2">
             <div
+              ref={columnsScrollRef}
               role="list"
               aria-label="看板列"
-              className="scrollbar-none flex snap-x snap-proximity items-stretch gap-4 overflow-x-auto pb-2"
+              className="flex items-stretch gap-3.5 overflow-x-auto pb-3"
             >
               {visibleColumns.map((col) => {
                 const items = byStatus[col.status] ?? EMPTY_ITEMS
@@ -378,7 +424,12 @@ export function Board({
                   <section
                     key={col.status}
                     aria-label={col.label}
-                    className="flex w-[84vw] max-w-[320px] shrink-0 snap-start flex-col sm:w-[272px] xl:min-h-[52vh] xl:min-w-[260px] xl:flex-1"
+                    className={cn(
+                      'flex shrink-0 flex-col',
+                      filter === 'all'
+                        ? 'w-[78vw] max-w-[340px] sm:min-w-[224px] sm:w-auto sm:max-w-none sm:flex-1 xl:min-h-[52vh]'
+                        : 'w-full max-w-[420px]'
+                    )}
                   >
                     <header className="mb-2.5 flex items-center gap-2 border-b border-line-strong/80 pb-2">
                       <span aria-hidden="true" className={cn('h-1.5 w-1.5 shrink-0 rounded-full', dotClass)} />
@@ -411,15 +462,23 @@ export function Board({
                           <Skeleton className="h-[64px] rounded-lg opacity-60" />
                         </>
                       ) : (
-                        items.map((r) => (
-                          <div role="listitem" key={r.id}>
-                            <RequestCard
-                              request={r}
-                              draggable={DRAGGABLE_STATUSES.has(r.status)}
-                              onOpen={onOpenDetail}
-                            />
-                          </div>
-                        ))
+                        items.map((r) => {
+                          const latestRun = latestRunByRequest.get(r.id)
+                          return (
+                            <div role="listitem" key={r.id}>
+                              <RequestCard
+                                request={r}
+                                draggable={DRAGGABLE_STATUSES.has(r.status)}
+                                latestRunId={latestRun?.id}
+                                latestRunStatus={latestRun?.status}
+                                latestAgentName={
+                                  latestRun ? agentNameMap.get(latestRun.assignee_id) : undefined
+                                }
+                                onOpen={onOpenDetail}
+                              />
+                            </div>
+                          )
+                        })
                       )}
 
                       {!isLoading && items.length === 0 && (

@@ -94,25 +94,27 @@ export function Topbar() {
           ))}
         </nav>
 
-        <div className="ml-auto flex items-center gap-1.5">
-          {/* 全局搜索：主流工作台把「去哪」收敛成一个命令面板入口。
-              窄屏退化为纯图标按钮——触屏没有硬件键盘，不能整个撤掉入口。 */}
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {/* 全局搜索：窄屏与中等宽度退化为紧凑图标+快捷键胶囊，宽屏展开提示文案，避免挤压主导航 */}
           <button
             type="button"
             onClick={toggle}
             aria-label="打开命令面板"
-            className="inline-flex h-8 shrink-0 items-center justify-center rounded-lg border border-line bg-surface-muted px-2 text-ink-faint transition-colors hover:border-line-strong hover:text-ink-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 sm:hidden"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface-muted px-2 text-ink-faint transition-colors hover:border-line-strong hover:text-ink-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 lg:hidden"
           >
             <Icon name="search" className="h-3.5 w-3.5" />
+            <kbd className="hidden rounded border border-line bg-surface px-1 py-px font-mono text-2xs font-medium sm:inline-block">
+              {modCombo('K')}
+            </kbd>
           </button>
           <button
             type="button"
             onClick={toggle}
             aria-label="打开命令面板"
-            className="hidden h-8 items-center gap-2 rounded-lg border border-line bg-surface-muted pl-2.5 pr-1.5 text-ui text-ink-faint transition-colors hover:border-line-strong hover:text-ink-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 sm:flex"
+            className="hidden h-8 shrink-0 items-center gap-2 rounded-lg border border-line bg-surface-muted pl-2.5 pr-1.5 text-ui text-ink-faint transition-colors hover:border-line-strong hover:text-ink-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 lg:flex"
           >
             <Icon name="search" className="h-3.5 w-3.5" />
-            <span className="w-20 text-left lg:w-24">搜索或跳转…</span>
+            <span className="w-24 text-left">搜索或跳转…</span>
             <kbd className="rounded border border-line bg-surface px-1 py-px font-mono text-2xs font-medium">
               {modCombo('K')}
             </kbd>

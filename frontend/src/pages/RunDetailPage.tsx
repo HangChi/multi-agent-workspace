@@ -1,6 +1,7 @@
 /**
- * 运行详情页（T072，US5 + 实时流式工作台重构）：
- * 左侧步骤轨迹时间线 + 右侧实时流式输出与排版结果舞台 + 按需展开的沙箱/外部工具/终端日志。
+ * 运行详情页（一体化分栏检查器工作台）：
+ * 单一结构化主面板（顶栏概要遥测 + 左栏紧凑轨迹树 + 右栏流式排版文档舞台），
+ * 消除多层卡片套盒与空面板噪音，实时支持增量流式输出、步骤检视与日志抽屉。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -22,13 +23,13 @@ import {
 import { Badge } from '../components/ui/Badge'
 import type { BadgeTone } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
-import { Card, CardHeader, IconTile } from '../components/ui/Card'
+import { Card, IconTile } from '../components/ui/Card'
 import { EmptyState } from '../components/ui/EmptyState'
 import { Icon } from '../components/ui/Icons'
 import { Input } from '../components/ui/Field'
 import { Page } from '../components/ui/Page'
 import { Skeleton } from '../components/ui/Skeleton'
-import { StepTrack, StepTrackLegend } from '../components/ui/StepTrack'
+import { StepTrack } from '../components/ui/StepTrack'
 import { cn } from '../components/ui/cn'
 import { useConfirm } from '../components/ui/useConfirm'
 import { useToast } from '../components/ui/useToast'
@@ -93,7 +94,7 @@ function RunDurationReadout({
     return () => window.clearInterval(timer)
   }, [active, startedAt])
 
-  if (!startedAt) return <span>未开始</span>
+  if (!startedAt) return <span>—</span>
   const startMs = Date.parse(startedAt)
   if (Number.isNaN(startMs)) return <span>—</span>
   const endMs = finishedAt ? Date.parse(finishedAt) : now
@@ -147,17 +148,12 @@ export function RunDetailPage() {
   const [logs, setLogs] = useState<{ line: string; level: string; at: string }[]>([])
   const [streams, setStreams] = useState<Record<number, StepStreamBuffer>>({})
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null)
-  const [viewMode, setViewMode] = useState<'formatted' | 'raw'>('formatted')
-  const [showEmptyLogs, setShowEmptyLogs] = useState(false)
+  const [activeTab, setActiveTab] = useState<'output' | 'raw' | 'logs'>('output')
 
   const loadedRunRef = useRef(false)
   const streamStageRef = useRef<HTMLDivElement>(null)
   const autoFollowRef = useRef(true)
 
-  /**
-   * 切 run 时清空上一 run 的日志、流式缓冲与选中态；
-   * 绝不能放进 load()，否则重连补数与降级轮询会清空当前已收到的日志与流式文本。
-   */
   useEffect(() => {
     setLogs([])
     setStreams({})
@@ -165,8 +161,7 @@ export function RunDetailPage() {
     setReplyMessage('')
     setNeedsInputPrompt(null)
     setRequestMeta(null)
-    setViewMode('formatted')
-    setShowEmptyLogs(false)
+    setActiveTab('output')
     loadedRunRef.current = false
     autoFollowRef.current = true
   }, [runId])
@@ -180,7 +175,6 @@ export function RunDetailPage() {
       const fetched = await api.fetchRun(runId)
       setRun((prev) => {
         if (!prev || prev.id !== fetched.id) return fetched
-        // 保留已通过 WS step_new / step_update / stream_snapshot 注入的步骤详情与尚未落库的 running 步骤
         const prevBySeq = new Map(prev.steps.map((s) => [s.seq, s]))
         const mergedSteps = fetched.steps.map((s) => {
           const old = prevBySeq.get(s.seq)
@@ -214,7 +208,6 @@ export function RunDetailPage() {
     void load()
   }, [load])
 
-  // 静默补齐所属需求标题与活跃 Agent 字典（测试环境未 mock 时静默忽略，不影响主流程）
   useEffect(() => {
     const reqId = run?.request_id
     if (!reqId || typeof api.fetchRequest !== 'function') return
@@ -226,7 +219,7 @@ export function RunDetailPage() {
         }
       })
       .catch(() => {
-        /* 单元测试或无权限时降级展示短 ID */
+        /* 忽略无权限或单测未 mock 情况 */
       })
     return () => {
       cancelled = true
@@ -241,7 +234,6 @@ export function RunDetailPage() {
     retry: false,
   })
 
-  // 实时事件：合并到当前 run 状态与流式缓冲
   const onEvent = useCallback((event: RunSocketEvent) => {
     switch (event.type) {
       case 'status_change':
@@ -253,17 +245,6 @@ export function RunDetailPage() {
         )
         break
       case 'step_new':
-        setRun((prev) => {
-          if (!prev) return prev
-          const step = event.step as api.RunStep
-          const nextCurrent = Math.max(prev.current_step ?? 0, step.seq ?? 0)
-          const exists = prev.steps.some((s) => s.seq === step.seq)
-          const steps = exists
-            ? prev.steps.map((s) => (s.seq === step.seq ? { ...s, ...step } : s))
-            : [...prev.steps, step].sort((a, b) => a.seq - b.seq)
-          return { ...prev, current_step: nextCurrent, steps }
-        })
-        break
       case 'step_update':
         setRun((prev) => {
           if (!prev) return prev
@@ -463,7 +444,7 @@ export function RunDetailPage() {
         }
         setRun((prev) => (prev ? { ...prev, status: 'needs_input' } : prev))
         break
-      case 'run_retrying': {
+      case 'run_retrying':
         setRun((prev) =>
           prev
             ? {
@@ -475,7 +456,6 @@ export function RunDetailPage() {
             : prev
         )
         break
-      }
       case 'run_failed':
         setRun((prev) =>
           prev ? { ...prev, status: 'failed', error: (event.error as string) ?? prev.error } : prev
@@ -514,7 +494,6 @@ export function RunDetailPage() {
     return () => window.clearInterval(timer)
   }, [socketStatus, load])
 
-  // 流式生成期间平滑贴底滚动（用户主动上滚阅读时暂停抢夺焦点）
   const streamSignature = useMemo(
     () =>
       Object.entries(streams)
@@ -524,12 +503,12 @@ export function RunDetailPage() {
   )
 
   useEffect(() => {
-    if (!autoFollowRef.current || selectedSeq !== null) return
+    if (!autoFollowRef.current || selectedSeq !== null || activeTab !== 'output') return
     const box = streamStageRef.current
     if (box) {
       box.scrollTop = box.scrollHeight
     }
-  }, [streamSignature, run?.steps.length, selectedSeq])
+  }, [streamSignature, run?.steps.length, selectedSeq, activeTab])
 
   const handleStageScroll = () => {
     const box = streamStageRef.current
@@ -537,7 +516,6 @@ export function RunDetailPage() {
     autoFollowRef.current = box.scrollHeight - box.scrollTop - box.clientHeight < 36
   }
 
-  // 操作
   const handleCancel = async () => {
     if (!runId) return
     const ok = await confirm({
@@ -614,30 +592,22 @@ export function RunDetailPage() {
 
   if (loading) {
     return (
-      <Page width="wide">
-        <Skeleton className="h-5 w-28" />
-        <Card>
-          <div className="flex items-center justify-between gap-4">
-            <div className="space-y-2">
-              <Skeleton className="h-4 w-48" />
-              <Skeleton className="h-6 w-72" />
-            </div>
-            <Skeleton className="h-9 w-28 rounded-lg" />
+      <Page width="wide" className="space-y-3">
+        <Skeleton className="h-5 w-32" />
+        <div className="overflow-hidden rounded-xl border border-line bg-surface shadow-panel">
+          <div className="border-b border-line p-5">
+            <Skeleton className="h-6 w-72" />
+            <Skeleton className="mt-2.5 h-4 w-56" />
           </div>
-          <Skeleton className="mt-4 h-12 rounded-lg" />
-        </Card>
-        <div className="grid gap-4 lg:grid-cols-[340px_minmax(0,1fr)]">
-          <Card>
-            <Skeleton className="h-4 w-24" />
-            <div className="mt-4 space-y-2.5">
-              <Skeleton className="h-16 rounded-lg" />
-              <Skeleton className="h-16 rounded-lg" />
+          <div className="grid min-h-[420px] md:grid-cols-[260px_minmax(0,1fr)] md:divide-x md:divide-line">
+            <div className="space-y-2 bg-surface-muted/40 p-4">
+              <Skeleton className="h-9 rounded-lg" />
+              <Skeleton className="h-9 rounded-lg" />
             </div>
-          </Card>
-          <Card>
-            <Skeleton className="h-4 w-32" />
-            <Skeleton className="mt-4 h-64 rounded-lg" />
-          </Card>
+            <div className="p-6">
+              <Skeleton className="h-56 rounded-lg" />
+            </div>
+          </div>
         </div>
       </Page>
     )
@@ -675,10 +645,9 @@ export function RunDetailPage() {
   const stepCapacity = matchedAgent?.max_steps
   const activeStep = [...run.steps].reverse().find((s) => s.status === 'running')
   const inspectedStep =
-    selectedSeq !== null ? run.steps.find((s) => s.seq === selectedSeq) ?? null : null
+    selectedSeq !== null ? (run.steps.find((s) => s.seq === selectedSeq) ?? null) : null
   const finalAnswer = extractResultAnswer(run.result)
 
-  // 从已采集的步骤与流式增量组装实时对话/推理轨迹
   const traceEntries = run.steps
     .filter((s) => s.kind !== 'final')
     .map((step) => {
@@ -704,16 +673,15 @@ export function RunDetailPage() {
     ([...traceEntries].reverse().find((e) => e.content.trim())?.content ||
       (run.result ? JSON.stringify(run.result, null, 2) : ''))
 
-  const socketBadgeLabel =
-    socketStatus === 'connected'
-      ? '实时流已连接'
-      : terminal
-        ? '运行已结束'
-        : socketStatus === 'reconnecting'
-          ? `重连中（第 ${retryCount} 次）`
-          : socketStatus === 'failed'
-            ? '连接中断（10s 轮询）'
-            : '建立实时连接…'
+  const socketBadgeLabel = terminal
+    ? '已结束'
+    : socketStatus === 'connected'
+      ? '实时推流中'
+      : socketStatus === 'reconnecting'
+        ? `重连中 (${retryCount})`
+        : socketStatus === 'failed'
+          ? '轮询降级中'
+          : '连接中…'
 
   const pipelineStages = Array.isArray(run.result?.stages)
     ? (run.result.stages as {
@@ -729,217 +697,95 @@ export function RunDetailPage() {
       ? (run.result.routing as Record<string, unknown>)
       : null
 
+  const executedStepsCount = Math.max(run.steps.length, run.current_step)
+
   return (
-    <Page width="wide" className="space-y-4">
-      {/* 顶栏：返回导航 + 实时流指示器 + 状态徽章 */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Link
-          to="/"
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-ui text-ink-muted transition-colors hover:bg-ink/[0.05] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45"
-        >
-          <Icon name="arrow-left" className="h-4 w-4" />
-          返回调度看板
-        </Link>
+    <Page width="wide" className="space-y-3">
+      {/* 精简面包屑与顶栏控制条 */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-ui text-ink-muted">
+          <Link
+            to="/"
+            className="inline-flex h-7 items-center gap-1 rounded-md px-1.5 transition-colors hover:bg-ink/[0.05] hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45"
+          >
+            <Icon name="arrow-left" className="h-3.5 w-3.5" />
+            返回看板
+          </Link>
+          <span className="text-ink-faint">/</span>
+          <button
+            type="button"
+            onClick={() => void copyText(run.id, '已复制运行 ID')}
+            className="inline-flex h-7 items-center gap-1 rounded-md px-1.5 font-mono text-xs text-ink-faint transition-colors hover:bg-ink/[0.05] hover:text-ink"
+            title="点击复制完整运行 ID"
+          >
+            <span>#{run.id.slice(0, 8)}</span>
+            <Icon name="copy" className="h-3 w-3" />
+          </button>
+        </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-[11px] text-ink-muted">
-            <span
-              className={cn(
-                'h-1.5 w-1.5 rounded-full',
-                socketStatus === 'connected'
-                  ? 'bg-emerald-500 signal-breathe'
-                  : terminal
-                    ? 'bg-ink-faint'
+          {/* 仅在非终态运行期间显示实时流状态灯，终态不再叠放冗余绿标 */}
+          {!terminal && (
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 py-1 font-mono text-[11px] text-ink-muted">
+              <span
+                className={cn(
+                  'h-1.5 w-1.5 rounded-full',
+                  socketStatus === 'connected'
+                    ? 'bg-emerald-500 signal-breathe'
                     : socketStatus === 'reconnecting'
                       ? 'bg-signal signal-breathe'
                       : socketStatus === 'failed'
                         ? 'bg-rose-500'
                         : 'bg-line-strong'
+                )}
+              />
+              {socketBadgeLabel}
+              {socketStatus === 'failed' && (
+                <button
+                  type="button"
+                  onClick={reconnect}
+                  className="ml-1 font-sans text-accent underline underline-offset-2"
+                >
+                  重连
+                </button>
               )}
-            />
-            {socketBadgeLabel}
-            {socketStatus === 'failed' && !terminal && (
-              <button
-                type="button"
-                onClick={reconnect}
-                className="ml-1 font-sans text-accent underline underline-offset-2 hover:text-brand-700"
-              >
-                立即重连
-              </button>
-            )}
-          </span>
+            </span>
+          )}
 
           {run.status === 'retrying' && (
             <RetryProgress attempt={run.attempt} nextRetryAt={run.next_retry_at} />
           )}
 
-          <Badge tone={STATUS_TONE[run.status]} dot pulse={run.status === 'running'} size="md">
-            {STATUS_LABEL[run.status]}
-          </Badge>
+          {!terminal && run.status !== 'needs_input' && (
+            <Button
+              size="xs"
+              variant="secondary"
+              tone="danger"
+              leftIcon="x-circle"
+              loading={acting === 'cancel'}
+              onClick={() => void handleCancel()}
+            >
+              取消运行
+            </Button>
+          )}
+
+          {(run.status === 'failed' ||
+            run.status === 'timeout' ||
+            run.status === 'cancelled') && (
+            <Button
+              size="xs"
+              variant="primary"
+              leftIcon="refresh"
+              loading={acting === 'retry'}
+              onClick={() => void handleRetry()}
+            >
+              {run.status === 'cancelled' ? '重新运行' : '重试'}
+            </Button>
+          )}
         </div>
       </div>
 
-      {/* 紧凑调度头部卡：需求标题 + Agent 身份 + 单行遥测条 + 步进轨 */}
-      <Card padding="none" className="overflow-hidden">
-        <div className="p-4 sm:px-5 sm:py-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
-                <span className="inline-flex items-center gap-1 rounded bg-surface-brand px-2 py-0.5 font-medium text-accent">
-                  <Icon
-                    name={run.assignee_type === 'agent' ? 'bot' : 'users'}
-                    className="h-3.5 w-3.5"
-                  />
-                  {matchedAgent?.name ??
-                    `${run.assignee_type === 'agent' ? 'Agent' : '协作组'} ${run.assignee_id.slice(0, 8)}`}
-                </span>
-                {matchedAgent?.model && (
-                  <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] text-ink-soft ring-1 ring-inset ring-line-subtle">
-                    {matchedAgent.model}
-                  </span>
-                )}
-                <span className="text-ink-faint">·</span>
-                <span>{STRATEGY_LABEL[run.strategy] ?? run.strategy}</span>
-                {run.attempt > 1 && (
-                  <>
-                    <span className="text-ink-faint">·</span>
-                    <span className="font-mono text-signal-ink">第 {run.attempt} 次尝试</span>
-                  </>
-                )}
-              </div>
-
-              <h1 className="mt-1.5 truncate font-display text-lg font-semibold tracking-tight text-ink sm:text-xl">
-                {requestMeta?.title ?? `运行 #${run.id.slice(0, 8)}`}
-              </h1>
-
-              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs text-ink-faint">
-                <button
-                  type="button"
-                  onClick={() => void copyText(run.id, '已复制运行 ID')}
-                  className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink"
-                  title="点击复制完整运行 ID"
-                >
-                  <Icon name="copy" className="h-3 w-3" />
-                  <span>
-                    {run.id.slice(0, 8)}…{run.id.slice(-4)}
-                  </span>
-                </button>
-                <span>·</span>
-                <span className="inline-flex items-center gap-1 tabular-nums">
-                  <Icon name="clock" className="h-3 w-3" />
-                  耗时{' '}
-                  <RunDurationReadout
-                    startedAt={run.started_at ?? run.created_at}
-                    finishedAt={run.finished_at}
-                    active={!terminal}
-                  />
-                </span>
-                <span>·</span>
-                <span>{new Date(run.created_at).toLocaleString('zh-CN')}</span>
-                {run.tool_grants_snapshot && run.tool_grants_snapshot.length > 0 && (
-                  <>
-                    <span>·</span>
-                    <span className="inline-flex flex-wrap items-center gap-1">
-                      <span className="font-sans text-ink-faint">授权工具:</span>
-                      {run.tool_grants_snapshot.map((tool) => (
-                        <span
-                          key={tool}
-                          className="rounded bg-surface-muted px-1.5 py-0.5 text-[11px] text-ink-soft"
-                        >
-                          {tool}
-                        </span>
-                      ))}
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {/* 右侧：累计成本读数 + 管控按钮 */}
-            <div className="flex flex-wrap items-center gap-2.5 sm:justify-end">
-              <div className="rounded-lg border border-line bg-surface-muted/70 px-3 py-1.5 text-right">
-                <div className="text-[10px] uppercase tracking-wider text-ink-faint">累计成本</div>
-                <div className="font-mono text-sm font-semibold tabular-nums text-ink">
-                  ¥{formatCostYuan(run.cost_cents, run.cost_micros)}
-                </div>
-              </div>
-
-              {!terminal && run.status !== 'needs_input' && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  tone="danger"
-                  leftIcon="x-circle"
-                  loading={acting === 'cancel'}
-                  onClick={() => void handleCancel()}
-                >
-                  取消运行
-                </Button>
-              )}
-              {(run.status === 'failed' ||
-                run.status === 'timeout' ||
-                run.status === 'cancelled') && (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  leftIcon="refresh"
-                  loading={acting === 'retry'}
-                  onClick={() => void handleRetry()}
-                >
-                  {run.status === 'cancelled' ? '重新运行' : '重试'}
-                </Button>
-              )}
-            </div>
-          </div>
-
-          {actionError && (
-            <p
-              className="mt-3 flex items-start gap-1.5 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-600 dark:bg-rose-500/10 dark:text-rose-300"
-              role="alert"
-            >
-              <Icon name="alert-circle" className="mt-0.5 h-4 w-4 shrink-0" />
-              {actionError}
-            </p>
-          )}
-
-          {run.error && (
-            <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50/80 px-3.5 py-2.5 text-sm text-rose-700 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-300">
-              <p className="flex items-center gap-1.5 font-medium">
-                <Icon name="alert-triangle" className="h-4 w-4 shrink-0" />
-                执行异常中断
-              </p>
-              <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed">
-                {run.error}
-              </p>
-            </div>
-          )}
-        </div>
-
-        {/* 底部步进轨条 */}
-        <div className="border-t border-line-subtle bg-surface-muted/55 px-4 py-2.5 sm:px-5">
-          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-            <span className="font-mono text-xs text-ink-soft">
-              执行步进{' '}
-              <span className="font-semibold text-ink">
-                {Math.max(run.steps.length, run.current_step)}
-              </span>
-              {stepCapacity ? ` / ${stepCapacity}` : ''} 步
-              {activeStep && (
-                <span className="ml-2 font-sans text-signal-ink">
-                  · 正在执行 #{activeStep.seq}{' '}
-                  {activeStep.kind === 'tool'
-                    ? `工具 ${activeStep.tool_name ?? ''}`
-                    : '模型流式推理'}
-                </span>
-              )}
-            </span>
-            <StepTrackLegend />
-          </div>
-          <StepTrack steps={run.steps} capacity={stepCapacity} />
-        </div>
-      </Card>
-
-      {/* 等待补充输入横幅 */}
+      {/* 等待补充输入交互卡 */}
       {run.status === 'needs_input' && (
         <Card tone="amber">
           <div className="flex items-start gap-2.5">
@@ -967,7 +813,7 @@ export function RunDetailPage() {
                       void handleReply()
                     }
                   }}
-                  placeholder="例如：请按 2026 年 Q1 口径汇总，输出 Markdown 对比表"
+                  placeholder="输入补充说明并回车继续…"
                   wrapperClassName="flex-1"
                   aria-label="补充信息"
                 />
@@ -986,157 +832,303 @@ export function RunDetailPage() {
         </Card>
       )}
 
-      {/* 双栏主工作台：左侧步骤时间线 + 右侧实时流式舞台与详情 */}
-      <div className="grid items-start gap-4 lg:grid-cols-[340px_minmax(0,1fr)]">
-        {/* 左栏：执行轨迹 */}
-        <Card className="lg:sticky lg:top-16">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <IconTile tone="slate" size="sm">
-                <Icon name="layers" className="h-3.5 w-3.5" />
-              </IconTile>
-              <div>
-                <h2 className="text-sm font-semibold text-ink">执行步骤</h2>
-                <p className="text-[11px] text-ink-faint">
-                  {terminal ? '点击任意步骤可检视详情' : '随模型推理与工具调用实时推进'}
-                </p>
+      {/* 一体化主工作台：单层外框，内部分隔线划分头部遥测、左侧轨迹与右侧文档舞台 */}
+      <div className="overflow-hidden rounded-xl border border-line bg-surface shadow-panel">
+        {/* 顶部身份与指标栏 */}
+        <div className="border-b border-line px-5 py-4">
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone={STATUS_TONE[run.status]} dot pulse={run.status === 'running'}>
+                  {STATUS_LABEL[run.status]}
+                </Badge>
+                <h1 className="min-w-0 truncate font-display text-lg font-semibold tracking-tight text-ink">
+                  {requestMeta?.title ?? `运行任务 #${run.id.slice(0, 8)}`}
+                </h1>
+              </div>
+
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-muted">
+                <span className="inline-flex items-center gap-1 font-medium text-ink-soft">
+                  <Icon
+                    name={run.assignee_type === 'agent' ? 'bot' : 'users'}
+                    className="h-3.5 w-3.5 text-accent"
+                  />
+                  {matchedAgent?.name ??
+                    `${run.assignee_type === 'agent' ? 'Agent' : '协作组'} ${run.assignee_id.slice(0, 8)}`}
+                </span>
+                {matchedAgent?.model && (
+                  <>
+                    <span className="text-ink-faint">·</span>
+                    <span className="font-mono text-[11px] text-ink-muted">
+                      {matchedAgent.model}
+                    </span>
+                  </>
+                )}
+                <span className="text-ink-faint">·</span>
+                <span>{STRATEGY_LABEL[run.strategy] ?? run.strategy}</span>
+                <span className="text-ink-faint">·</span>
+                <span className="font-mono text-[11px] text-ink-faint">
+                  {new Date(run.created_at).toLocaleString('zh-CN')}
+                </span>
+                {run.attempt > 1 && (
+                  <>
+                    <span className="text-ink-faint">·</span>
+                    <span className="font-mono text-[11px] text-signal-ink">
+                      第 {run.attempt} 次尝试
+                    </span>
+                  </>
+                )}
+                {run.tool_grants_snapshot && run.tool_grants_snapshot.length > 0 && (
+                  <>
+                    <span className="text-ink-faint">·</span>
+                    <span className="inline-flex flex-wrap items-center gap-1">
+                      {run.tool_grants_snapshot.map((tool) => (
+                        <span
+                          key={tool}
+                          className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] text-ink-muted ring-1 ring-inset ring-line-subtle"
+                        >
+                          {tool}
+                        </span>
+                      ))}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
-            <div className="flex items-center gap-1.5">
-              {selectedSeq !== null && (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => setSelectedSeq(null)}
-                >
-                  全部视图
-                </Button>
-              )}
-              <Badge tone="slate">{run.steps.length} 步</Badge>
-            </div>
+
+            {/* 横向等宽指标组：耗时 | 步进 | 成本 */}
+            <dl className="grid shrink-0 grid-cols-3 divide-x divide-line rounded-lg border border-line-subtle bg-surface-muted/55 py-1.5 text-center sm:min-w-[264px]">
+              <div className="px-3">
+                <dt className="text-[10px] text-ink-faint">耗时</dt>
+                <dd className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-ink">
+                  <RunDurationReadout
+                    startedAt={run.started_at ?? run.created_at}
+                    finishedAt={run.finished_at}
+                    active={!terminal}
+                  />
+                </dd>
+              </div>
+              <div className="px-3">
+                <dt className="text-[10px] text-ink-faint">步骤</dt>
+                <dd className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-ink">
+                  {executedStepsCount}
+                  {stepCapacity ? (
+                    <span className="font-normal text-ink-faint">/{stepCapacity}</span>
+                  ) : null}
+                </dd>
+              </div>
+              <div className="px-3">
+                <dt className="text-[10px] text-ink-faint">成本</dt>
+                <dd className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-ink">
+                  ¥{formatCostYuan(run.cost_cents, run.cost_micros)}
+                </dd>
+              </div>
+            </dl>
           </div>
 
-          <StepList
-            steps={run.steps}
-            streams={streams}
-            selectedSeq={selectedSeq}
-            onSelectSeq={setSelectedSeq}
-          />
-        </Card>
+          {run.steps.length > 0 && (
+            <div className="mt-3">
+              <StepTrack steps={run.steps} capacity={stepCapacity} />
+            </div>
+          )}
 
-        {/* 右栏：实时流式输出舞台 + 制品 + 沙箱/外部调用 + 终端日志 */}
-        <div className="min-w-0 space-y-4">
-          {/* 主输出舞台 */}
-          <Card padding="none" className="overflow-hidden">
-            {/* 舞台工具栏 */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle bg-surface-muted/45 px-4 py-2.5">
-              <div className="flex items-center gap-2">
+          {actionError && (
+            <p
+              className="mt-3 flex items-start gap-1.5 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-600 dark:bg-rose-500/10 dark:text-rose-300"
+              role="alert"
+            >
+              <Icon name="alert-circle" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              {actionError}
+            </p>
+          )}
+
+          {run.error && (
+            <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50/80 px-3 py-2 text-xs text-rose-700 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-300">
+              <span className="font-semibold">失败原因：</span>
+              <span className="whitespace-pre-wrap break-words">{run.error}</span>
+            </div>
+          )}
+        </div>
+
+        {/* 主分栏体：768px 起即保持左轨迹栏 + 右内容舞台并排 */}
+        <div className="grid min-h-[460px] divide-y divide-line md:grid-cols-[248px_minmax(0,1fr)] md:divide-x md:divide-y-0 lg:grid-cols-[272px_minmax(0,1fr)]">
+          {/* 左栏：紧凑执行轨迹 */}
+          <aside className="bg-surface-muted/40 p-3">
+            <div className="mb-2 flex items-center justify-between px-2">
+              <span className="text-xs font-semibold tracking-tight text-ink-soft">
+                执行轨迹
+              </span>
+              {selectedSeq !== null ? (
+                <button
+                  type="button"
+                  onClick={() => setSelectedSeq(null)}
+                  className="text-[11px] font-medium text-accent hover:underline"
+                >
+                  全部产出
+                </button>
+              ) : (
+                <span className="font-mono text-[11px] tabular-nums text-ink-faint">
+                  {run.steps.length} 步
+                </span>
+              )}
+            </div>
+
+            <StepList
+              steps={run.steps}
+              streams={streams}
+              selectedSeq={selectedSeq}
+              onSelectSeq={(seq) => {
+                setSelectedSeq(seq)
+                if (seq !== null) setActiveTab('output')
+              }}
+            />
+
+            {/* 重试历史紧凑附在轨迹下方 */}
+            {run.retry_history.length > 0 && (
+              <div className="mt-4 border-t border-line-subtle px-2 pt-3">
+                <p className="mb-2 text-[11px] font-semibold text-ink-muted">
+                  重试记录 ({run.retry_history.length})
+                </p>
+                <ol className="space-y-1.5">
+                  {[...run.retry_history].reverse().map((entry) => (
+                    <li
+                      key={entry.attempt}
+                      className="rounded-md bg-surface/80 px-2 py-1.5 text-[11px] ring-1 ring-inset ring-line-subtle"
+                    >
+                      <div className="flex items-center justify-between font-mono text-[10px] text-ink-faint">
+                        <span>第 {entry.attempt} 次</span>
+                        <span>{new Date(entry.at).toLocaleTimeString('zh-CN', { hour12: false })}</span>
+                      </div>
+                      <p className="mt-0.5 line-clamp-2 text-ink-soft">{entry.error}</p>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
+          </aside>
+
+          {/* 右栏：输出文档舞台 */}
+          <section className="flex min-w-0 flex-col bg-surface">
+            {/* 轻量底线标签栏 */}
+            <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line-subtle px-5">
+              <div className="flex h-full items-center gap-4">
                 {inspectedStep ? (
-                  <>
-                    <Badge tone="brand">步骤 #{inspectedStep.seq}</Badge>
-                    <span className="text-ui font-semibold text-ink">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-mono font-semibold text-accent">
+                      步骤 #{inspectedStep.seq}
+                    </span>
+                    <span className="font-medium text-ink">
                       {inspectedStep.kind === 'tool'
                         ? `工具调用 · ${inspectedStep.tool_name ?? 'tool'}`
                         : inspectedStep.kind === 'final'
-                          ? '最终汇总步骤'
+                          ? '最终汇总'
                           : '模型推理详情'}
                     </span>
                     <button
                       type="button"
                       onClick={() => setSelectedSeq(null)}
-                      className="text-xs font-medium text-accent hover:underline"
+                      className="rounded px-1.5 py-0.5 text-[11px] text-ink-muted hover:bg-surface-muted hover:text-ink"
                     >
-                      返回完整输出
+                      × 返回总览
                     </button>
-                  </>
-                ) : !terminal ? (
-                  <>
-                    <span className="h-2 w-2 rounded-full bg-signal signal-breathe" />
-                    <span className="text-ui font-semibold text-ink">实时执行流</span>
-                    <span className="font-mono text-xs text-ink-faint">
-                      {activeStep
-                        ? activeStep.kind === 'tool'
-                          ? `正在调用 ${activeStep.tool_name ?? '工具'}…`
-                          : `步骤 #${activeStep.seq} 流式输出中`
-                        : run.status === 'queued'
-                          ? '等待 Worker 调度…'
-                          : '等待下一步响应…'}
-                    </span>
-                  </>
-                ) : run.status === 'completed' ? (
-                  <>
-                    <Icon
-                      name="check-circle"
-                      className="h-4 w-4 text-emerald-600 dark:text-emerald-400"
-                    />
-                    <span className="text-ui font-semibold text-ink">执行产出</span>
-                    {routingDecision && typeof routingDecision.reason === 'string' && (
-                      <span className="truncate text-xs text-ink-faint">
-                        · 路由说明：{routingDecision.reason}
-                      </span>
-                    )}
-                  </>
+                  </div>
                 ) : (
                   <>
-                    <Icon name="activity" className="h-4 w-4 text-ink-muted" />
-                    <span className="text-ui font-semibold text-ink">执行过程记录</span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('output')}
+                      className={cn(
+                        'relative inline-flex h-full items-center gap-1.5 border-b-2 text-xs font-medium transition-colors',
+                        activeTab === 'output'
+                          ? 'border-brand-600 text-ink'
+                          : 'border-transparent text-ink-muted hover:text-ink'
+                      )}
+                    >
+                      {!terminal && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-signal signal-breathe" />
+                      )}
+                      {terminal ? '执行产出' : '实时输出'}
+                    </button>
+
+                    {run.result && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('raw')}
+                        className={cn(
+                          'relative inline-flex h-full items-center border-b-2 font-mono text-xs transition-colors',
+                          activeTab === 'raw'
+                            ? 'border-brand-600 font-medium text-ink'
+                            : 'border-transparent text-ink-muted hover:text-ink'
+                        )}
+                      >
+                        JSON
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('logs')}
+                      className={cn(
+                        'relative inline-flex h-full items-center gap-1 border-b-2 text-xs font-medium transition-colors',
+                        activeTab === 'logs'
+                          ? 'border-brand-600 text-ink'
+                          : 'border-transparent text-ink-muted hover:text-ink'
+                      )}
+                    >
+                      运行日志
+                      {logs.length > 0 && (
+                        <span className="rounded-full bg-surface-subtle px-1.5 py-px font-mono text-[10px] tabular-nums text-ink-soft">
+                          {logs.length}
+                        </span>
+                      )}
+                    </button>
                   </>
                 )}
               </div>
 
-              <div className="flex items-center gap-1.5">
-                {run.result && inspectedStep === null && (
-                  <div className="inline-flex rounded-md border border-line bg-surface p-0.5 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('formatted')}
-                      className={cn(
-                        'rounded px-2 py-0.5 font-medium transition-colors',
-                        viewMode === 'formatted'
-                          ? 'bg-ink text-on-ink'
-                          : 'text-ink-muted hover:text-ink'
-                      )}
-                    >
-                      排版视图
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setViewMode('raw')}
-                      className={cn(
-                        'rounded px-2 py-0.5 font-mono transition-colors',
-                        viewMode === 'raw'
-                          ? 'bg-ink text-on-ink'
-                          : 'text-ink-muted hover:text-ink'
-                      )}
-                    >
-                      JSON
-                    </button>
-                  </div>
+              <div className="flex items-center gap-2">
+                {!terminal && activeStep && (
+                  <span className="hidden font-mono text-[11px] text-signal-ink sm:inline">
+                    {activeStep.kind === 'tool'
+                      ? `执行 ${activeStep.tool_name ?? 'tool'}…`
+                      : `推理 #${activeStep.seq}…`}
+                  </span>
                 )}
-
-                {latestCopyableOutput && (
+                {routingDecision && typeof routingDecision.reason === 'string' && (
+                  <span className="hidden max-w-[220px] truncate text-[11px] text-ink-faint lg:inline">
+                    路由：{routingDecision.reason}
+                  </span>
+                )}
+                {latestCopyableOutput && activeTab !== 'logs' && (
                   <Button
                     size="xs"
-                    variant="secondary"
+                    variant="ghost"
                     leftIcon="copy"
-                    onClick={() => void copyText(latestCopyableOutput, '已复制输出内容')}
+                    onClick={() => void copyText(latestCopyableOutput, '已复制内容')}
                   >
-                    复制内容
+                    复制
                   </Button>
                 )}
               </div>
             </div>
 
-            {/* 舞台正文 */}
+            {/* 舞台内容区 */}
             <div
               ref={streamStageRef}
               onScroll={handleStageScroll}
-              className="max-h-[620px] min-h-[280px] overflow-y-auto px-5 py-4"
+              className="flex-1 overflow-y-auto px-6 py-5"
               data-testid="run-output-stage"
             >
-              {inspectedStep ? (
-                /* 单步检视模式 */
-                <div className="space-y-4">
+              {activeTab === 'logs' && !inspectedStep ? (
+                <LogPanel
+                  logs={logs}
+                  socketConnected={socketStatus === 'connected'}
+                  socketLabel={socketBadgeLabel}
+                  onClear={() => setLogs([])}
+                />
+              ) : inspectedStep ? (
+                /* 单步详情 */
+                <div className="max-w-3xl space-y-4">
                   {(() => {
                     const buf = streams[inspectedStep.seq]
                     const reasoning =
@@ -1160,7 +1152,7 @@ export function RunDetailPage() {
                     return (
                       <>
                         {reasoning && (
-                          <div className="rounded-lg border border-line-subtle bg-surface-muted/60 px-3.5 py-2.5">
+                          <div className="rounded-lg border-l-2 border-accent/55 bg-surface-muted/60 px-3.5 py-2.5">
                             <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-ink-muted">
                               <Icon name="sparkles" className="h-3.5 w-3.5 text-accent" />
                               思考过程
@@ -1172,15 +1164,10 @@ export function RunDetailPage() {
                         )}
 
                         {content && (
-                          <div>
-                            <div className="mb-1.5 text-xs font-medium text-ink-muted">
-                              步骤输出
-                            </div>
-                            <FormattedOutput
-                              content={content}
-                              streaming={inspectedStep.status === 'running'}
-                            />
-                          </div>
+                          <FormattedOutput
+                            content={content}
+                            streaming={inspectedStep.status === 'running'}
+                          />
                         )}
 
                         {toolCalls.length > 0 && (
@@ -1227,323 +1214,273 @@ export function RunDetailPage() {
                           toolCalls.length === 0 &&
                           inspectedStep.input == null &&
                           inspectedStep.output == null && (
-                            <p className="py-8 text-center text-sm text-ink-faint">
+                            <p className="py-10 text-center text-xs text-ink-faint">
                               {inspectedStep.status === 'running'
-                                ? '该步骤正在执行中，等待增量内容到达…'
-                                : '该步骤已持久化（轮询接口仅返回元数据摘要，完整最终答案请切回全部视图查看）。'}
+                                ? '该步骤正在执行中，等待增量输出…'
+                                : '该历史步骤仅保留耗时与状态元数据，完整产出请点「返回总览」查看。'}
                             </p>
                           )}
                       </>
                     )
                   })()}
                 </div>
-              ) : viewMode === 'raw' && run.result ? (
-                /* 原始 JSON 检视 */
-                <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-surface-muted/60 p-3.5 font-mono text-xs leading-relaxed text-ink-soft">
+              ) : activeTab === 'raw' && run.result ? (
+                <pre className="max-w-3xl overflow-x-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-surface-muted/60 p-4 font-mono text-xs leading-relaxed text-ink-soft">
                   {JSON.stringify(run.result, null, 2)}
                 </pre>
-              ) : !terminal ? (
-                /* 运行中：实时流式舞台 */
-                traceEntries.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center gap-2.5 py-14 text-center">
-                    <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-signal-soft text-signal-ink ring-1 ring-inset ring-signal/35">
-                      <span className="h-2.5 w-2.5 rounded-full bg-signal signal-breathe" />
-                    </span>
-                    <p className="text-sm font-medium text-ink">
-                      {run.status === 'queued'
-                        ? '任务已进入调度队列，等待执行器接管…'
-                        : '已连接模型执行流，正在等待首个 Token 输出…'}
-                    </p>
-                    <p className="max-w-md text-xs text-ink-faint">
-                      模型推理思考、工具调用动作与增量文本将在此处按字实时流式呈现
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    {traceEntries.map(({ step, content, reasoning, toolCalls }) => (
-                      <div key={step.seq} className="space-y-2.5">
-                        {step.kind === 'llm' && (
-                          <>
-                            {reasoning && (
-                              <div className="rounded-lg border-l-2 border-accent/55 bg-surface-muted/65 px-3.5 py-2.5">
-                                <div className="mb-1 flex items-center gap-1.5 font-mono text-[11px] font-medium text-ink-muted">
-                                  <Icon name="sparkles" className="h-3 w-3 text-accent" />
-                                  <span>#{step.seq} 思考过程</span>
-                                </div>
-                                <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-ink-muted">
-                                  {reasoning}
-                                  {step.status === 'running' && !content && (
-                                    <span className="ml-0.5 inline-block h-3 w-1.5 translate-y-[1px] bg-accent animate-pulse" />
-                                  )}
-                                </p>
-                              </div>
+              ) : (
+                <div className="max-w-3xl space-y-5">
+                  {!terminal ? (
+                    traceEntries.length === 0 ? (
+                      <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
+                        <span className="flex h-9 w-9 items-center justify-center rounded-full bg-signal-soft ring-1 ring-inset ring-signal/40">
+                          <span className="h-2 w-2 rounded-full bg-signal signal-breathe" />
+                        </span>
+                        <p className="text-sm font-medium text-ink">
+                          {run.status === 'queued'
+                            ? '已进入调度队列，等待执行器接管…'
+                            : '已建立实时连接，等待模型首字输出…'}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-4">
+                        {traceEntries.map(({ step, content, reasoning, toolCalls }) => (
+                          <div key={step.seq} className="space-y-2.5">
+                            {step.kind === 'llm' && (
+                              <>
+                                {reasoning && (
+                                  <div className="rounded-lg border-l-2 border-accent/55 bg-surface-muted/65 px-3.5 py-2.5">
+                                    <div className="mb-1 flex items-center gap-1.5 font-mono text-[11px] font-medium text-ink-muted">
+                                      <Icon name="sparkles" className="h-3 w-3 text-accent" />
+                                      <span>#{step.seq} 思考过程</span>
+                                    </div>
+                                    <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-ink-muted">
+                                      {reasoning}
+                                      {step.status === 'running' && !content && (
+                                        <span className="ml-0.5 inline-block h-3 w-1.5 translate-y-[1px] bg-accent animate-pulse" />
+                                      )}
+                                    </p>
+                                  </div>
+                                )}
+
+                                {content ? (
+                                  <FormattedOutput
+                                    content={content}
+                                    streaming={step.status === 'running'}
+                                  />
+                                ) : step.status === 'running' && !reasoning ? (
+                                  <div className="flex items-center gap-2 py-1 text-xs text-ink-muted">
+                                    <span className="h-2 w-2 rounded-full bg-signal signal-breathe" />
+                                    <span>正在生成内容…</span>
+                                  </div>
+                                ) : null}
+
+                                {toolCalls.length > 0 && !content && (
+                                  <div className="inline-flex items-center gap-1.5 rounded-md bg-surface-muted px-2.5 py-1 font-mono text-xs text-ink-soft">
+                                    <Icon name="zap" className="h-3.5 w-3.5 text-accent" />
+                                    规划调用工具：
+                                    {toolCalls
+                                      .map((tc) =>
+                                        tc && typeof tc === 'object' && 'name' in tc
+                                          ? String((tc as { name?: unknown }).name)
+                                          : 'tool'
+                                      )
+                                      .join(', ')}
+                                  </div>
+                                )}
+                              </>
                             )}
 
-                            {content ? (
-                              <FormattedOutput
-                                content={content}
-                                streaming={step.status === 'running'}
-                              />
-                            ) : step.status === 'running' && !reasoning ? (
-                              <div className="flex items-center gap-2 py-2 text-xs text-ink-muted">
-                                <span className="h-2 w-2 rounded-full bg-signal signal-breathe" />
-                                <span>模型正在组织回复…</span>
+                            {step.kind === 'tool' && (
+                              <div
+                                className={cn(
+                                  'inline-flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs',
+                                  step.status === 'running'
+                                    ? 'border-signal/50 bg-signal-soft/30 text-signal-ink'
+                                    : step.status === 'failed'
+                                      ? 'border-rose-200 bg-rose-50/70 text-rose-700 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-300'
+                                      : 'border-line-subtle bg-surface-muted/55 text-ink-soft'
+                                )}
+                              >
+                                {step.status === 'running' ? (
+                                  <span className="h-1.5 w-1.5 rounded-full bg-signal signal-breathe" />
+                                ) : (
+                                  <Icon
+                                    name={step.status === 'failed' ? 'alert-circle' : 'zap'}
+                                    className="h-3.5 w-3.5 text-accent"
+                                  />
+                                )}
+                                <span>{step.status === 'running' ? '正在执行' : '已调用'}</span>
+                                <code className="font-mono text-[11px] font-medium text-accent">
+                                  {step.tool_name ?? 'tool'}
+                                </code>
+                                {step.duration_ms > 0 && (
+                                  <span className="font-mono text-[11px] text-ink-faint">
+                                    ·{' '}
+                                    {step.duration_ms < 1000
+                                      ? `${step.duration_ms}ms`
+                                      : `${(step.duration_ms / 1000).toFixed(1)}s`}
+                                  </span>
+                                )}
                               </div>
-                            ) : null}
-
-                            {toolCalls.length > 0 && !content && (
-                              <div className="inline-flex items-center gap-1.5 rounded-md bg-surface-muted px-2.5 py-1 font-mono text-xs text-ink-soft">
-                                <Icon name="zap" className="h-3.5 w-3.5 text-accent" />
-                                规划调用工具：
-                                {toolCalls
-                                  .map((tc) =>
-                                    tc && typeof tc === 'object' && 'name' in tc
-                                      ? String((tc as { name?: unknown }).name)
-                                      : 'tool'
-                                  )
-                                  .join(', ')}
-                              </div>
-                            )}
-                          </>
-                        )}
-
-                        {step.kind === 'tool' && (
-                          <div
-                            className={cn(
-                              'flex items-center gap-2.5 rounded-lg border px-3 py-2 text-xs',
-                              step.status === 'running'
-                                ? 'border-signal/50 bg-signal-soft/25 text-signal-ink'
-                                : step.status === 'failed'
-                                  ? 'border-rose-200 bg-rose-50/70 text-rose-700 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-300'
-                                  : 'border-line-subtle bg-surface-muted/55 text-ink-soft'
-                            )}
-                          >
-                            {step.status === 'running' ? (
-                              <span className="h-2 w-2 shrink-0 rounded-full bg-signal signal-breathe" />
-                            ) : (
-                              <Icon
-                                name={step.status === 'failed' ? 'alert-circle' : 'zap'}
-                                className="h-3.5 w-3.5 shrink-0 text-accent"
-                              />
-                            )}
-                            <span className="font-medium">
-                              {step.status === 'running' ? '正在执行工具' : '已调用工具'}
-                            </span>
-                            <code className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-accent ring-1 ring-inset ring-line">
-                              {step.tool_name ?? 'tool'}
-                            </code>
-                            {step.duration_ms > 0 && (
-                              <span className="ml-auto font-mono text-[11px] text-ink-faint">
-                                {step.duration_ms < 1000
-                                  ? `${step.duration_ms}ms`
-                                  : `${(step.duration_ms / 1000).toFixed(1)}s`}
-                              </span>
                             )}
                           </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )
-              ) : finalAnswer ? (
-                /* 已完成：干净排版的最终回答（附可折叠思考过程） */
-                <div className="space-y-4">
-                  {traceEntries.some((e) => e.reasoning) && (
-                    <details className="group rounded-lg border border-line-subtle bg-surface-muted/55 px-3.5 py-2">
-                      <summary className="cursor-pointer select-none text-xs font-medium text-ink-muted hover:text-ink">
-                        查看模型推理思考过程
-                      </summary>
-                      <div className="mt-2 space-y-2 border-t border-line-subtle pt-2 text-xs leading-relaxed text-ink-muted">
-                        {traceEntries
-                          .filter((e) => e.reasoning)
-                          .map((e) => (
-                            <p key={e.step.seq} className="whitespace-pre-wrap break-words">
-                              {e.reasoning}
-                            </p>
-                          ))}
-                      </div>
-                    </details>
-                  )}
-                  <FormattedOutput content={finalAnswer} />
-                </div>
-              ) : pipelineStages ? (
-                /* 流水线父 Run 汇总表 */
-                <div className="space-y-3">
-                  {typeof run.result?.note === 'string' && (
-                    <p className="text-sm text-ink-soft">{run.result.note}</p>
-                  )}
-                  <div className="overflow-hidden rounded-lg border border-line">
-                    <table className="w-full text-left text-xs">
-                      <thead className="border-b border-line bg-surface-muted/75 text-ink">
-                        <tr>
-                          <th className="px-3 py-2 font-semibold">阶段</th>
-                          <th className="px-3 py-2 font-semibold">子运行</th>
-                          <th className="px-3 py-2 font-semibold">状态</th>
-                          <th className="px-3 py-2 text-right font-semibold">成本</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-line-subtle bg-surface">
-                        {pipelineStages.map((stage) => (
-                          <tr key={stage.run_id}>
-                            <td className="px-3 py-2 font-mono">Stage #{stage.sequence}</td>
-                            <td className="px-3 py-2 font-mono">
-                              <Link
-                                to={`/runs/${stage.run_id}`}
-                                className="text-accent hover:underline"
-                              >
-                                {stage.run_id.slice(0, 8)}
-                              </Link>
-                            </td>
-                            <td className="px-3 py-2">{stage.status}</td>
-                            <td className="px-3 py-2 text-right font-mono tabular-nums">
-                              ¥{(stage.cost_cents / 100).toFixed(2)}
-                            </td>
-                          </tr>
                         ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              ) : run.result ? (
-                <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-surface-muted/60 p-3.5 font-mono text-xs leading-relaxed text-ink-soft">
-                  {JSON.stringify(run.result, null, 2)}
-                </pre>
-              ) : traceEntries.some((e) => e.content || e.reasoning) ? (
-                <div className="space-y-3">
-                  {traceEntries.map(
-                    ({ step, content, reasoning }) =>
-                      (content || reasoning) && (
-                        <div key={step.seq} className="space-y-2">
-                          {reasoning && (
-                            <p className="rounded-lg bg-surface-muted/60 px-3 py-2 text-xs text-ink-muted">
-                              {reasoning}
-                            </p>
-                          )}
-                          {content && <FormattedOutput content={content} />}
-                        </div>
-                      )
+                      </div>
+                    )
+                  ) : finalAnswer ? (
+                    <div className="space-y-4">
+                      {traceEntries.some((e) => e.reasoning) && (
+                        <details className="rounded-lg border border-line-subtle bg-surface-muted/55 px-3.5 py-2">
+                          <summary className="cursor-pointer select-none text-xs font-medium text-ink-muted hover:text-ink">
+                            展开模型推理思考过程
+                          </summary>
+                          <div className="mt-2 space-y-2 border-t border-line-subtle pt-2 text-xs leading-relaxed text-ink-muted">
+                            {traceEntries
+                              .filter((e) => e.reasoning)
+                              .map((e) => (
+                                <p key={e.step.seq} className="whitespace-pre-wrap break-words">
+                                  {e.reasoning}
+                                </p>
+                              ))}
+                          </div>
+                        </details>
+                      )}
+                      <FormattedOutput content={finalAnswer} />
+                    </div>
+                  ) : pipelineStages ? (
+                    <div className="space-y-3">
+                      {typeof run.result?.note === 'string' && (
+                        <p className="text-sm text-ink-soft">{run.result.note}</p>
+                      )}
+                      <div className="overflow-hidden rounded-lg border border-line">
+                        <table className="w-full text-left text-xs">
+                          <thead className="border-b border-line bg-surface-muted/75 text-ink">
+                            <tr>
+                              <th className="px-3 py-2 font-semibold">阶段</th>
+                              <th className="px-3 py-2 font-semibold">子运行</th>
+                              <th className="px-3 py-2 font-semibold">状态</th>
+                              <th className="px-3 py-2 text-right font-semibold">成本</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-line-subtle bg-surface">
+                            {pipelineStages.map((stage) => (
+                              <tr key={stage.run_id}>
+                                <td className="px-3 py-2 font-mono">Stage #{stage.sequence}</td>
+                                <td className="px-3 py-2 font-mono">
+                                  <Link
+                                    to={`/runs/${stage.run_id}`}
+                                    className="text-accent hover:underline"
+                                  >
+                                    {stage.run_id.slice(0, 8)}
+                                  </Link>
+                                </td>
+                                <td className="px-3 py-2">{stage.status}</td>
+                                <td className="px-3 py-2 text-right font-mono tabular-nums">
+                                  ¥{(stage.cost_cents / 100).toFixed(2)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  ) : run.result ? (
+                    <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-surface-muted/60 p-4 font-mono text-xs leading-relaxed text-ink-soft">
+                      {JSON.stringify(run.result, null, 2)}
+                    </pre>
+                  ) : traceEntries.some((e) => e.content || e.reasoning) ? (
+                    <div className="space-y-3">
+                      {traceEntries.map(
+                        ({ step, content, reasoning }) =>
+                          (content || reasoning) && (
+                            <div key={step.seq} className="space-y-2">
+                              {reasoning && (
+                                <p className="rounded-lg bg-surface-muted/60 px-3 py-2 text-xs text-ink-muted">
+                                  {reasoning}
+                                </p>
+                              )}
+                              {content && <FormattedOutput content={content} />}
+                            </div>
+                          )
+                      )}
+                    </div>
+                  ) : (
+                    <div className="py-16 text-center text-xs text-ink-faint">
+                      {run.status === 'cancelled'
+                        ? '该运行已手动取消，未产出最终结果。'
+                        : run.status === 'failed' || run.status === 'timeout'
+                          ? '运行因异常或超时提前终止，未生成最终回答。'
+                          : '暂无可展示的输出内容。'}
+                    </div>
                   )}
-                </div>
-              ) : (
-                <div className="py-12 text-center text-sm text-ink-faint">
-                  {run.status === 'cancelled'
-                    ? '该运行已手动取消，未产出最终结果。'
-                    : run.status === 'failed' || run.status === 'timeout'
-                      ? '运行因异常或超时提前终止，未生成最终回答。'
-                      : '暂无可展示的输出内容。'}
+
+                  {/* 制品条（仅在有文件产出时展示） */}
+                  {run.artifacts.length > 0 && (
+                    <div className="border-t border-line-subtle pt-4">
+                      <div className="mb-2 flex items-center gap-2">
+                        <span className="text-xs font-semibold text-ink">产出制品</span>
+                        <Badge tone="emerald">{run.artifacts.length}</Badge>
+                      </div>
+                      <ul className="divide-y divide-line-subtle rounded-lg border border-line">
+                        {run.artifacts.map((art) => (
+                          <li
+                            key={art.id}
+                            className="flex items-center gap-2.5 px-3.5 py-2 hover:bg-surface-muted/50"
+                          >
+                            <Icon name="file" className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
+                            <span className="min-w-0 flex-1 truncate text-xs text-ink-soft">
+                              {art.filename}
+                            </span>
+                            <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-faint">
+                              {formatBytes(art.size_bytes)}
+                            </span>
+                            <Button
+                              size="xs"
+                              variant="secondary"
+                              leftIcon="download"
+                              onClick={() => void downloadArtifact(art.id)}
+                            >
+                              下载
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {/* 沙箱与外部 MCP 明细（按需出现） */}
+                  {(run.executions ?? []).length > 0 && (
+                    <div className="space-y-2 border-t border-line-subtle pt-4">
+                      {(run.executions ?? []).map((execution) => (
+                        <ExecutionCard key={execution.id} runId={run.id} execution={execution} />
+                      ))}
+                    </div>
+                  )}
+
+                  {(run.external_tool_invocations ?? []).length > 0 && (
+                    <div className="space-y-2 border-t border-line-subtle pt-4" aria-label="外部工具调用">
+                      {(run.external_tool_invocations ?? []).map((invocation) => (
+                        <ExternalToolInvocationCard key={invocation.id} invocation={invocation} />
+                      ))}
+                    </div>
+                  )}
+
+                  {/* 有实时日志到达时自动在舞台底部联立展示，零日志时完全隐藏（可通过上方「运行日志」标签手动打开） */}
+                  {logs.length > 0 && (
+                    <div className="border-t border-line-subtle pt-4">
+                      <LogPanel
+                        logs={logs}
+                        socketConnected={socketStatus === 'connected'}
+                        socketLabel={socketBadgeLabel}
+                        onClear={() => setLogs([])}
+                      />
+                    </div>
+                  )}
                 </div>
               )}
             </div>
-          </Card>
-
-          {/* 制品下载区 */}
-          {run.artifacts.length > 0 && (
-            <Card padding="none" className="overflow-hidden">
-              <div className="flex items-center justify-between gap-2 border-b border-line-subtle px-4 py-2.5">
-                <span className="flex items-center gap-2">
-                  <Icon name="file" className="h-3.5 w-3.5 text-ink-faint" />
-                  <span className="text-ui font-semibold text-ink">产出制品</span>
-                  <span className="text-micro text-ink-faint">点击直接下载</span>
-                </span>
-                <Badge tone="emerald">{run.artifacts.length}</Badge>
-              </div>
-              <ul className="divide-y divide-line-subtle">
-                {run.artifacts.map((art) => (
-                  <li
-                    key={art.id}
-                    className="flex items-center gap-2.5 px-4 py-2.5 transition-colors hover:bg-surface-muted/60"
-                  >
-                    <Icon name="file" className="h-4 w-4 shrink-0 text-ink-faint" />
-                    <span className="min-w-0 flex-1 truncate text-ui text-ink-soft">
-                      {art.filename}
-                    </span>
-                    <span className="shrink-0 font-mono text-micro tabular-nums text-ink-faint">
-                      {formatBytes(art.size_bytes)}
-                    </span>
-                    <Button
-                      size="xs"
-                      variant="secondary"
-                      leftIcon="download"
-                      onClick={() => void downloadArtifact(art.id)}
-                    >
-                      下载
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            </Card>
-          )}
-
-          {/* 沙箱执行明细 */}
-          {(run.executions ?? []).length > 0 && (
-            <div className="space-y-2">
-              {(run.executions ?? []).map((execution) => (
-                <ExecutionCard key={execution.id} runId={run.id} execution={execution} />
-              ))}
-            </div>
-          )}
-
-          {/* 外部 MCP 工具调用明细 */}
-          {(run.external_tool_invocations ?? []).length > 0 && (
-            <div className="space-y-2" aria-label="外部工具调用">
-              {(run.external_tool_invocations ?? []).map((invocation) => (
-                <ExternalToolInvocationCard key={invocation.id} invocation={invocation} />
-              ))}
-            </div>
-          )}
-
-          {/* 重试历史 */}
-          {run.retry_history.length > 0 && (
-            <Card>
-              <CardHeader
-                title="重试历史"
-                description="每次失败的原因与时刻；自动重试与手动重试都记录在此"
-              />
-              <ol className="space-y-2">
-                {[...run.retry_history].reverse().map((entry) => (
-                  <li
-                    key={entry.attempt}
-                    className="flex items-start gap-2.5 rounded-lg border border-line-subtle bg-surface-muted/60 p-3"
-                  >
-                    <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-signal-soft font-mono text-micro font-medium text-signal-ink">
-                      {entry.attempt}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-ui leading-relaxed text-ink">{entry.error}</p>
-                      <p className="mt-1 font-mono text-micro text-ink-faint">
-                        {new Date(entry.at).toLocaleString('zh-CN')}
-                      </p>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            </Card>
-          )}
-
-          {/* 终端日志：有日志时自动展开，零日志时折叠成轻量单行开关，告别空黑框 */}
-          {logs.length > 0 || showEmptyLogs ? (
-            <LogPanel
-              logs={logs}
-              socketConnected={socketStatus === 'connected'}
-              socketLabel={socketBadgeLabel}
-              onClear={() => setLogs([])}
-            />
-          ) : (
-            <div className="flex items-center justify-between rounded-xl border border-line bg-surface px-4 py-2.5 text-xs text-ink-muted">
-              <span className="inline-flex items-center gap-2">
-                <Icon name="file" className="h-3.5 w-3.5 text-ink-faint" />
-                <span>终端运行日志</span>
-                <span className="text-ink-faint">· 当前无标准输出日志（沙箱或系统日志到达时自动展开）</span>
-              </span>
-              <Button
-                size="xs"
-                variant="ghost"
-                onClick={() => setShowEmptyLogs(true)}
-              >
-                展开面板
-              </Button>
-            </div>
-          )}
+          </section>
         </div>
       </div>
     </Page>
