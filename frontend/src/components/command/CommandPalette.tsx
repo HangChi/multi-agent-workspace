@@ -25,9 +25,10 @@ import type { IconName } from '../ui/Icons'
 import { Skeleton } from '../ui/Skeleton'
 import { cn } from '../ui/cn'
 import { useThemeStore } from '../../stores/themeStore'
+import { useAuth } from '../../hooks/useAuth'
 import { useFocusTrap } from '../../hooks/useFocusTrap'
 import { modCombo } from '../../utils/platform'
-import { MAIN_NAV, SETTINGS_NAV } from '../layout/nav'
+import { MAIN_NAV, SETTINGS_NAV, filterNav, navLabel } from '../layout/nav'
 
 interface Item {
   id: string
@@ -47,6 +48,8 @@ const LISTBOX_ID = 'command-palette-listbox'
 
 export function CommandPalette({ open, onClose }: Props) {
   const navigate = useNavigate()
+  const { user } = useAuth()
+  const role = user?.role
   const setMode = useThemeStore((s) => s.setMode)
   const [q, setQ] = useState('')
   const [cursor, setCursor] = useState(0)
@@ -97,14 +100,27 @@ export function CommandPalette({ open, onClose }: Props) {
   )
 
   const items = useMemo<Item[]>(() => {
-    const navItems: Item[] = [...MAIN_NAV, ...SETTINGS_NAV].map((n) => ({
+    const visibleMain = filterNav(MAIN_NAV, role)
+    const visibleSettings = filterNav(SETTINGS_NAV, role)
+    const navItems: Item[] = [...visibleMain, ...visibleSettings].map((n) => ({
       id: 'nav:' + n.to,
-      label: n.label,
+      label: navLabel(n, role),
       hint: n.to,
       group: '页面',
       icon: n.icon,
       run: () => go(n.to),
     }))
+
+    if (role === 'admin' || role === 'member') {
+      navItems.push({
+        id: 'nav:/agents?tab=templates',
+        label: 'Agent 模板库',
+        hint: '/agents?tab=templates',
+        group: '页面',
+        icon: 'layers',
+        run: () => go('/agents?tab=templates'),
+      })
+    }
 
     const actionItems: Item[] = [
       {
@@ -166,7 +182,7 @@ export function CommandPalette({ open, onClose }: Props) {
 
     return [...navItems, ...actionItems, ...agentItems, ...groupItems, ...requestItems]
     // eslint-disable-next-line react-hooks/exhaustive-deps -- go/setMode 已在上方用 useCallback 稳定
-  }, [agents, groups, requests, go, setMode])
+  }, [role, agents, groups, requests, go, setMode])
 
   const filtered = useMemo(() => {
     const like = q.trim().toLowerCase()

@@ -35,7 +35,7 @@ interface FieldExtras {
 }
 
 const CONTROL_BASE =
-  'w-full rounded-lg border bg-surface text-ui text-ink outline-none ' +
+  'block w-full rounded-lg border bg-surface text-ui text-ink outline-none ' +
   'transition-[border-color,box-shadow,background-color] duration-150 ' +
   'placeholder:text-ink-faint disabled:cursor-not-allowed disabled:border-line ' +
   'disabled:bg-surface-muted disabled:text-ink-faint disabled:shadow-none'

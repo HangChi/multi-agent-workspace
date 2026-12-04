@@ -49,7 +49,7 @@ import { CardSkeleton } from '../components/ui/Skeleton'
 import { useToast } from '../components/ui/useToast'
 import { useAuth } from '../hooks/useAuth'
 
-export function AgentTemplatesPage() {
+export function AgentTemplatesPage({ embedded = false }: { embedded?: boolean } = {}) {
   const qc = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
@@ -151,19 +151,18 @@ export function AgentTemplatesPage() {
   })
 
   if (!canManage) {
-    return (
-      <Page>
-        <div className="mx-auto max-w-md py-16 text-center">
-          <IconTile tone="rose" size="lg" className="mx-auto mb-4">
-            <Icon name="shield" className="h-6 w-6" />
-          </IconTile>
-          <h1 className="text-lg font-semibold text-ink">403 · 无访问权限</h1>
-          <p className="mt-2 text-sm text-ink-muted">
-            模板包含系统提示词等配置资产，仅成员与管理员可查看。
-          </p>
-        </div>
-      </Page>
+    const denied = (
+      <div className="mx-auto max-w-md py-16 text-center">
+        <IconTile tone="rose" size="lg" className="mx-auto mb-4">
+          <Icon name="shield" className="h-6 w-6" />
+        </IconTile>
+        <h1 className="text-lg font-semibold text-ink">403 · 无访问权限</h1>
+        <p className="mt-2 text-sm text-ink-muted">
+          模板包含系统提示词等配置资产，仅成员与管理员可查看。
+        </p>
+      </div>
     )
+    return embedded ? denied : <Page>{denied}</Page>
   }
 
   const items = data?.items ?? []
@@ -186,13 +185,15 @@ export function AgentTemplatesPage() {
     (t) => !t.is_builtin && t.visibility === 'team' && t.owner_id !== user?.id
   )
 
-  return (
-    <Page>
-      <PageHeader
-        title="Agent 模板"
-        description="把调好的配置沉淀成模板，创建 Agent 时一键复用。模板是快照——改模板不会改动已创建的 Agent。"
-        icon={<Icon name="layers" />}
-      />
+  const content = (
+    <>
+      {!embedded && (
+        <PageHeader
+          title="Agent 模板"
+          description="把调好的配置沉淀成模板，创建 Agent 时一键复用。模板是快照——改模板不会改动已创建的 Agent。"
+          icon={<Icon name="layers" />}
+        />
+      )}
 
       {error && (
         <div className="mb-4">
@@ -208,6 +209,45 @@ export function AgentTemplatesPage() {
           />
         </div>
       )}
+
+      {/* 搜索栏与导入入口恒在列表/空态上方 */}
+      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+        <Input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="搜索模板名称或描述"
+          leftIcon="search"
+          controlSize="sm"
+          aria-label="搜索模板"
+          wrapperClassName="w-full lg:w-72"
+          rightSlot={
+            q.trim() ? (
+              <IconButton
+                icon="x"
+                label="清除搜索"
+                size="xs"
+                onClick={() => setQ('')}
+                className="mr-0.5"
+              />
+            ) : undefined
+          }
+        />
+        <div className="flex flex-wrap items-center gap-3">
+          <TemplateImportButton onImported={invalidate} onError={setError} />
+          <p className="text-micro text-ink-faint">
+            {qDebounced ? (
+              <>
+                「<span className="text-ink-soft">{qDebounced}</span>」命中{' '}
+                <span className="font-medium text-ink-soft">{total}</span> 个
+              </>
+            ) : (
+              <>
+                共 <span className="font-medium text-ink-soft">{total}</span> 个模板
+              </>
+            )}
+          </p>
+        </div>
+      </div>
 
       {isLoading && (
         // 骨架与真实布局同构（lg:grid-cols-2），切换不闪
@@ -238,43 +278,6 @@ export function AgentTemplatesPage() {
         />
       )}
 
-      {/* 搜索栏在空态上方（原来空态渲染在搜索栏上面，顺序颠倒） */}
-      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-        <Input
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="搜索模板名称或描述"
-          leftIcon="search"
-          controlSize="sm"
-          aria-label="搜索模板"
-          wrapperClassName="w-full lg:w-72"
-          rightSlot={
-            q.trim() ? (
-              <IconButton
-                icon="x"
-                label="清除搜索"
-                size="xs"
-                onClick={() => setQ('')}
-                className="mr-0.5"
-              />
-            ) : undefined
-          }
-        />
-        <TemplateImportButton onImported={invalidate} onError={setError} />
-        <p className="text-micro text-ink-faint">
-          {qDebounced ? (
-            <>
-              「<span className="text-ink-soft">{qDebounced}</span>」命中{' '}
-              <span className="font-medium text-ink-soft">{total}</span> 个
-            </>
-          ) : (
-            <>
-              共 <span className="font-medium text-ink-soft">{total}</span> 个模板
-            </>
-          )}
-        </p>
-      </div>
-
       {builtins.length > 0 && (
         <section className="mb-8">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -284,7 +287,6 @@ export function AgentTemplatesPage() {
                 {builtins.length} 个 · 只读
               </span>
             </h2>
-            <TemplateImportButton onImported={invalidate} onError={setError} />
             <p className="text-micro text-ink-faint">
               内置模板不可修改：需要改就先「用这个模板」创建 Agent，再另存为自己的模板。
             </p>
@@ -428,8 +430,10 @@ export function AgentTemplatesPage() {
           />
         </Modal>
       )}
-    </Page>
+    </>
   )
+
+  return embedded ? <div className="space-y-4">{content}</div> : <Page>{content}</Page>
 }
 
 function TemplateCard({

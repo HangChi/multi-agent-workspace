@@ -1,7 +1,8 @@
 /** Agent 管理页（T037）：列表/创建/编辑/归档/删除，TanStack Query 缓存。 */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router-dom'
 
 import { extractError } from '../api/client'
 import {
@@ -32,7 +33,13 @@ import { Pagination } from '../components/ui/Pagination'
 import { SegmentedControl } from '../components/ui/Segmented'
 import { CardSkeleton } from '../components/ui/Skeleton'
 import { useToast } from '../components/ui/useToast'
+import { useAuth } from '../hooks/useAuth'
 
+const AgentTemplatesView = lazy(() =>
+  import('./AgentTemplatesPage').then((m) => ({ default: m.AgentTemplatesPage }))
+)
+
+type AgentModuleTab = 'agents' | 'templates'
 type Filter = 'all' | 'active' | 'archived'
 
 const FILTER_OPTIONS: { value: Filter; label: string }[] = [
@@ -48,6 +55,23 @@ export function AgentPage() {
   const qc = useQueryClient()
   const confirm = useConfirm()
   const toast = useToast()
+  const { user } = useAuth()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const canManageTemplates = user?.role === 'admin' || user?.role === 'member'
+  const activeTab: AgentModuleTab =
+    canManageTemplates && searchParams.get('tab') === 'templates' ? 'templates' : 'agents'
+
+  const switchTab = (next: AgentModuleTab) => {
+    const nextParams = new URLSearchParams(searchParams)
+    if (next === 'templates') {
+      nextParams.set('tab', 'templates')
+      nextParams.delete('highlight')
+    } else {
+      nextParams.delete('tab')
+    }
+    setSearchParams(nextParams, { replace: true })
+  }
+
   const [showForm, setShowForm] = useState(false)
   const [editing, setEditing] = useState<Agent | null>(null)
   /** 从模板创建：picker 选中的模板；非空时打开预填表单（T032）。 */
@@ -275,36 +299,85 @@ export function AgentPage() {
     <Page>
       <PageHeader
         title="Agent 管理"
-        description="创建可执行的 Agent：提示词、模型、工具集与成本上限。"
+        description={
+          activeTab === 'templates'
+            ? '把调好的提示词、模型与工具配置沉淀成模板，支持一键创建、团队共享与 JSON 导入导出。'
+            : '创建可执行的 Agent：提示词、模型、工具集与成本上限。'
+        }
         icon={<Icon name="bot" />}
         actions={
-          <div className="flex items-center gap-2">
-            <Button
-              variant="secondary"
-              leftIcon="layers"
-              onClick={() => {
-                closeForm()
-                setPickerOpen(true)
-                setError(null)
-              }}
-            >
-              从模板创建
-            </Button>
-            {formOpen && (
-              <Button variant="secondary" leftIcon="chevron-up" onClick={closeForm}>
-                收起
+          activeTab === 'agents' ? (
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                leftIcon="layers"
+                onClick={() => {
+                  closeForm()
+                  setPickerOpen(true)
+                  setError(null)
+                }}
+              >
+                从模板创建
               </Button>
-            )}
-            {/* 主按钮恒为「新建 Agent」：编辑中也要能直接开新的，
-                不必先收起（此前主按钮会变成「收起」） */}
-            <Button variant="primary" leftIcon="plus" onClick={openCreate}>
-              新建 Agent
-            </Button>
-          </div>
+              {formOpen && (
+                <Button variant="secondary" leftIcon="chevron-up" onClick={closeForm}>
+                  收起
+                </Button>
+              )}
+              <Button variant="primary" leftIcon="plus" onClick={openCreate}>
+                新建 Agent
+              </Button>
+            </div>
+          ) : undefined
         }
       />
 
-      {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
+      {canManageTemplates && (
+        <div className="flex items-center justify-between border-b border-line">
+          <div role="tablist" aria-label="Agent 模块视图" className="-mb-px flex gap-5">
+            {(
+              [
+                { key: 'agents' as const, label: 'Agent 实例', icon: 'bot' as const },
+                { key: 'templates' as const, label: '模板库', icon: 'layers' as const },
+              ] as const
+            ).map((tab) => {
+              const selected = activeTab === tab.key
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => switchTab(tab.key)}
+                  className={
+                    selected
+                      ? 'inline-flex items-center gap-1.5 border-b-2 border-brand-600 pb-2.5 text-ui font-semibold text-ink'
+                      : 'inline-flex items-center gap-1.5 border-b-2 border-transparent pb-2.5 text-ui font-medium text-ink-muted transition-colors hover:text-ink'
+                  }
+                >
+                  <Icon name={tab.icon} className="h-3.5 w-3.5" />
+                  {tab.label}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'templates' ? (
+        <Suspense
+          fallback={
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              <CardSkeleton />
+              <CardSkeleton />
+            </div>
+          }
+        >
+          <AgentTemplatesView embedded />
+        </Suspense>
+      ) : (
+        <>
+          {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
 
       {/* 列表拉取失败 ≠ 没有 Agent */}
       {listError && (
@@ -529,6 +602,8 @@ export function AgentPage() {
           </div>
         </div>
       </Modal>
+        </>
+      )}
     </Page>
   )
 }

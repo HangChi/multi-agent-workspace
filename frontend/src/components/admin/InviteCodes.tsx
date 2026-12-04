@@ -201,13 +201,13 @@ export function InviteCodes() {
         </div>
       )}
 
-      {/* 发放 */}
-      <div className="flex flex-wrap items-end gap-3 border-b border-line pb-4">
+      {/* 发放：统一顶对齐（items-start），避免带 hint 的字段在 items-end 下把输入框顶高串位 */}
+      <div className="grid items-start gap-3 border-b border-line pb-4 sm:grid-cols-2 lg:grid-cols-[minmax(11.5rem,1.25fr)_7.5rem_7.5rem_7rem_minmax(13.5rem,1.4fr)_auto]">
         <Select
           label="角色"
           value={role}
           onChange={(e) => setRole(e.target.value as InviteRole)}
-          wrapperClassName="w-full sm:w-36"
+          wrapperClassName="min-w-0"
         >
           <option value="member">成员（可建需求/Agent）</option>
           <option value="viewer">只读（仅查看）</option>
@@ -220,7 +220,7 @@ export function InviteCodes() {
           value={maxUses}
           onChange={(e) => setMaxUses(e.target.value)}
           hint="上限 1000"
-          wrapperClassName="w-full sm:w-28"
+          wrapperClassName="min-w-0"
         />
         <Input
           label="有效天数"
@@ -230,7 +230,7 @@ export function InviteCodes() {
           value={expiresDays}
           onChange={(e) => setExpiresDays(e.target.value)}
           placeholder="留空=永久"
-          wrapperClassName="w-full sm:w-28"
+          wrapperClassName="min-w-0"
         />
         <Input
           label="数量"
@@ -240,14 +240,14 @@ export function InviteCodes() {
           value={count}
           onChange={(e) => setCount(e.target.value)}
           hint="一次最多 20 张"
-          wrapperClassName="w-full sm:w-24"
+          wrapperClassName="min-w-0"
         />
         <Select
           label="归属部门"
           value={departmentId}
           onChange={(e) => setDepartmentId(e.target.value)}
           hint="选了的码占用该部门本月名额"
-          wrapperClassName="w-full sm:w-44"
+          wrapperClassName="min-w-0"
         >
           <option value="">未归属（不占部门预算）</option>
           {departments.map((d) => (
@@ -257,14 +257,17 @@ export function InviteCodes() {
             </option>
           ))}
         </Select>
-        <Button
-          variant="primary"
-          leftIcon="plus"
-          loading={createMutation.isPending}
-          onClick={submit}
-        >
-          生成邀请码
-        </Button>
+        <div className="flex sm:col-span-2 lg:col-span-1 lg:pt-[26px]">
+          <Button
+            variant="primary"
+            leftIcon="plus"
+            loading={createMutation.isPending}
+            onClick={submit}
+            className="w-full lg:w-auto"
+          >
+            生成邀请码
+          </Button>
+        </div>
       </div>
 
       {freshCodes.length > 0 ? (

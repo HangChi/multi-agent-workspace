@@ -143,19 +143,19 @@ export function OrganizationPage() {
 
       <Card className="mt-4" padding="md">
         <p className="mb-3 text-ui font-medium text-ink-soft">新建部门</p>
-        <div className="flex flex-wrap items-end gap-2">
+        <div className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(12rem,1fr)_minmax(12rem,1fr)_12rem_auto]">
           <Input
             label="部门名"
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="例如：平台组"
-            wrapperClassName="w-56"
+            wrapperClassName="min-w-0"
           />
           <Select
             label="上级部门"
             value={parentId}
             onChange={(e) => setParentId(e.target.value)}
-            wrapperClassName="w-56"
+            wrapperClassName="min-w-0"
           >
             <option value="">（顶层）</option>
             {departments.map((d) => (
@@ -169,19 +169,22 @@ export function OrganizationPage() {
             label="分派范围"
             value={scope}
             onChange={(e) => setScope(e.target.value as AssignScope)}
-            wrapperClassName="w-48"
+            wrapperClassName="min-w-0"
           >
             <option value="all">全公司</option>
             <option value="subtree">本部门及下级</option>
             <option value="self">仅本部门</option>
           </Select>
-          <Button
-            loading={createMut.isPending}
-            disabled={!name.trim()}
-            onClick={() => createMut.mutate()}
-          >
-            创建
-          </Button>
+          <div className="flex sm:col-span-2 lg:col-span-1 lg:pt-[26px]">
+            <Button
+              loading={createMut.isPending}
+              disabled={!name.trim()}
+              onClick={() => createMut.mutate()}
+              className="w-full lg:w-auto"
+            >
+              创建
+            </Button>
+          </div>
         </div>
       </Card>
 

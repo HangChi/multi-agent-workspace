@@ -11,7 +11,6 @@
 
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
 
 import { fetchStatsOverview } from '../api/endpoints'
 import { Badge } from '../components/ui/Badge'
@@ -538,64 +537,6 @@ export function DashboardPage() {
           />
         </div>
       </div>
-
-      {/* 快捷入口：仪表盘只回答「现在怎么样」，下一步动作收在这里，
-          免得用户看完数字还要回侧栏找入口 */}
-      <section aria-labelledby="quick-actions">
-        <h2 id="quick-actions" className="label-caps mb-2.5">
-          下一步
-        </h2>
-        <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
-          {[
-            {
-              to: '/',
-              icon: 'grid' as IconName,
-              label: '新建需求',
-              hint: '写卡片并拖给 Agent',
-              tone: 'brand' as const,
-            },
-            {
-              to: '/agents',
-              icon: 'bot' as IconName,
-              label: '管理 Agent',
-              hint: '提示词、模型与工具集',
-              tone: 'sky' as const,
-            },
-            {
-              to: '/groups',
-              icon: 'users' as IconName,
-              label: '编排 Agent 组',
-              hint: '把多个 Agent 串成流水线',
-              tone: 'amber' as const,
-            },
-            {
-              to: '/settings/schedules',
-              icon: 'clock' as IconName,
-              label: '配置定时规则',
-              hint: '按周期自动建单',
-              tone: 'emerald' as const,
-            },
-          ].map((item) => (
-            <Link
-              key={item.to}
-              to={item.to}
-              className="group flex items-center gap-2.5 rounded-xl border border-line bg-surface px-3 py-2.5 transition-[border-color,box-shadow] duration-150 hover:border-ink-faint/60 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40"
-            >
-              <IconTile tone="slate" size="sm">
-                <Icon name={item.icon} className="h-3.5 w-3.5" />
-              </IconTile>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-ui font-medium text-ink">{item.label}</span>
-                <span className="block truncate text-micro text-ink-faint">{item.hint}</span>
-              </span>
-              <Icon
-                name="arrow-right"
-                className="h-3.5 w-3.5 shrink-0 -translate-x-1 text-ink-faint opacity-0 transition-all group-hover:translate-x-0 group-hover:opacity-100"
-              />
-            </Link>
-          ))}
-        </div>
-      </section>
     </Page>
   )
 }

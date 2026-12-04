@@ -1,28 +1,42 @@
 /**
  * 导航结构（单一真实来源）。
  *
- * 为什么把配置从 AppLayout 里抽出来：
- * 1. 顶栏（桌面行 + 移动端第二行）与设置页二级导航都要读同一份数据，
- *    写两遍必然漂移（此前顶栏就漏掉了成员角色过滤）。
- * 2. 「设置」是一级模块，但它内部的条目仍是页面，
- *    把 MAIN_NAV / SETTINGS_NAV 分成两组后，顶栏只渲染 5+1 项，
- *    不会挤成一条长龙 —— 这正是本次重排要解决的问题。
+ * 设计原则：
+ * 1. 主导航（MAIN_NAV）只保留 5 个高频业务工作区（看板、仪表盘、Agent、组、项目），
+ *    其中 Agent 模板已归入「Agent 管理」子页签，避免主模块与设置跨区重复。
+ * 2. 设置模块（SETTINGS_NAV）按职能划分为三组：
+ *    - 个人与偏好：通用设置、通知渠道
+ *    - 自动化与扩展：定时调度、工具市场
+ *    - 组织与安全：邀请与准入（成员侧为邀请码申请）、组织架构、安全与审计
  */
 
 import type { IconName } from '../ui/Icons'
 
+export type SettingsSectionKey = 'personal' | 'workspace' | 'governance'
+
 export interface NavItem {
   to: string
   label: string
+  /** 管理员视角下的差异化标题（如「邀请码申请」在管理员侧涵盖发码与审批，称「邀请与准入」） */
+  adminLabel?: string
   /** 侧栏与面包屑共用的短名（缺省用 label） */
   shortLabel?: string
+  adminShortLabel?: string
   icon: IconName
   /** 精确匹配路由（首页用，否则任何路径都会高亮它） */
   end?: boolean
   adminOnly?: boolean
   memberOnly?: boolean
+  section?: SettingsSectionKey
   description?: string
+  adminDescription?: string
 }
+
+export const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string }[] = [
+  { key: 'personal', label: '个人与偏好' },
+  { key: 'workspace', label: '自动化与扩展' },
+  { key: 'governance', label: '组织与安全' },
+]
 
 /** 主导航：日常真正会反复切换的入口。 */
 export const MAIN_NAV: NavItem[] = [
@@ -35,41 +49,19 @@ export const MAIN_NAV: NavItem[] = [
     label: '项目管理',
     shortLabel: '项目',
     icon: 'layers',
-    // 008/010：项目是成员级能力（建需求/管成员都要 member）——viewer
-    // 看得见入口点进去只会吃 403，不如不进（s12 的 A5/C5 现场）
     memberOnly: true,
   },
 ]
 
-/**
- * 设置模块。
- *
- * 模板、调度、工具市场、管理后台的共同点：低频、配置性质、需要成组解释。
- * 放在设置里既腾出了主栏，也让「我改了什么配置」有唯一入口。
- */
+/** 设置二级导航：按「个人偏好 / 自动化扩展 / 组织与安全」分层组织。 */
 export const SETTINGS_NAV: NavItem[] = [
   {
     to: '/settings/general',
     label: '通用设置',
     shortLabel: '通用',
     icon: 'settings',
-    description: '外观主题、账号信息与系统状态',
-  },
-  {
-    to: '/settings/templates',
-    label: 'Agent 模板',
-    shortLabel: '模板',
-    icon: 'layers',
-    memberOnly: true,
-    description: '把调好的配置沉成模板，一键复用',
-  },
-  {
-    to: '/settings/schedules',
-    label: '定时调度',
-    shortLabel: '调度',
-    icon: 'clock',
-    memberOnly: true,
-    description: '按 cron 周期自动建单并分配',
+    section: 'personal',
+    description: '外观主题、账号会话与系统基础信息',
   },
   {
     to: '/settings/notifications',
@@ -77,22 +69,37 @@ export const SETTINGS_NAV: NavItem[] = [
     shortLabel: '通知',
     icon: 'send',
     memberOnly: true,
-    description: '把站内通知接到企业微信/飞书机器人或内部网关',
+    section: 'personal',
+    description: '把站内通知接到企业微信、飞书机器人或内部网关',
+  },
+  {
+    to: '/settings/schedules',
+    label: '定时调度',
+    shortLabel: '调度',
+    icon: 'clock',
+    memberOnly: true,
+    section: 'workspace',
+    description: '按 Cron 周期自动创建需求并派发执行',
   },
   {
     to: '/settings/marketplace',
     label: '工具市场',
     shortLabel: '工具',
     icon: 'plug',
+    section: 'workspace',
     description: '浏览并安装已审核的第三方 MCP 工具',
   },
   {
     to: '/settings/invite-requests',
     label: '邀请码申请',
-    shortLabel: '申请',
+    adminLabel: '邀请与准入',
+    shortLabel: '邀请',
+    adminShortLabel: '准入',
     icon: 'key',
     memberOnly: true,
-    description: '申请邀请码，管理员审批后直接发码',
+    section: 'governance',
+    description: '提交邀请码申请，管理员批准后自动发码',
+    adminDescription: '发放与吊销注册邀请码、查看部门名额并审批成员申请',
   },
   {
     to: '/settings/organization',
@@ -100,21 +107,23 @@ export const SETTINGS_NAV: NavItem[] = [
     shortLabel: '组织',
     icon: 'users',
     adminOnly: true,
-    description: '部门树与分派范围：谁能把需求派给谁',
+    section: 'governance',
+    description: '维护部门树、人员归属与需求分派范围',
   },
   {
     to: '/settings/admin',
-    label: '管理后台',
-    shortLabel: '管理',
+    label: '安全与审计',
+    shortLabel: '安全',
     icon: 'shield',
     adminOnly: true,
-    description: '全站审计日志与外部工具服务',
+    section: 'governance',
+    description: '全站操作审计日志、外部 MCP 管控与沙箱出站策略',
   },
 ]
 
 export type Role = 'admin' | 'member' | 'viewer' | undefined
 
-/** 角色过滤：viewer 看不到调度与模板，非 admin 看不到管理后台。 */
+/** 角色过滤：viewer 看不到成员与治理配置，非 admin 看不到组织架构与安全审计。 */
 export function canSee(item: NavItem, role: Role): boolean {
   if (item.adminOnly && role !== 'admin') return false
   if (item.memberOnly && role !== 'admin' && role !== 'member') return false
@@ -123,6 +132,33 @@ export function canSee(item: NavItem, role: Role): boolean {
 
 export function filterNav(items: NavItem[], role: Role): NavItem[] {
   return items.filter((item) => canSee(item, role))
+}
+
+export function navLabel(item: NavItem, role: Role): string {
+  return role === 'admin' && item.adminLabel ? item.adminLabel : item.label
+}
+
+export function navShortLabel(item: NavItem, role: Role): string {
+  if (role === 'admin' && item.adminShortLabel) return item.adminShortLabel
+  return item.shortLabel ?? navLabel(item, role)
+}
+
+export function navDescription(item: NavItem, role: Role): string | undefined {
+  return role === 'admin' && item.adminDescription ? item.adminDescription : item.description
+}
+
+/** 按分组返回当前角色可见的设置导航段（空分组自动剔除）。 */
+export function groupSettingsNav(role: Role): {
+  key: SettingsSectionKey
+  label: string
+  items: NavItem[]
+}[] {
+  const visible = filterNav(SETTINGS_NAV, role)
+  return SETTINGS_SECTIONS.map((sec) => ({
+    key: sec.key,
+    label: sec.label,
+    items: visible.filter((item) => item.section === sec.key),
+  })).filter((sec) => sec.items.length > 0)
 }
 
 /** 当前路径命中的设置条目（设置页内部二级导航高亮用）。 */

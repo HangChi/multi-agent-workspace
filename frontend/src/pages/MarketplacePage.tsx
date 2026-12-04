@@ -20,6 +20,7 @@ import {
 } from '../api/endpoints'
 import type { MarketplaceListing } from '../api/endpoints'
 import { extractError } from '../api/client'
+import { useAuth } from '../hooks/useAuth'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
@@ -44,6 +45,8 @@ const STATUS_META: Record<
 }
 
 export function MarketplacePage() {
+  const { user } = useAuth()
+  const isAdmin = user?.role === 'admin'
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('')
   const [capability, setCapability] = useState('')
@@ -172,19 +175,21 @@ export function MarketplacePage() {
           description={
             hasFilters
               ? '尝试更换关键词，或清除筛选条件看看全部工具。'
-              : '管理员可以在「管理后台 → 外部工具服务」里发布可安装的 MCP 工具。'
+              : isAdmin
+                ? '可在「安全与审计 → 外部 MCP 管控」里审核并发布可安装的 MCP 工具。'
+                : '管理员审核发布后，可安装的第三方 MCP 工具会显示在这里。'
           }
           action={
             hasFilters ? (
               <Button variant="secondary" leftIcon="refresh" onClick={clearFilters}>
                 清除筛选条件
               </Button>
-            ) : (
+            ) : isAdmin ? (
               // Button as=link：跳转型操作用 Link 语义，不再 <a><button> 嵌套
-              <Button as="link" to="/settings/admin" variant="secondary" leftIcon="shield">
-                前往管理后台
+              <Button as="link" to="/settings/admin?tab=mcp" variant="secondary" leftIcon="shield">
+                前往外部 MCP 管控
               </Button>
-            )
+            ) : undefined
           }
         />
       ) : (

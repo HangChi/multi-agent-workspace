@@ -33,15 +33,6 @@ const DashboardPage = lazy(() =>
   import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage }))
 )
 const AgentPage = lazy(() => import('./pages/AgentPage').then((m) => ({ default: m.AgentPage })))
-/**
- * 模板管理页（005）。
- *
- * 单独分包而不是并进 AgentPage：它带一套模板表单 + 两段列表，
- * 且 viewer 永远进不来（模板端点一律 403），不该为它付这份下载代价。
- */
-const AgentTemplatesPage = lazy(() =>
-  import('./pages/AgentTemplatesPage').then((m) => ({ default: m.AgentTemplatesPage }))
-)
 const GroupPage = lazy(() => import('./pages/GroupPage').then((m) => ({ default: m.GroupPage })))
 /**
  * 调度页（004）。
@@ -129,13 +120,12 @@ const ROUTE_TITLES: [RegExp, string][] = [
   [/^\/groups$/, 'Agent 组'],
   [/^\/projects$/, '项目管理'],
   [/^\/settings\/general$/, '通用设置'],
-  [/^\/settings\/templates$/, 'Agent 模板'],
   [/^\/settings\/schedules$/, '定时调度'],
   [/^\/settings\/notifications$/, '通知渠道'],
   [/^\/settings\/marketplace$/, '工具市场'],
-  [/^\/settings\/invite-requests$/, '邀请码申请'],
+  [/^\/settings\/invite-requests$/, '邀请与准入'],
   [/^\/settings\/organization$/, '组织架构'],
-  [/^\/settings\/admin$/, '管理后台'],
+  [/^\/settings\/admin$/, '安全与审计'],
   [/^\/settings$/, '设置'],
   [/^\/$/, '需求看板'],
 ]
@@ -234,9 +224,8 @@ export function AppRouter() {
           <Route path="settings" element={<SettingsLayout />}>
             <Route index element={<Navigate to="/settings/general" replace />} />
             <Route path="general" element={<Suspended element={<SettingsPage />} />} />
-            <Route path="templates" element={<Suspended element={<AgentTemplatesPage />} />} />
-            {/* 调度页/模板页自己处理 viewer 的 403（页面内文案比通用守卫更具体），
-                因此这里不再叠一层 RequireMember 守卫。 */}
+            {/* Agent 模板已并入「Agent 管理 → 模板库」，旧设置路径平滑跳转 */}
+            <Route path="templates" element={<Navigate to="/agents?tab=templates" replace />} />
             <Route path="schedules" element={<Suspended element={<SchedulesPage />} />} />
             <Route path="marketplace" element={<Suspended element={<MarketplacePage />} />} />
             <Route
@@ -266,7 +255,7 @@ export function AppRouter() {
           </Route>
 
           {/* 旧地址兼容：书签、历史通知、外部文档里的链接不能因为重排就 404 */}
-          <Route path="agent-templates" element={<Navigate to="/settings/templates" replace />} />
+          <Route path="agent-templates" element={<Navigate to="/agents?tab=templates" replace />} />
           <Route path="schedules" element={<Navigate to="/settings/schedules" replace />} />
           <Route path="marketplace" element={<Navigate to="/settings/marketplace" replace />} />
           <Route path="admin" element={<Navigate to="/settings/admin" replace />} />

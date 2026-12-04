@@ -1,11 +1,8 @@
 /**
- * 设置模块外壳：左侧二级导航 + 右侧内容。
+ * 设置模块外壳：左侧分组二级导航 + 右侧内容。
  *
- * 为什么用「设置里再嵌一层导航」而不是几个平级页面：
- * 模板 / 调度 / 工具市场 / 管理后台都是低频配置项，彼此之间不需要快速来回，
- * 但需要被放在同一个心智位置 ——「我在改系统的配置」。
- *
- * 窄屏退化为横向可滚动 chip 条：不用为了切一个设置页再开一次抽屉。
+ * 按「个人与偏好 / 自动化与扩展 / 组织与安全」三层分组展示，
+ * 让个人设置、工作流扩展与管理员治理边界清晰；窄屏退化为横向 chip 条。
  */
 
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
@@ -13,58 +10,73 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '../../hooks/useAuth'
 import { Icon } from '../ui/Icons'
 import { cn } from '../ui/cn'
-import { SETTINGS_NAV, activeSettingsItem, filterNav } from './nav'
+import {
+  SETTINGS_NAV,
+  activeSettingsItem,
+  filterNav,
+  groupSettingsNav,
+  navDescription,
+  navLabel,
+  navShortLabel,
+} from './nav'
 
 export function SettingsLayout() {
   const { user } = useAuth()
+  const role = user?.role
   const location = useLocation()
-  const items = filterNav(SETTINGS_NAV, user?.role)
+  const groups = groupSettingsNav(role)
+  const flatItems = filterNav(SETTINGS_NAV, role)
   const current = activeSettingsItem(location.pathname)
+  const currentDesc = current ? navDescription(current, role) : undefined
 
   return (
     <div className="flex flex-col gap-5 lg:flex-row lg:gap-8">
       <aside className="lg:w-56 lg:shrink-0">
         <div className="lg:sticky lg:top-[4.5rem]">
-          <p className="label-caps mb-2 hidden px-2.5 lg:block">设置</p>
-
-          {/* 桌面：竖向列表。条目只放标题——描述文字统一由下方的
-              虚线框承担（当前项），避免同屏出现两遍同一句话。
-              激活态用品牌淡蓝底 + 左侧 2px 品牌条：竖向导航的「你在哪」
-              需要最强的视觉锚点，白底 + 灰环在灰画布上几乎看不见。 */}
-          <nav aria-label="设置导航" className="hidden flex-col gap-0.5 lg:flex">
-            {items.map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                className={({ isActive }) =>
-                  cn(
-                    'group relative flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] transition-all duration-150',
-                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 focus-visible:ring-offset-2',
-                    isActive
-                      ? 'bg-surface font-semibold text-ink ring-1 ring-inset ring-line'
-                      : 'text-ink-muted hover:bg-ink/[0.04] hover:text-ink'
-                  )
-                }
-              >
-                {({ isActive }) => (
-                  <>
-                    {isActive && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-brand-600"
-                      />
-                    )}
-                    <Icon
-                      name={item.icon}
-                      className={cn(
-                        'h-4 w-4 shrink-0',
-                        isActive ? 'text-ink' : 'text-ink-faint'
+          {/* 桌面：按职能分组的竖向导航 */}
+          <nav aria-label="设置导航" className="hidden flex-col gap-4 lg:flex">
+            {groups.map((group) => (
+              <div key={group.key}>
+                <p className="label-caps mb-1.5 px-2.5">{group.label}</p>
+                <div className="flex flex-col gap-0.5">
+                  {group.items.map((item) => (
+                    <NavLink
+                      key={item.to}
+                      to={item.to}
+                      className={({ isActive }) =>
+                        cn(
+                          'group relative flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] transition-all duration-150',
+                          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 focus-visible:ring-offset-2',
+                          isActive
+                            ? 'bg-surface font-semibold text-ink ring-1 ring-inset ring-line'
+                            : 'text-ink-muted hover:bg-ink/[0.04] hover:text-ink'
+                        )
+                      }
+                    >
+                      {({ isActive }) => (
+                        <>
+                          {isActive && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-brand-600"
+                            />
+                          )}
+                          <Icon
+                            name={item.icon}
+                            className={cn(
+                              'h-4 w-4 shrink-0',
+                              isActive ? 'text-ink' : 'text-ink-faint'
+                            )}
+                          />
+                          <span className="min-w-0 truncate text-ui font-medium">
+                            {navLabel(item, role)}
+                          </span>
+                        </>
                       )}
-                    />
-                    <span className="min-w-0 truncate text-ui font-medium">{item.label}</span>
-                  </>
-                )}
-              </NavLink>
+                    </NavLink>
+                  ))}
+                </div>
+              </div>
             ))}
           </nav>
 
@@ -74,7 +86,7 @@ export function SettingsLayout() {
               aria-label="设置导航（移动端）"
               className="scrollbar-none -mx-4 flex gap-1.5 overflow-x-auto px-4 py-1 sm:-mx-6 sm:px-6"
             >
-              {items.map((item) => (
+              {flatItems.map((item) => (
                 <NavLink
                   key={item.to}
                   to={item.to}
@@ -89,7 +101,7 @@ export function SettingsLayout() {
                   }
                 >
                   <Icon name={item.icon} className="h-3.5 w-3.5" />
-                  {item.shortLabel ?? item.label}
+                  {navShortLabel(item, role)}
                 </NavLink>
               ))}
             </nav>
@@ -99,9 +111,9 @@ export function SettingsLayout() {
             />
           </div>
 
-          {current?.description && (
+          {currentDesc && (
             <p className="mt-4 hidden rounded-lg border border-dashed border-line px-2.5 py-2 text-micro leading-relaxed text-ink-faint lg:block">
-              {current.description}
+              {currentDesc}
             </p>
           )}
         </div>
