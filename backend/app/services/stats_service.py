@@ -9,7 +9,7 @@ import os
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 
-from sqlalchemy import func, or_, select, true
+from sqlalchemy import case, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.agent import Agent
@@ -38,7 +38,10 @@ _stats_cache: dict[str, tuple[float, dict]] = {}
 
 
 def _copy_snapshot(snapshot: dict) -> dict:
-    return {**snapshot, "cost_trend_7d": list(snapshot["cost_trend_7d"])}
+    copied = {**snapshot, "cost_trend_7d": list(snapshot["cost_trend_7d"])}
+    if "cost_trend_7d_micros" in snapshot:
+        copied["cost_trend_7d_micros"] = list(snapshot["cost_trend_7d_micros"])
+    return copied
 
 
 def _cached_snapshot(owner_id: str, now: float) -> dict | None:
@@ -83,6 +86,13 @@ async def overview(db: AsyncSession, owner_id: str, *, cache: bool = False) -> d
     today = Run.created_at >= today_start
     this_week = Run.created_at >= week_ago
 
+    # 优先按精确微分（cost_micros）跨 Run 累加，兼容仅有整分（cost_cents）的历史数据，
+    # 避免每次不到 0.5 分钱的调用在单行取整为 0 后，多笔汇总依然永远是 0。
+    effective_micros = case(
+        (func.coalesce(Run.cost_micros, 0) > 0, Run.cost_micros),
+        else_=func.coalesce(Run.cost_cents, 0) * 1_000_000,
+    )
+
     columns = [
         func.count().filter(Run.status == RunStatus.RUNNING.value).label("running"),
         func.count().filter(Run.status == RunStatus.QUEUED.value).label("queued"),
@@ -90,8 +100,8 @@ async def overview(db: AsyncSession, owner_id: str, *, cache: bool = False) -> d
         func.count().filter(today, failed).label("failed_today"),
         func.count().filter(this_week, completed).label("success_7d"),
         func.count().filter(this_week, failed).label("fail_7d"),
-        func.coalesce(func.sum(Run.cost_cents).filter(today, billable), 0).label(
-            "cost_today_cents"
+        func.coalesce(func.sum(effective_micros).filter(today, billable), 0).label(
+            "cost_today_micros"
         ),
     ]
     # Fixed-size conditional sums avoid timezone-dependent date casts and keep
@@ -100,13 +110,13 @@ async def overview(db: AsyncSession, owner_id: str, *, cache: bool = False) -> d
         start = week_ago + timedelta(days=i)
         columns.append(
             func.coalesce(
-                func.sum(Run.cost_cents).filter(
+                func.sum(effective_micros).filter(
                     Run.created_at >= start,
                     Run.created_at < start + timedelta(days=1),
                     billable,
                 ),
                 0,
-            ).label(f"cost_day_{i}")
+            ).label(f"cost_day_micros_{i}")
         )
     run_totals = (
         select(*columns)
@@ -142,14 +152,18 @@ async def overview(db: AsyncSession, owner_id: str, *, cache: bool = False) -> d
         .one()
     )
     total_7d = row["success_7d"] + row["fail_7d"]
+    today_micros = int(row["cost_today_micros"] or 0)
+    trend_micros = [int(row[f"cost_day_micros_{i}"] or 0) for i in range(7)]
     snapshot = {
         "running": row["running"],
         "queued": row["queued"],
         "completed_today": row["completed_today"],
         "failed_today": row["failed_today"],
         "success_rate_7d": round(row["success_7d"] / total_7d, 4) if total_7d else 0.0,
-        "cost_today_cents": row["cost_today_cents"],
-        "cost_trend_7d": [row[f"cost_day_{i}"] for i in range(7)],
+        "cost_today_cents": round(today_micros / 1_000_000),
+        "cost_today_micros": today_micros,
+        "cost_trend_7d": [round(m / 1_000_000) for m in trend_micros],
+        "cost_trend_7d_micros": trend_micros,
         "sandbox_runs_today": row["sandbox_runs_today"],
         "sandbox_minutes_today": round(row["sandbox_duration_ms"] / 60000, 2),
     }

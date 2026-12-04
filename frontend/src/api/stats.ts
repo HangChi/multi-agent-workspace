@@ -9,7 +9,9 @@ export interface StatsOverview {
   failed_today: number
   success_rate_7d: number
   cost_today_cents: number
+  cost_today_micros?: number
   cost_trend_7d: number[]
+  cost_trend_7d_micros?: number[]
   sandbox_runs_today: number
   sandbox_minutes_today: number
 }

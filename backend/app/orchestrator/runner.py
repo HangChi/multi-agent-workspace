@@ -455,7 +455,13 @@ class ReActRunner:
             run.cost_micros = run_cost_micros
             run.cost_cents = round(run_cost_micros / 1_000_000)
             await set_cost(run.cost_cents)
-            await publish_event({"type": "cost_update", "cost_cents": run.cost_cents})
+            await publish_event(
+                {
+                    "type": "cost_update",
+                    "cost_cents": run.cost_cents,
+                    "cost_micros": run_cost_micros,
+                }
+            )
             # 熔断按微分判定：按分比较会放过「差一点到 1 分」的超支
             if run_cost_micros > self.cost_limit_cents * 1_000_000:
                 await publish_event(

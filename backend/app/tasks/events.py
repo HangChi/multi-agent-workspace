@@ -75,8 +75,11 @@ def log_line(run_id: str, line: str, level: str = "info") -> None:
     _publish(run_id, {"type": "log_line", "line": line, "level": level})
 
 
-def cost_update(run_id: str, cost_cents: int) -> None:
-    _publish(run_id, {"type": "cost_update", "cost_cents": cost_cents})
+def cost_update(run_id: str, cost_cents: int, cost_micros: int | None = None) -> None:
+    payload: dict[str, Any] = {"type": "cost_update", "cost_cents": cost_cents}
+    if cost_micros is not None:
+        payload["cost_micros"] = cost_micros
+    _publish(run_id, payload)
 
 
 def run_completed(run_id: str, result: dict[str, Any] | None) -> None:

@@ -14,7 +14,7 @@
 from datetime import UTC, datetime
 
 import structlog
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import AppError
@@ -47,17 +47,22 @@ class QuotaExceeded(AppError):
 
 
 async def get_month_usage(db: AsyncSession, owner_id: str) -> int:
-    """用户本月已发生成本（分）：SUM(runs.cost_cents) WHERE owner + 当月 + 非 cancelled。
+    """用户本月已发生成本（分）：按精确微分累加后再取整到分（兼容旧版整分行）。
 
     Returns:
         int: 月用量（分），无记录为 0
     """
-    stmt = select(func.coalesce(func.sum(Run.cost_cents), 0)).where(
+    effective_micros = case(
+        (func.coalesce(Run.cost_micros, 0) > 0, Run.cost_micros),
+        else_=func.coalesce(Run.cost_cents, 0) * 1_000_000,
+    )
+    stmt = select(func.coalesce(func.sum(effective_micros), 0)).where(
         Run.owner_id == owner_id,
         Run.created_at >= _month_start_utc(),
         Run.status != "cancelled",
     )
-    return int((await db.execute(stmt)).scalar_one())
+    total_micros = int((await db.execute(stmt)).scalar_one() or 0)
+    return round(total_micros / 1_000_000)
 
 
 def assert_quota_available(usage_cents: int, quota_cents: int) -> None:

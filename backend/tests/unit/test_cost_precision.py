@@ -18,9 +18,9 @@ from app.executors.llm import usage_to_cost_cents, usage_to_cost_micros
 from app.orchestrator.runner import ReActRunner
 from app.orchestrator.state_machine import RunStatus
 
-# 1000 prompt + 1000 completion tokens，gpt-4o-mini 单价：
-# 0.00015 + 0.0006 = 0.00075 USD = 0.075 分 = 75000 微分
-SMALL_USAGE = {"prompt_tokens": 1000, "completion_tokens": 1000}
+# 100 prompt + 100 completion tokens，gpt-4o-mini 单价（按 1 USD = 7.0 CNY 折算人民币）：
+# (0.00015 + 0.0006) * 0.1 = 0.000075 USD = 0.000525 元 = 0.0525 分 = 52_500 微分
+SMALL_USAGE = {"prompt_tokens": 100, "completion_tokens": 100}
 
 
 def test_single_small_call_rounds_to_zero_cents_but_keeps_micros():
@@ -28,17 +28,29 @@ def test_single_small_call_rounds_to_zero_cents_but_keeps_micros():
     micros = usage_to_cost_micros("gpt-4o-mini", SMALL_USAGE)
 
     assert cents == 0  # 这就是旧口径丢失的零头
-    assert micros == 75_000
+    assert micros == 52_500
 
 
 def test_accumulated_small_calls_reach_a_cent():
-    """旧口径：20 次 × 0 = 0 分；新口径：20 × 75000 微分 = 1.5 分。"""
+    """旧口径：20 次 × 0 = 0 分；新口径：20 × 52500 微分 = 1.05 分。"""
     old_total = sum(usage_to_cost_cents("gpt-4o-mini", SMALL_USAGE) for _ in range(20))
     new_total = sum(usage_to_cost_micros("gpt-4o-mini", SMALL_USAGE) for _ in range(20))
 
     assert old_total == 0
-    assert new_total == 1_500_000
-    assert round(new_total / 1_000_000) == 2
+    assert new_total == 1_050_000
+    assert round(new_total / 1_000_000) == 1
+
+
+def test_cny_official_list_price_parity():
+    """Deepseek-V4.1-Flash 官方刊例价：输入 1 元 / 1M，输出 2 元 / 1M（乘回汇率后严格对齐人民币分）。"""
+    in_cents = usage_to_cost_cents(
+        "Deepseek-V4.1-Flash", {"prompt_tokens": 1_000_000, "completion_tokens": 0}
+    )
+    out_cents = usage_to_cost_cents(
+        "Deepseek-V4.1-Flash", {"prompt_tokens": 0, "completion_tokens": 1_000_000}
+    )
+    assert in_cents == 100  # ¥1.00 = 100 分
+    assert out_cents == 200  # ¥2.00 = 200 分
 
 
 def test_unknown_model_still_priced_conservatively():

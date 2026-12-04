@@ -125,6 +125,12 @@ _MODEL_PRICES_USD_PER_1K: dict[str, tuple[float, float]] = {
 _FALLBACK_PRICE = _MODEL_PRICES_USD_PER_1K["gpt-4o-mini"]
 
 
+# 人民币折算汇率（与上方单价表将官方人民币刊例价折为 USD 时的基准严格一致：1 USD = 7.0 CNY）。
+# 全站配额（monthly_quota_cents）、Agent 熔断（cost_limit_cents）与前端展示（¥）统一为人民币分/微分口径，
+# 因此换算时必须乘回 USD_TO_CNY，否则美分会被直接当成人民币分展示，导致账单与熔断整体少算 7 倍。
+USD_TO_CNY: float = 7.0
+
+
 def _price_for_model(model: str) -> tuple[float, float]:
     """取模型单价。
 
@@ -155,19 +161,20 @@ def litellm_model_name(model: str, base_url: str) -> str:
 
 
 def usage_to_cost_micros(model: str, usage: dict[str, Any] | None) -> int:
-    """把 usage 换算成**微分**（1 分 = 1e6 微分）。
+    """把 usage 换算成**人民币微分**（1 元 = 100 分 = 1e8 微分；1 分 = 1e6 微分）。
 
-    为什么不直接算「分」：gpt-4o-mini 一次 1k prompt ≈ 0.015 分，`round()` 到分
-    会记成 0 —— 多步小调用累计下来成本被系统性低估，配额与熔断都会偏松。
+    为什么不直接算「分」：单次短对话往往只有 0.05~0.2 分，`round()` 到整分
+    会记成 0 —— 多步小调用累计下来成本被系统性归零，配额与熔断都会偏松。
     微分是整数，既能精确累计，又不需要浮点比较。
     """
     if not usage:
         return 0
-    input_tokens = int(usage.get("prompt_tokens") or 0)
-    output_tokens = int(usage.get("completion_tokens") or 0)
+    input_tokens = int(_field(usage, "prompt_tokens") or 0)
+    output_tokens = int(_field(usage, "completion_tokens") or 0)
     in_price, out_price = _price_for_model(model)
     cost_usd = (input_tokens * in_price + output_tokens * out_price) / 1000
-    return max(0, round(cost_usd * 100 * 1_000_000))
+    cost_cny = cost_usd * USD_TO_CNY
+    return max(0, round(cost_cny * 100 * 1_000_000))
 
 
 def usage_to_cost_cents(model: str, usage: dict[str, Any] | None) -> int:
@@ -427,7 +434,11 @@ class LiteLLMClient:
 
         async for chunk in stream:
             chunk_usage = _field(chunk, "usage")
-            if chunk_usage:
+            if chunk_usage and (
+                int(_field(chunk_usage, "prompt_tokens") or 0) > 0
+                or int(_field(chunk_usage, "completion_tokens") or 0) > 0
+                or int(_field(chunk_usage, "total_tokens") or 0) > 0
+            ):
                 usage = chunk_usage
             choices = _field(chunk, "choices") or []
             if not choices:

@@ -24,6 +24,7 @@ import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Skeleton } from '../components/ui/Skeleton'
 import { cn } from '../components/ui/cn'
+import { formatCostYuan } from '../utils/formatCost'
 
 /**
  * 本月成本配额（分）。
@@ -37,8 +38,8 @@ const MONTHLY_QUOTA_CENTS = 1_000_000
 /** 轮询间隔（ms）：页面文案与 useQuery 的 refetchInterval 共用一份。 */
 const REFRESH_MS = 15_000
 
-function formatCents(cents: number): string {
-  return `¥${(cents / 100).toFixed(2)}`
+function formatCents(cents: number, micros?: number | null): string {
+  return `¥${formatCostYuan(cents, micros)}`
 }
 
 type Tone = 'brand' | 'sky' | 'emerald' | 'rose' | 'amber' | 'slate'
@@ -90,31 +91,29 @@ function StatCard({
   )
 }
 
-/** 近 7 日成本趋势：柱子 + 网格 + hover/点选明细，不引入图表库。 */
-function CostTrend({ data }: { data: number[] }) {
-  const max = Math.max(...data, 1)
-  const total = data.reduce((a, b) => a + b, 0)
+/** 近 7 日成本趋势：柱子 + 网格 + hover/点选明细，支持微分级小额消耗呈现。 */
+function CostTrend({ data, micros }: { data: number[]; micros?: number[] }) {
+  const effectiveMicros =
+    micros && micros.length === data.length ? micros : data.map((c) => c * 1_000_000)
+  const maxMicros = Math.max(...effectiveMicros, 1_000_000)
+  const totalMicros = effectiveMicros.reduce((a, b) => a + b, 0)
+  const totalCents = data.reduce((a, b) => a + b, 0)
   const labels = data.map((_, i) => {
     const d = new Date()
     d.setDate(d.getDate() - (6 - i))
     return { day: `${d.getMonth() + 1}/${d.getDate()}`, weekday: '日一二三四五六'[d.getDay()] }
   })
   const todayIdx = data.length - 1
-  // 点选（触摸）：hover 提示在触屏上不可见，点一下柱子钉住数值
   const [pinned, setPinned] = useState<number | null>(null)
-  // 轴标签自适应精度：总额不足 1 元时固定两位小数，
-  // 否则「¥0.01 / ¥0.01 / ¥0」三行重复数字像坏掉的轴
-  const axisFmt = (v: number) =>
-    total < 100 ? `¥${(v / 100).toFixed(2)}` : `¥${(v / 100).toFixed(1)}`
-  // 中轴与顶轴相同（总额只有一两分）时不渲染中轴：重复数字比缺一个刻度更糟
-  const midLabel = axisFmt(Math.round(max / 2))
-  const showMid = midLabel !== axisFmt(max) && midLabel !== '¥0'
+  const axisFmt = (m: number) => `¥${formatCostYuan(Math.round(m / 1_000_000), m)}`
+  const midLabel = axisFmt(Math.round(maxMicros / 2))
+  const showMid = midLabel !== axisFmt(maxMicros) && midLabel !== '¥0.00'
 
   return (
     <Card padding="lg" className="flex h-full flex-col">
       <CardHeader
         title="近 7 日成本趋势"
-        description={`合计 ${formatCents(total)} · 日均 ${formatCents(Math.round(total / Math.max(data.length, 1)))}`}
+        description={`合计 ${formatCents(totalCents, totalMicros)} · 日均 ${formatCents(Math.round(totalCents / Math.max(data.length, 1)), Math.round(totalMicros / Math.max(data.length, 1)))}`}
         icon={
           <IconTile tone="brand" size="sm">
             <Icon name="activity" className="h-3.5 w-3.5" />
@@ -123,27 +122,24 @@ function CostTrend({ data }: { data: number[] }) {
         actions={<Badge tone="slate">单位：元</Badge>}
       />
 
-      {/* 读屏通道：柱子是图形，配一张等价的隐藏表格，
-          趋势信息不依赖视觉也能完整获取 */}
       <table className="sr-only">
         <caption>近 7 日每日成本（元）</caption>
         <tbody>
           {data.map((v, i) => (
             <tr key={i}>
               <th scope="row">{labels[i].day}</th>
-              <td>{(v / 100).toFixed(2)}</td>
+              <td>{formatCostYuan(v, effectiveMicros[i])}</td>
             </tr>
           ))}
         </tbody>
       </table>
 
       <div className="mt-6 flex flex-1 items-stretch gap-3">
-        {/* 纵轴刻度：只标最大与 0，避免一排数字把图压碎 */}
         <div
           aria-hidden="true"
-          className="flex w-14 shrink-0 flex-col justify-between pb-6 text-right font-mono text-micro tabular-nums text-ink-faint"
+          className="flex w-16 shrink-0 flex-col justify-between pb-6 text-right font-mono text-micro tabular-nums text-ink-faint"
         >
-          <span>{axisFmt(max)}</span>
+          <span>{axisFmt(maxMicros)}</span>
           {showMid && <span>{midLabel}</span>}
           <span>¥0</span>
         </div>
@@ -163,7 +159,8 @@ function CostTrend({ data }: { data: number[] }) {
             className="relative flex h-full min-h-[200px] items-end gap-1.5 sm:gap-2.5"
           >
             {data.map((v, i) => {
-              const pct = Math.max((v / max) * 100, v > 0 ? 10 : 2)
+              const m = effectiveMicros[i] ?? 0
+              const pct = Math.max((m / maxMicros) * 100, m > 0 ? 10 : 2)
               const isToday = i === todayIdx
               const showTip = pinned === i
               return (
@@ -177,7 +174,7 @@ function CostTrend({ data }: { data: number[] }) {
                     <div
                       className={cn(
                         'relative w-full rounded-t-[3px] transition-all duration-150',
-                        v > 0
+                        m > 0
                           ? isToday
                             ? 'bg-brand-600'
                             : 'bg-ink/80 group-hover:bg-ink'
@@ -191,7 +188,7 @@ function CostTrend({ data }: { data: number[] }) {
                         showTip ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
                       )}
                     >
-                      {formatCents(v)}
+                      {formatCents(v, m)}
                     </span>
                   </div>
                   <span
@@ -254,8 +251,17 @@ function QuotaRing({ pct }: { pct: number }) {
   )
 }
 
-function CostCard({ cents, trend }: { cents: number; trend: number[] }) {
-  const pct = (cents / MONTHLY_QUOTA_CENTS) * 100
+function CostCard({
+  cents,
+  micros,
+  trend,
+}: {
+  cents: number
+  micros?: number
+  trend: number[]
+}) {
+  const effectiveCents = micros && micros > 0 ? micros / 1_000_000 : cents
+  const pct = (effectiveCents / MONTHLY_QUOTA_CENTS) * 100
   const remaining = Math.max(MONTHLY_QUOTA_CENTS - cents, 0)
   const yesterday = trend.length > 1 ? trend[trend.length - 2] : 0
   const delta = yesterday > 0 ? Math.round(((cents - yesterday) / yesterday) * 100) : null
@@ -276,7 +282,7 @@ function CostCard({ cents, trend }: { cents: number; trend: number[] }) {
       <div className="mt-5 flex items-center justify-between gap-4">
         <div className="min-w-0">
           <p className="text-metric font-display text-[32px] font-semibold leading-none text-ink">
-            {formatCents(cents)}
+            {formatCents(cents, micros)}
           </p>
           <p className="mt-2 flex items-center gap-1 text-xs">
             {delta === null ? (
@@ -517,10 +523,14 @@ export function DashboardPage() {
 
       <div className="grid gap-3 lg:grid-cols-3">
         <div className="lg:col-span-2">
-          <CostTrend data={data.cost_trend_7d} />
+          <CostTrend data={data.cost_trend_7d} micros={data.cost_trend_7d_micros} />
         </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
-          <CostCard cents={data.cost_today_cents} trend={data.cost_trend_7d} />
+          <CostCard
+            cents={data.cost_today_cents}
+            micros={data.cost_today_micros}
+            trend={data.cost_trend_7d}
+          />
           <HealthCard
             completed={data.completed_today}
             failed={data.failed_today}

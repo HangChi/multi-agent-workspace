@@ -241,7 +241,14 @@ export function RunDetailPage() {
         break
       case 'cost_update':
         setRun((prev) =>
-          prev ? { ...prev, cost_cents: (event.cost_cents as number) ?? prev.cost_cents } : prev
+          prev
+            ? {
+                ...prev,
+                cost_cents: (event.cost_cents as number) ?? prev.cost_cents,
+                cost_micros:
+                  typeof event.cost_micros === 'number' ? event.cost_micros : prev.cost_micros,
+              }
+            : prev
         )
         break
       case 'step_new':

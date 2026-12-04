@@ -40,10 +40,10 @@ def empty_aggregate():
         "failed_today": 0,
         "success_7d": 0,
         "fail_7d": 0,
-        "cost_today_cents": 0,
+        "cost_today_micros": 0,
         "sandbox_runs_today": 0,
         "sandbox_duration_ms": 0,
-        **{f"cost_day_{i}": 0 for i in range(7)},
+        **{f"cost_day_micros_{i}": 0 for i in range(7)},
     }
 
 
@@ -106,6 +106,7 @@ class StatsAggregationTests(IsolatedAsyncioTestCase):
             Column("status", String),
             Column("created_at", DateTime(timezone=True)),
             Column("cost_cents", Integer),
+            Column("cost_micros", Integer, default=0),
         )
         agents = Table(
             "agents",
@@ -207,7 +208,17 @@ class StatsAggregationTests(IsolatedAsyncioTestCase):
                         "failed_today": 2,
                         "success_rate_7d": round(3 / 7, 4),
                         "cost_today_cents": 93,
+                        "cost_today_micros": 93_000_000,
                         "cost_trend_7d": [7, 11, 0, 0, 0, 30, 93],
+                        "cost_trend_7d_micros": [
+                            7_000_000,
+                            11_000_000,
+                            0,
+                            0,
+                            0,
+                            30_000_000,
+                            93_000_000,
+                        ],
                         "sandbox_runs_today": 3,
                         "sandbox_minutes_today": 1.67,
                     },
