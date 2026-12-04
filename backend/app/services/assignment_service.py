@@ -44,9 +44,12 @@ from app.services.tool_service import enabled_tool_specs, reconcile_agent_grants
 
 logger = structlog.get_logger(__name__)
 
-# 需求可分配状态（created 未分配 / assigned 已分配待入队 / accepted 员工已接收）。
-# 单一来源在 request_state_machine——分派类准入与执行准入不再各写一份。
-_ASSIGNABLE_STATUSES = frozenset(s.value for s in AGENT_ASSIGNABLE_STATUSES)
+# 需求可分配状态（created 未分配 / assigned 已分配待入队 / accepted 员工已接收 /
+# failed 与 cancelled 支持在工作流画布上重新拖线换节点重跑）。
+_ASSIGNABLE_STATUSES = frozenset(s.value for s in AGENT_ASSIGNABLE_STATUSES) | {
+    "failed",
+    "cancelled",
+}
 
 
 async def _load_agent(

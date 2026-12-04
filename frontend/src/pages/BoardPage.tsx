@@ -12,6 +12,7 @@ import {
   cancelRun,
   createGroup,
   createRequest,
+  deleteGroup,
   fetchAgents,
   fetchGroups,
   fetchRequest,
@@ -20,6 +21,8 @@ import {
   fetchRuns,
   fetchUserOptions,
   openDownloadUrl,
+  removeGroupMember,
+  reorderGroupMembers,
   replyRun,
   resolveAttachmentDownloadUrl,
   retryRun,
@@ -327,39 +330,167 @@ export function BoardPage() {
     [qc, toast]
   )
 
-  const handleConnectAgents = useCallback(
-    async (fromAgent: Agent, toAgent: Agent, existingGroupId?: string) => {
+  const handleLinkNodes = useCallback(
+    async (source: { kind: 'agent' | 'control'; id: string }, toAgent: Agent) => {
       setError(null)
+      const list = groups?.items ?? []
       try {
-        if (existingGroupId) {
-          const existing = (groups?.items ?? []).find((g) => g.id === existingGroupId)
-          if (existing?.members.some((m) => m.agent_id === toAgent.id)) {
-            toast.info('该 Agent 已在此流水线中')
+        // 1. 控制节点（并行 ⑃ / 路由 ◇）连向单 Agent 节点
+        if (source.kind === 'control') {
+          const ctrl = list.find((g) => g.id === source.id)
+          if (!ctrl) return
+          if (ctrl.members.some((m) => m.agent_id === toAgent.id)) {
+            toast.info(`「${toAgent.name}」已连接在此控制节点下游`)
             return
           }
-          await addGroupMember(existingGroupId, {
+          await addGroupMember(ctrl.id, {
             agent_id: toAgent.id,
-            position: existing?.members.length ?? 1,
+            position: ctrl.members.length,
           })
           await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
-          toast.success(`已将「${toAgent.name}」串联到流水线末尾`)
+          toast.success(`已连接分支「${ctrl.name} → ${toAgent.name}」`)
           return
         }
-        const baseName = `${fromAgent.name} → ${toAgent.name}`.slice(0, 56)
+
+        // 2. 单 Agent 节点连向另一单 Agent 节点（组装 / 扩展串联工作流）
+        const fromAgent = (agents?.items ?? []).find((a) => a.id === source.id)
+        if (!fromAgent || fromAgent.id === toAgent.id) return
+
+        const pipelines = list.filter((g) => g.routing_strategy === 'pipeline')
+        // 情况 A：fromAgent 已是某条串联流的末尾节点 → 直接向后追加（若 toAgent 是另一条串联流入口，则顺带合并两条链）
+        const tailPipe = pipelines.find((pg) => {
+          const sorted = [...pg.members].sort((a, b) => a.position - b.position)
+          return sorted.length > 0 && sorted[sorted.length - 1].agent_id === fromAgent.id
+        })
+        const headPipe = pipelines.find((pg) => {
+          const sorted = [...pg.members].sort((a, b) => a.position - b.position)
+          return sorted.length > 0 && sorted[0].agent_id === toAgent.id
+        })
+
+        if (tailPipe) {
+          if (tailPipe.members.some((m) => m.agent_id === toAgent.id)) {
+            toast.info('不能在同一条串联流中形成环路')
+            return
+          }
+          if (headPipe && headPipe.id !== tailPipe.id) {
+            const headSorted = [...headPipe.members].sort((a, b) => a.position - b.position)
+            let pos = tailPipe.members.length
+            for (const m of headSorted) {
+              if (!tailPipe.members.some((tm) => tm.agent_id === m.agent_id)) {
+                await addGroupMember(tailPipe.id, { agent_id: m.agent_id, position: pos })
+                pos += 1
+              }
+            }
+            await deleteGroup(headPipe.id)
+          } else {
+            await addGroupMember(tailPipe.id, {
+              agent_id: toAgent.id,
+              position: tailPipe.members.length,
+            })
+          }
+          await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
+          toast.success(`已串联节点「${fromAgent.name} → ${toAgent.name}」`)
+          return
+        }
+
+        // 情况 B：toAgent 是某条串联流的入口节点，且 fromAgent 尚未入链 → 插到最前面作为新入口
+        const fromInAnyPipe = pipelines.some((pg) =>
+          pg.members.some((m) => m.agent_id === fromAgent.id)
+        )
+        if (headPipe && !fromInAnyPipe) {
+          const headSorted = [...headPipe.members].sort((a, b) => a.position - b.position)
+          await addGroupMember(headPipe.id, {
+            agent_id: fromAgent.id,
+            position: headSorted.length,
+          })
+          await reorderGroupMembers(headPipe.id, [
+            { agent_id: fromAgent.id, position: 0 },
+            ...headSorted.map((m, idx) => ({ agent_id: m.agent_id, position: idx + 1 })),
+          ])
+          await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
+          toast.success(`已将「${fromAgent.name}」设为工作流新入口`)
+          return
+        }
+
+        // 情况 C：新建一条干净的两节点串联流
+        const baseName = `${fromAgent.name} → ${toAgent.name}`.slice(0, 52)
+        const uniqSuffix = list.some((g) => g.name === baseName)
+          ? ` #${list.length + 1}`
+          : ''
         const created = await createGroup({
-          name: baseName,
-          description: '由工作流画布连线创建',
+          name: `${baseName}${uniqSuffix}`,
+          description: '画布节点连线工作流',
           routing_strategy: 'pipeline',
         })
         await addGroupMember(created.id, { agent_id: fromAgent.id, position: 0 })
         await addGroupMember(created.id, { agent_id: toAgent.id, position: 1 })
         await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
-        toast.success(`已创建串联流水线「${baseName}」`)
+        toast.success(`已建立工作流连线「${fromAgent.name} → ${toAgent.name}」`)
+      } catch (e) {
+        setError(extractError(e))
+      }
+    },
+    [agents?.items, groups?.items, qc, toast]
+  )
+
+  const handleDisconnectEdge = useCallback(
+    async (groupId: string, targetAgentId: string) => {
+      setError(null)
+      try {
+        const grp = (groups?.items ?? []).find((g) => g.id === groupId)
+        if (!grp) return
+        if (grp.routing_strategy === 'pipeline' && grp.members.length <= 2) {
+          // 仅剩两个节点的串联边断开后，直接解散隐式串联组，两个 Agent 回归独立单节点
+          await deleteGroup(groupId)
+        } else {
+          await removeGroupMember(groupId, targetAgentId)
+        }
+        await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
+        toast.info('已断开工作流连线')
       } catch (e) {
         setError(extractError(e))
       }
     },
     [groups?.items, qc, toast]
+  )
+
+  const handleCreateControlNode = useCallback(
+    async (strategy: 'fan_out' | 'router') => {
+      setError(null)
+      try {
+        const existingCount = (groups?.items ?? []).filter(
+          (g) => g.routing_strategy === strategy
+        ).length
+        const title =
+          strategy === 'router'
+            ? `智能路由 #${existingCount + 1}`
+            : `并行分发 #${existingCount + 1}`
+        await createGroup({
+          name: title,
+          description: '画布控制节点',
+          routing_strategy: strategy,
+        })
+        await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
+        toast.success(`已添加「${title}」节点`, '从它的右侧 ● 拉线连向各个 Agent 即可建立分支')
+      } catch (e) {
+        setError(extractError(e))
+      }
+    },
+    [groups?.items, qc, toast]
+  )
+
+  const handleDeleteControlNode = useCallback(
+    async (groupId: string) => {
+      setError(null)
+      try {
+        await deleteGroup(groupId)
+        await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
+        toast.info('已移除控制节点')
+      } catch (e) {
+        setError(extractError(e))
+      }
+    },
+    [qc, toast]
   )
 
   const { accept, isPending: accepting } = useAcceptRequest((err) => {
@@ -591,7 +722,10 @@ export function BoardPage() {
             setError(null)
             openAssign(r, t)
           }}
-          onConnectAgents={handleConnectAgents}
+          onLinkNodes={handleLinkNodes}
+          onDisconnectEdge={handleDisconnectEdge}
+          onCreateControlNode={handleCreateControlNode}
+          onDeleteControlNode={handleDeleteControlNode}
           onCancelRun={(id) => void handleNodeCancelRun(id)}
           onRetryRun={(id, fromCancelled) => void handleNodeRetryRun(id, fromCancelled)}
           onReplyRun={handleNodeReplyRun}

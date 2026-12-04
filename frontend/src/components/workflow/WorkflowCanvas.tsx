@@ -1,12 +1,18 @@
 /**
- * 工作流调度画布（Workflow Dispatch Canvas）。
+ * 多 Agent 有向图工作流画布（Node-Graph Workflow Canvas，对齐 Dify / Coze / n8n / Langflow）。
  *
- * 把「左需求池 + 右节点拓扑画布」合为一屏：
- * 1. 从左侧抓起待处理需求卡 → 实时拉出贝塞尔能量连线 → 靠近任意 Agent 节点或编排流入口自动磁吸锁定 → 松手直接入队执行；
- * 2. 每个活跃 Agent 是画布上的独立自治工作站，节点内直接管理它名下的排队/执行/等待输入/中断/失败任务，支持一键中断、失败重试、中断重试与行内补充回复；
- * 3. Agent 组按真实拓扑展开（pipeline 串联流水线、fan_out 并行广播、router 智能路由），执行中的连线呈现琥珀色流动信号；
- * 4. 从任意 Agent 右侧输出口 ● 拉线到另一 Agent 左侧输入口 ◉，可直接串联创建/追加 pipeline 流水线组；
- * 5. 支持画布自由平移、缩放（65%~135%）、节点自由拖动排布（本地持久化）与一键自动排列。
+ * 核心架构（1 流程块 = 1 单一职责节点，零大框套多 Agent）：
+ * 1. 原子节点（Atomic Nodes）：
+ *    - AgentFlowNode：画布上每个活跃 Agent 只有唯一一个独立节点块，汇聚并自治管理该 Agent 的全部单跑任务与工作流阶段子任务；
+ *    - ControlFlowNode：并行分发（⑃ fan_out）与智能路由（◇ router）作为独立的轻量控制节点块存在，通过有向边连向各个单 Agent 节点。
+ * 2. 画布有向边（Directed Bezier Edges）：
+ *    - 串联工作流（pipeline）：Agent A 右侧 ● ──贝塞尔连线──▶ Agent B 左侧 ◉ ──▶ Agent C 左侧 ◉，
+ *      首节点自动标记为「▶ 工作流入口」，需求拖入入口节点后，后端按连线顺序自动将上一节点产出（answer）注入下一节点接力执行；
+ *    - 分支工作流（fan_out / router）：控制节点右侧 ● 连向多个下游 Agent 节点；
+ *    - 每条连线中点带阶段/语义胶囊，悬停即可点「×」断开该条连线；执行中连线呈现信号琥珀脉冲流动。
+ * 3. 失败/中断双通道可见与重调度：
+ *    - 每个 Agent 节点内部醒目展示失败原因与「失败重试 / 中断重试 / 中断」按钮；
+ *    - 左侧需求栏同时常驻展开「异常 / 已中断」回流区，既可一键原地重试，也可重新拉线换任意其他节点重跑。
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -22,7 +28,6 @@ import type {
   WorkRequest,
 } from '../../api/endpoints'
 import type { AssignTarget } from '../board/AssignModal'
-import { Badge } from '../ui/Badge'
 import { Button, IconButton } from '../ui/Button'
 import { Dropdown, DropdownItem } from '../ui/Dropdown'
 import { EmptyState } from '../ui/EmptyState'
@@ -32,27 +37,35 @@ import { Skeleton } from '../ui/Skeleton'
 import { cn } from '../ui/cn'
 import { useToast } from '../ui/useToast'
 import { AgentFlowNode } from './AgentFlowNode'
+import type { PipelineMembership } from './AgentFlowNode'
+import { ControlFlowNode } from './ControlFlowNode'
 
-const POSITION_STORAGE_KEY = 'aw.workflow.positions.v1'
+const POSITION_STORAGE_KEY = 'aw.workflow.dag.positions.v2'
 
-const STRATEGY_LABEL: Record<RoutingStrategy, string> = {
-  direct: '直接路由',
-  fan_out: '并行广播',
-  pipeline: '串联流水线',
-  router: '智能路由',
-}
-
-/** 可从左侧需求池拖出派发的状态 */
-const DISPATCHABLE_STATUSES = new Set<WorkRequest['status']>([
-  'created',
-  'pending',
-  'accepted',
-  'assigned',
-])
+/** 待派发新需求状态 */
+const INBOX_STATUSES = new Set<WorkRequest['status']>(['created', 'pending', 'accepted', 'assigned'])
 
 interface NodePos {
   x: number
   y: number
+}
+
+export interface GraphEdgeSpec {
+  id: string
+  groupId: string
+  sourceKey: string // 'agent:<id>' | 'group:<id>'
+  targetKey: string // 'agent:<id>'
+  targetAgentId: string
+  label: string
+  active: boolean
+  completed: boolean
+  failed: boolean
+}
+
+interface MeasuredEdge extends GraphEdgeSpec {
+  d: string
+  mx: number
+  my: number
 }
 
 type DragWireState =
@@ -66,9 +79,9 @@ type DragWireState =
       snappedKey: string | null
     }
   | {
-      mode: 'link-agent'
-      fromAgent: Agent
-      fromGroupId?: string
+      mode: 'link'
+      sourceKind: 'agent' | 'control'
+      sourceId: string
       startX: number
       startY: number
       curX: number
@@ -94,20 +107,26 @@ function savePositions(positions: Record<string, NodePos>) {
   try {
     window.localStorage.setItem(POSITION_STORAGE_KEY, JSON.stringify(positions))
   } catch {
-    // ignore quota errors
+    // ignore storage errors
   }
 }
 
-/** 生成平滑水平三次贝塞尔路径 */
-function bezierPath(x1: number, y1: number, x2: number, y2: number): string {
-  const dx = Math.max(Math.abs(x2 - x1) * 0.5, 48)
-  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
+/** 计算三次贝塞尔曲线路径与 t=0.5 中点坐标（兼容正反向连线） */
+function computeBezier(x1: number, y1: number, x2: number, y2: number) {
+  const forward = x2 >= x1 - 12
+  const span = Math.abs(x2 - x1)
+  const dx = forward ? Math.max(span * 0.46, 56) : Math.max(span * 0.45, 110)
+  const cx1 = x1 + dx
+  const cy1 = forward ? y1 : y1 + (y2 >= y1 ? 60 : -60)
+  const cx2 = x2 - dx
+  const cy2 = forward ? y2 : y2 + (y2 >= y1 ? -60 : 60)
+  const d = `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`
+  const mx = 0.125 * x1 + 0.375 * cx1 + 0.375 * cx2 + 0.125 * x2
+  const my = 0.125 * y1 + 0.375 * cy1 + 0.375 * cy2 + 0.125 * y2
+  return { d, mx, my }
 }
 
-/**
- * 拖拽期间全局禁止页面文字被附带反白选中（覆盖 Safari / Chrome / Firefox）。
- * 返回释放函数，在 pointerup / pointercancel / 组件卸载时调用。
- */
+/** 拖拽期间全局禁止页面文字被附带反白选中 */
 function acquireDragSelectionLock(): () => void {
   window.getSelection?.()?.removeAllRanges()
   document.documentElement.classList.add('aw-dragging')
@@ -132,12 +151,19 @@ export interface WorkflowCanvasProps {
   onProjectChange: (value: string | null) => void
   isLoading?: boolean
   busyRunId?: string | null
-  /** 单 Agent / 组直接免弹窗派发 */
   onDirectAssign: (request: WorkRequest, target: AssignTarget, strategy?: RoutingStrategy) => void
-  /** 同事转交仍走弹窗（可填留言） */
   onColleagueAssignStart: (request: WorkRequest, target: AssignTarget) => void
-  /** 画布拉线串联两个 Agent（创建或扩展流水线组） */
-  onConnectAgents: (fromAgent: Agent, toAgent: Agent, existingGroupId?: string) => Promise<void>
+  /** 连线编排动作：Agent→Agent（串联）或 ControlNode→Agent（分支） */
+  onLinkNodes: (
+    source: { kind: 'agent' | 'control'; id: string },
+    targetAgent: Agent
+  ) => Promise<void>
+  /** 断开某条有向边 */
+  onDisconnectEdge: (groupId: string, targetAgentId: string) => Promise<void>
+  /** 在画布上新建一个并行/路由控制节点 */
+  onCreateControlNode: (strategy: 'fan_out' | 'router') => Promise<void>
+  /** 删除控制节点 */
+  onDeleteControlNode: (groupId: string) => Promise<void>
   onCancelRun: (runId: string) => void
   onRetryRun: (runId: string, fromCancelled: boolean) => void
   onReplyRun: (runId: string, message: string) => Promise<boolean>
@@ -158,7 +184,10 @@ export function WorkflowCanvas({
   busyRunId,
   onDirectAssign,
   onColleagueAssignStart,
-  onConnectAgents,
+  onLinkNodes,
+  onDisconnectEdge,
+  onCreateControlNode,
+  onDeleteControlNode,
   onCancelRun,
   onRetryRun,
   onReplyRun,
@@ -168,16 +197,21 @@ export function WorkflowCanvas({
   const toast = useToast()
   const [q, setQ] = useState('')
   const [userFilter, setUserFilter] = useState('')
-  const [showOtherRequests, setShowOtherRequests] = useState(false)
+  const [showCompletedRequests, setShowCompletedRequests] = useState(false)
+
+  // 入口节点的投递模式偏好（默认 true = 启动整条串联工作流；false = 仅单跑该节点）
+  const [entrySingleOnly, setEntrySingleOnly] = useState<Record<string, boolean>>({})
 
   // 画布平移与缩放
-  const [pan, setPan] = useState<NodePos>({ x: 24, y: 24 })
+  const [pan, setPan] = useState<NodePos>({ x: 20, y: 20 })
   const [zoom, setZoom] = useState(1)
   const [positions, setPositions] = useState<Record<string, NodePos>>(() => loadSavedPositions())
   const [dragWire, setDragWire] = useState<DragWireState | null>(null)
-  const [connecting, setConnecting] = useState(false)
+  const [mutatingGraph, setMutatingGraph] = useState(false)
+  const [measuredEdges, setMeasuredEdges] = useState<MeasuredEdge[]>([])
 
   const viewportRef = useRef<HTMLDivElement>(null)
+  const worldRef = useRef<HTMLDivElement>(null)
   const inputPortsRef = useRef(new Map<string, HTMLElement>())
   const outputPortsRef = useRef(new Map<string, HTMLElement>())
 
@@ -186,12 +220,254 @@ export function WorkflowCanvas({
     else inputPortsRef.current.delete(key)
   }, [])
 
-  const registerOutputPort = useCallback((agentId: string, el: HTMLElement | null) => {
-    if (el) outputPortsRef.current.set(agentId, el)
-    else outputPortsRef.current.delete(agentId)
+  const registerOutputPort = useCallback((key: string, el: HTMLElement | null) => {
+    if (el) outputPortsRef.current.set(key, el)
+    else outputPortsRef.current.delete(key)
   }, [])
 
-  // 搜索过滤需求
+  const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents])
+
+  // 拆解 Group 为两类图元素：
+  // 1) pipelineGroups：纯 Agent→Agent 有向串联边（无额外控制块，每个 Agent 自己就是流程块！）
+  // 2) controlGroups：fan_out / router / direct（独立的轻量控制节点块 + 连向各 Agent 的出边）
+  const { pipelineGroups, controlGroups, pipelineRoleByAgent } = useMemo(() => {
+    const pipelineGroups = groups.filter((g) => g.routing_strategy === 'pipeline')
+    const controlGroups = groups.filter((g) => g.routing_strategy !== 'pipeline')
+    const pipelineRoleByAgent = new Map<string, PipelineMembership>()
+
+    for (const pg of pipelineGroups) {
+      const sorted = [...pg.members].sort((a, b) => a.position - b.position)
+      sorted.forEach((m, idx) => {
+        if (!pipelineRoleByAgent.has(m.agent_id)) {
+          pipelineRoleByAgent.set(m.agent_id, {
+            group: pg,
+            stage: idx + 1,
+            totalStages: sorted.length,
+            isEntry: idx === 0,
+          })
+        }
+      })
+    }
+    return { pipelineGroups, controlGroups, pipelineRoleByAgent }
+  }, [groups])
+
+  // 统一把所有 Run 汇聚到对应的唯一单 Agent 节点（单跑 + 工作流子任务全在同一个节点上，绝不分家！）
+  const { runsByAgent, activeRunsByGroup, latestFailedRunByRequest } = useMemo(() => {
+    const runsByAgent = new Map<string, RunSummary[]>()
+    const activeRunsByGroup = new Map<string, RunSummary[]>()
+    const latestFailedRunByRequest = new Map<string, RunSummary>()
+
+    for (const run of runs) {
+      if (run.assignee_type === 'agent') {
+        const list = runsByAgent.get(run.assignee_id) ?? []
+        list.push(run)
+        runsByAgent.set(run.assignee_id, list)
+      } else if (run.assignee_type === 'group') {
+        if (['queued', 'running', 'retrying', 'needs_input'].includes(run.status)) {
+          const list = activeRunsByGroup.get(run.assignee_id) ?? []
+          list.push(run)
+          activeRunsByGroup.set(run.assignee_id, list)
+        }
+      }
+      if (
+        ['failed', 'timeout', 'cancelled'].includes(run.status) &&
+        !latestFailedRunByRequest.has(run.request_id)
+      ) {
+        latestFailedRunByRequest.set(run.request_id, run)
+      }
+    }
+    return { runsByAgent, activeRunsByGroup, latestFailedRunByRequest }
+  }, [runs])
+
+  // 推导画布上的全部有向边（GraphEdgeSpec[]）
+  const edgeSpecs = useMemo<GraphEdgeSpec[]>(() => {
+    const specs: GraphEdgeSpec[] = []
+
+    // A. 串联工作流边：Agent[i] ● ──▶ ◉ Agent[i+1]
+    for (const pg of pipelineGroups) {
+      const sorted = [...pg.members]
+        .sort((a, b) => a.position - b.position)
+        .filter((m) => agentMap.has(m.agent_id))
+      for (let i = 0; i < sorted.length - 1; i += 1) {
+        const from = sorted[i]
+        const to = sorted[i + 1]
+        const targetRuns = (runsByAgent.get(to.agent_id) ?? []).filter((r) => r.parent_run_id != null)
+        const sourceRuns = (runsByAgent.get(from.agent_id) ?? []).filter(
+          (r) => r.parent_run_id != null
+        )
+        const active = targetRuns.some((r) =>
+          ['queued', 'running', 'retrying', 'needs_input'].includes(r.status)
+        )
+        const failed =
+          !active && targetRuns.some((r) => r.status === 'failed' || r.status === 'timeout')
+        const completed =
+          !active &&
+          !failed &&
+          sourceRuns.some((r) => r.status === 'completed') &&
+          targetRuns.some((r) => r.status === 'completed')
+
+        specs.push({
+          id: `pipe:${pg.id}:${from.agent_id}->${to.agent_id}`,
+          groupId: pg.id,
+          sourceKey: `agent:${from.agent_id}`,
+          targetKey: `agent:${to.agent_id}`,
+          targetAgentId: to.agent_id,
+          label: `${i + 1} → ${i + 2}`,
+          active,
+          completed,
+          failed,
+        })
+      }
+    }
+
+    // B. 控制节点分支边：ControlNode ● ──▶ ◉ Agent
+    for (const cg of controlGroups) {
+      const sorted = [...cg.members]
+        .sort((a, b) => a.position - b.position)
+        .filter((m) => agentMap.has(m.agent_id))
+      for (const m of sorted) {
+        const targetRuns = (runsByAgent.get(m.agent_id) ?? []).filter((r) => r.parent_run_id != null)
+        const active =
+          (activeRunsByGroup.get(cg.id)?.length ?? 0) > 0 ||
+          targetRuns.some((r) => ['queued', 'running', 'retrying', 'needs_input'].includes(r.status))
+        const failed =
+          !active && targetRuns.some((r) => r.status === 'failed' || r.status === 'timeout')
+        const completed = !active && !failed && targetRuns.some((r) => r.status === 'completed')
+
+        specs.push({
+          id: `ctrl:${cg.id}->${m.agent_id}`,
+          groupId: cg.id,
+          sourceKey: `group:${cg.id}`,
+          targetKey: `agent:${m.agent_id}`,
+          targetAgentId: m.agent_id,
+          label: cg.routing_strategy === 'router' ? '路由' : '并行',
+          active,
+          completed,
+          failed,
+        })
+      }
+    }
+
+    return specs
+  }, [pipelineGroups, controlGroups, agentMap, runsByAgent, activeRunsByGroup])
+
+  // DAG 拓扑自动排版坐标（按左→右分层排列，绝不堆叠）
+  const defaultPositions = useMemo(() => {
+    const map: Record<string, NodePos> = {}
+    const placedAgents = new Set<string>()
+    let curY = 24
+
+    // 1. 串联链路：同一条链路从左往右横向铺开（col * 368px）
+    for (const pg of pipelineGroups) {
+      const sorted = [...pg.members]
+        .sort((a, b) => a.position - b.position)
+        .filter((m) => agentMap.has(m.agent_id))
+      if (sorted.length === 0) continue
+      let placedAny = false
+      sorted.forEach((m, idx) => {
+        if (!placedAgents.has(m.agent_id)) {
+          map[`agent:${m.agent_id}`] = { x: 32 + idx * 368, y: curY }
+          placedAgents.add(m.agent_id)
+          placedAny = true
+        }
+      })
+      if (placedAny) curY += 276
+    }
+
+    // 2. 控制节点（并行/路由）在左列，其未放置的下游分支 Agent 在右列展开
+    for (const cg of controlGroups) {
+      map[`group:${cg.id}`] = { x: 32, y: curY }
+      const unplacedMembers = [...cg.members]
+        .sort((a, b) => a.position - b.position)
+        .filter((m) => agentMap.has(m.agent_id) && !placedAgents.has(m.agent_id))
+      if (unplacedMembers.length === 0) {
+        curY += 188
+      } else {
+        unplacedMembers.forEach((m, idx) => {
+          map[`agent:${m.agent_id}`] = { x: 336, y: curY + idx * 248 }
+          placedAgents.add(m.agent_id)
+        })
+        curY += unplacedMembers.length * 248 + 24
+      }
+    }
+
+    // 3. 其余独立单 Agent 节点：双列整齐排布
+    const remaining = agents.filter((a) => !placedAgents.has(a.id))
+    remaining.forEach((a, idx) => {
+      const col = idx % 2
+      const row = Math.floor(idx / 2)
+      map[`agent:${a.id}`] = {
+        x: 32 + col * 368,
+        y: curY + row * 256,
+      }
+    })
+
+    return map
+  }, [agents, pipelineGroups, controlGroups, agentMap])
+
+  const getPos = useCallback(
+    (key: string): NodePos => positions[key] ?? defaultPositions[key] ?? { x: 32, y: 24 },
+    [positions, defaultPositions]
+  )
+
+  // 测量世界坐标系下所有有向边的精确端口中心点并生成贝塞尔路径
+  const recomputeEdges = useCallback(() => {
+    const world = worldRef.current
+    if (!world || edgeSpecs.length === 0) {
+      setMeasuredEdges([])
+      return
+    }
+    const worldRect = world.getBoundingClientRect()
+    const scale = world.offsetWidth > 0 ? worldRect.width / world.offsetWidth : zoom || 1
+
+    const next: MeasuredEdge[] = []
+    for (const spec of edgeSpecs) {
+      const outEl = outputPortsRef.current.get(spec.sourceKey)
+      const inEl = inputPortsRef.current.get(spec.targetKey)
+      if (!outEl || !inEl) continue
+      const r1 = outEl.getBoundingClientRect()
+      const r2 = inEl.getBoundingClientRect()
+      const x1 = (r1.left + r1.width / 2 - worldRect.left) / scale
+      const y1 = (r1.top + r1.height / 2 - worldRect.top) / scale
+      const x2 = (r2.left + r2.width / 2 - worldRect.left) / scale
+      const y2 = (r2.top + r2.height / 2 - worldRect.top) / scale
+      const { d, mx, my } = computeBezier(x1, y1, x2, y2)
+      next.push({ ...spec, d, mx, my })
+    }
+    setMeasuredEdges(next)
+  }, [edgeSpecs, zoom])
+
+  const layoutSignature = useMemo(
+    () =>
+      JSON.stringify({
+        p: positions,
+        e: edgeSpecs.map((s) => `${s.id}:${s.active}:${s.completed}:${s.failed}`),
+        a: agents.length,
+        r: runs.length,
+      }),
+    [positions, edgeSpecs, agents.length, runs.length]
+  )
+
+  useLayoutEffect(() => {
+    recomputeEdges()
+  }, [recomputeEdges, layoutSignature])
+
+  useEffect(() => {
+    if (!worldRef.current || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => recomputeEdges())
+    ro.observe(worldRef.current)
+    return () => ro.disconnect()
+  }, [recomputeEdges])
+
+  const handleAutoLayout = () => {
+    setPositions({})
+    savePositions({})
+    setPan({ x: 20, y: 20 })
+    setZoom(1)
+    toast.info('已按拓扑层级自动对齐节点')
+  }
+
+  // 搜索与左侧分区
   const filteredRequests = useMemo(() => {
     const like = q.trim().toLowerCase()
     if (!like) return requests
@@ -203,13 +479,19 @@ export function WorkflowCanvas({
     )
   }, [requests, q])
 
-  // 左侧待派发池：created / pending / accepted（尚在人工池、待派给 Agent）
   const inboxRequests = useMemo(
-    () => filteredRequests.filter((r) => DISPATCHABLE_STATUSES.has(r.status)),
+    () => filteredRequests.filter((r) => INBOX_STATUSES.has(r.status)),
     [filteredRequests]
   )
-  const settledRequests = useMemo(
-    () => filteredRequests.filter((r) => !DISPATCHABLE_STATUSES.has(r.status)),
+  const failedOrCancelledRequests = useMemo(
+    () => filteredRequests.filter((r) => r.status === 'failed' || r.status === 'cancelled'),
+    [filteredRequests]
+  )
+  const runningOrDoneRequests = useMemo(
+    () =>
+      filteredRequests.filter(
+        (r) => !INBOX_STATUSES.has(r.status) && r.status !== 'failed' && r.status !== 'cancelled'
+      ),
     [filteredRequests]
   )
 
@@ -219,82 +501,16 @@ export function WorkflowCanvas({
     return users.filter((u) => u.email.toLowerCase().includes(uq))
   }, [users, userFilter])
 
-  // Agent 快速索引
-  const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents])
-
-  // 按节点归类 Run：
-  // - 组子任务（parent_run_id 非空）：归属到对应组内该成员节点
-  // - 直接分配给单 Agent（parent_run_id 为空 && assignee_type === 'agent'）：归属独立 Agent 节点
-  const { directRunsByAgent, childRunsByParent, groupRunsByGroup } = useMemo(() => {
-    const directRunsByAgent = new Map<string, RunSummary[]>()
-    const childRunsByParent = new Map<string, RunSummary[]>()
-    const groupRunsByGroup = new Map<string, RunSummary[]>()
-
-    for (const run of runs) {
-      if (run.parent_run_id) {
-        const list = childRunsByParent.get(run.parent_run_id) ?? []
-        list.push(run)
-        childRunsByParent.set(run.parent_run_id, list)
-      } else if (run.assignee_type === 'group') {
-        const list = groupRunsByGroup.get(run.assignee_id) ?? []
-        list.push(run)
-        groupRunsByGroup.set(run.assignee_id, list)
-      } else if (run.assignee_type === 'agent') {
-        const list = directRunsByAgent.get(run.assignee_id) ?? []
-        list.push(run)
-        directRunsByAgent.set(run.assignee_id, list)
-      }
-    }
-    return { directRunsByAgent, childRunsByParent, groupRunsByGroup }
-  }, [runs])
-
-  // 默认网格坐标计算（未手动拖动过的节点自动排列整齐）
-  const defaultPositions = useMemo(() => {
-    const map: Record<string, NodePos> = {}
-    let curY = 16
-    // 先排编排组（宽容器，每个独占一行）
-    for (const group of groups) {
-      map[`group:${group.id}`] = { x: 24, y: curY }
-      const memberRows =
-        group.routing_strategy === 'pipeline' ? 1 : Math.max(group.members.length, 1)
-      curY += group.routing_strategy === 'pipeline' ? 280 : Math.max(240, memberRows * 195 + 64)
-    }
-    // 再排独立 Agent 节点（每行 2~3 列）
-    const cols = groups.length > 0 ? 3 : 2
-    agents.forEach((agent, idx) => {
-      const col = idx % cols
-      const row = Math.floor(idx / cols)
-      map[`agent:${agent.id}`] = {
-        x: 24 + col * 340,
-        y: curY + row * 265,
-      }
-    })
-    return map
-  }, [agents, groups])
-
-  const getPos = useCallback(
-    (key: string): NodePos => positions[key] ?? defaultPositions[key] ?? { x: 24, y: 24 },
-    [positions, defaultPositions]
-  )
-
-  const handleAutoLayout = () => {
-    setPositions({})
-    savePositions({})
-    setPan({ x: 24, y: 24 })
-    setZoom(1)
-    toast.info('已重新自动排列画布节点')
-  }
-
-  // 根据指针屏幕坐标寻找最近的合法落点端口（含端口圆心磁吸 + 节点卡片热区磁吸）
+  // 磁吸目标查找（端口圆心 48px 强吸附 + 节点卡片热区吸附）
   const findNearestTargetKey = useCallback(
-    (clientX: number, clientY: number, mode: 'request' | 'link-agent', excludeAgentId?: string) => {
+    (clientX: number, clientY: number, mode: 'request' | 'link', excludeAgentId?: string) => {
       let bestKey: string | null = null
-      let bestDist = 48 // 端口 48px 内强磁吸
+      let bestDist = 48
 
       for (const [key, el] of inputPortsRef.current.entries()) {
-        if (mode === 'link-agent') {
+        if (mode === 'link') {
           if (!key.startsWith('agent:')) continue
-          if (key === `agent:${excludeAgentId}`) continue
+          if (excludeAgentId && key === `agent:${excludeAgentId}`) continue
         }
         const rect = el.getBoundingClientRect()
         const cx = rect.left + rect.width / 2
@@ -307,32 +523,40 @@ export function WorkflowCanvas({
       }
       if (bestKey) return bestKey
 
-      // 若未直接贴住端口圆点，检查是否落在节点卡片本体矩形内（整卡可投递，线头自动吸附到该卡输入口！）
       const hitEl = document.elementFromPoint(clientX, clientY) as HTMLElement | null
       if (!hitEl) return null
       if (mode === 'request') {
         const userChip = hitEl.closest<HTMLElement>('[data-user-drop]')
         if (userChip?.dataset.userDrop) return `user:${userChip.dataset.userDrop}`
+        const ctrlCard = hitEl.closest<HTMLElement>('[data-control-node]')
+        if (ctrlCard?.dataset.controlNode) return `group:${ctrlCard.dataset.controlNode}`
       }
       const agentCard = hitEl.closest<HTMLElement>('[data-agent-node]')
       if (agentCard?.dataset.agentNode) {
         const aid = agentCard.dataset.agentNode
-        if (mode === 'link-agent' && aid === excludeAgentId) return null
+        if (mode === 'link' && aid === excludeAgentId) return null
         if (inputPortsRef.current.has(`agent:${aid}`)) return `agent:${aid}`
-      }
-      if (mode === 'request') {
-        const groupCard = hitEl.closest<HTMLElement>('[data-group-cluster]')
-        if (groupCard?.dataset.groupCluster) {
-          const gid = groupCard.dataset.groupCluster
-          if (inputPortsRef.current.has(`group:${gid}`)) return `group:${gid}`
-        }
       }
       return null
     },
     []
   )
 
-  // 全局指针移动 / 松开：处理连线拖拽
+  // 执行对某个 Agent 节点的投递（若它是串联工作流入口且未切换「仅单跑」，则自动启动整条串联工作流！）
+  const dispatchToAgentNode = useCallback(
+    (req: WorkRequest, agentId: string) => {
+      const role = pipelineRoleByAgent.get(agentId)
+      const runWholeChain = role?.isEntry && role.totalStages > 1 && !entrySingleOnly[agentId]
+      if (runWholeChain && role) {
+        onDirectAssign(req, { kind: 'group', id: role.group.id }, 'pipeline')
+      } else {
+        onDirectAssign(req, { kind: 'agent', id: agentId })
+      }
+    },
+    [pipelineRoleByAgent, entrySingleOnly, onDirectAssign]
+  )
+
+  // 全局连线拖拽事件循环
   useEffect(() => {
     if (!dragWire) return
 
@@ -341,7 +565,9 @@ export function WorkflowCanvas({
         e.clientX,
         e.clientY,
         dragWire.mode,
-        dragWire.mode === 'link-agent' ? dragWire.fromAgent.id : undefined
+        dragWire.mode === 'link' && dragWire.sourceKind === 'agent'
+          ? dragWire.sourceId
+          : undefined
       )
       let curX = e.clientX
       let curY = e.clientY
@@ -364,14 +590,14 @@ export function WorkflowCanvas({
       if (current.mode === 'request') {
         const key = current.snappedKey
         if (key.startsWith('agent:')) {
-          onDirectAssign(current.request, { kind: 'agent', id: key.slice('agent:'.length) })
+          dispatchToAgentNode(current.request, key.slice('agent:'.length))
         } else if (key.startsWith('group:')) {
           const gid = key.slice('group:'.length)
           const grp = groups.find((g) => g.id === gid)
           onDirectAssign(
             current.request,
             { kind: 'group', id: gid },
-            grp?.routing_strategy ?? 'pipeline'
+            grp?.routing_strategy ?? 'fan_out'
           )
         } else if (key.startsWith('user:')) {
           onColleagueAssignStart(current.request, {
@@ -379,14 +605,31 @@ export function WorkflowCanvas({
             id: key.slice('user:'.length),
           })
         }
-      } else if (current.mode === 'link-agent') {
+      } else if (current.mode === 'link') {
         const targetId = current.snappedKey.slice('agent:'.length)
         const toAgent = agentMap.get(targetId)
-        if (toAgent && toAgent.id !== current.fromAgent.id && !connecting) {
-          setConnecting(true)
-          void onConnectAgents(current.fromAgent, toAgent, current.fromGroupId).finally(() =>
-            setConnecting(false)
-          )
+        if (toAgent && !mutatingGraph) {
+          // 若目标节点原本叠在源节点左方且未手动摆远，顺手把目标放到源节点右侧方便看清流向
+          const srcPosKey =
+            current.sourceKind === 'agent'
+              ? `agent:${current.sourceId}`
+              : `group:${current.sourceId}`
+          const dstPosKey = `agent:${toAgent.id}`
+          const srcPos = getPos(srcPosKey)
+          const dstPos = getPos(dstPosKey)
+          if (dstPos.x < srcPos.x + 220 && !positions[dstPosKey]) {
+            const nudged = { x: srcPos.x + 368, y: srcPos.y }
+            setPositions((prev) => {
+              const next = { ...prev, [dstPosKey]: nudged }
+              savePositions(next)
+              return next
+            })
+          }
+          setMutatingGraph(true)
+          void onLinkNodes(
+            { kind: current.sourceKind, id: current.sourceId },
+            toAgent
+          ).finally(() => setMutatingGraph(false))
         }
       }
     }
@@ -410,15 +653,17 @@ export function WorkflowCanvas({
   }, [
     dragWire,
     findNearestTargetKey,
+    dispatchToAgentNode,
     onDirectAssign,
     onColleagueAssignStart,
-    onConnectAgents,
+    onLinkNodes,
     groups,
     agentMap,
-    connecting,
+    mutatingGraph,
+    getPos,
+    positions,
   ])
 
-  // 从需求卡片启动连线拖拽（6px 激活阈值区分点击开详情与拖拽派发，全程禁原生文字选中）
   const startRequestWireDrag = (e: React.PointerEvent<HTMLElement>, req: WorkRequest) => {
     if (e.button !== 0) return
     if ((e.target as HTMLElement).closest('button, a')) return
@@ -449,32 +694,31 @@ export function WorkflowCanvas({
       })
     }
 
-    const onUpCheck = () => {
-      cleanupCheck()
-    }
-
     const cleanupCheck = () => {
       window.removeEventListener('selectstart', blockSelect, true)
       window.removeEventListener('pointermove', onMoveCheck)
-      window.removeEventListener('pointerup', onUpCheck)
-      window.removeEventListener('pointercancel', onUpCheck)
+      window.removeEventListener('pointerup', cleanupCheck)
+      window.removeEventListener('pointercancel', cleanupCheck)
     }
 
     window.addEventListener('pointermove', onMoveCheck)
-    window.addEventListener('pointerup', onUpCheck)
-    window.addEventListener('pointercancel', onUpCheck)
+    window.addEventListener('pointerup', cleanupCheck)
+    window.addEventListener('pointercancel', cleanupCheck)
   }
 
-  // 从 Agent 右侧输出口拉线连接另一个 Agent
-  const startAgentLinkDrag = useCallback(
-    (e: React.PointerEvent<HTMLButtonElement>, agent: Agent, fromGroupId?: string) => {
+  const startNodeLinkDrag = useCallback(
+    (
+      e: React.PointerEvent<HTMLButtonElement>,
+      sourceKind: 'agent' | 'control',
+      sourceId: string
+    ) => {
       if (e.button !== 0) return
       e.preventDefault()
       const rect = e.currentTarget.getBoundingClientRect()
       setDragWire({
-        mode: 'link-agent',
-        fromAgent: agent,
-        fromGroupId,
+        mode: 'link',
+        sourceKind,
+        sourceId,
         startX: rect.left + rect.width / 2,
         startY: rect.top + rect.height / 2,
         curX: e.clientX,
@@ -485,7 +729,6 @@ export function WorkflowCanvas({
     []
   )
 
-  // 拖动节点头部改变画布内位置
   const startNodeMove = (e: React.PointerEvent<HTMLElement>, nodeKey: string) => {
     if (e.button !== 0) return
     if ((e.target as HTMLElement).closest('button, a, input')) return
@@ -522,12 +765,11 @@ export function WorkflowCanvas({
     window.addEventListener('pointercancel', onUp)
   }
 
-  // 拖动空白画布平移
   const startCanvasPan = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.button !== 1) return
     if (
       (e.target as HTMLElement).closest(
-        '[data-agent-node], [data-group-cluster], button, a, input, select'
+        '[data-agent-node], [data-control-node], [data-edge-pill], button, a, input, select'
       )
     ) {
       return
@@ -550,15 +792,13 @@ export function WorkflowCanvas({
     window.addEventListener('pointercancel', onUp)
   }
 
-  // Ctrl/Cmd + 滚轮缩放画布
   const onCanvasWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (!(e.ctrlKey || e.metaKey)) return
     e.preventDefault()
     const delta = e.deltaY < 0 ? 0.08 : -0.08
-    setZoom((z) => Math.min(1.35, Math.max(0.65, Number((z + delta).toFixed(2)))))
+    setZoom((z) => Math.min(1.35, Math.max(0.6, Number((z + delta).toFixed(2)))))
   }
 
-  // 统计摘要
   const activeRunCount = runs.filter(
     (r) => !r.parent_run_id && ['queued', 'running', 'retrying', 'needs_input'].includes(r.status)
   ).length
@@ -566,19 +806,21 @@ export function WorkflowCanvas({
     ['failed', 'timeout', 'cancelled'].includes(r.status)
   ).length
 
-  // 画布内容包络高度，使小屏也能自然滚动查看
-  const canvasContentMinHeight = useMemo(() => {
+  const worldBounds = useMemo(() => {
+    let maxRight = 860
     let maxBottom = 560
-    for (const g of groups) {
-      const p = getPos(`group:${g.id}`)
-      maxBottom = Math.max(maxBottom, p.y + 320)
-    }
     for (const a of agents) {
       const p = getPos(`agent:${a.id}`)
-      maxBottom = Math.max(maxBottom, p.y + 280)
+      maxRight = Math.max(maxRight, p.x + 340)
+      maxBottom = Math.max(maxBottom, p.y + 300)
     }
-    return maxBottom
-  }, [groups, agents, getPos])
+    for (const cg of controlGroups) {
+      const p = getPos(`group:${cg.id}`)
+      maxRight = Math.max(maxRight, p.x + 280)
+      maxBottom = Math.max(maxBottom, p.y + 220)
+    }
+    return { width: maxRight, height: maxBottom }
+  }, [agents, controlGroups, getPos])
 
   const trulyEmpty =
     requests.length === 0 && agents.length === 0 && groups.length === 0 && !q.trim() && !isLoading
@@ -588,7 +830,7 @@ export function WorkflowCanvas({
       <EmptyState
         icon="grid"
         title="看板还是空的"
-        description="先创建一个 Agent 节点和第一张需求卡片，然后在工作流画布上把需求连线派发给 Agent 执行。"
+        description="先创建 Agent 节点和需求卡片，在画布上把多个单 Agent 节点连线组合成工作流，或拖入需求执行。"
         action={
           <div className="flex flex-wrap items-center justify-center gap-2">
             {emptyAction}
@@ -603,7 +845,7 @@ export function WorkflowCanvas({
 
   return (
     <div className="space-y-3">
-      {/* 顶部工具栏：状态概览 + 项目筛选 + 搜索 + 画布控制 */}
+      {/* 顶部工作流工具条 */}
       <div className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-2 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-2 px-1">
           <span className="inline-flex items-center gap-1.5 text-xs text-ink-soft">
@@ -620,28 +862,59 @@ export function WorkflowCanvas({
             />
             执行中 <strong className="font-mono text-ink">{activeRunCount}</strong>
           </span>
+          <span className="text-line-strong">·</span>
+          <span className="inline-flex items-center gap-1.5 text-xs text-ink-soft">
+            连线边 <strong className="font-mono text-ink">{edgeSpecs.length}</strong>
+          </span>
           {attentionRunCount > 0 && (
             <>
               <span className="text-line-strong">·</span>
-              <span className="inline-flex items-center gap-1.5 text-xs text-rose-700 dark:text-rose-300">
+              <span className="inline-flex items-center gap-1.5 rounded bg-rose-50 px-1.5 py-0.5 text-xs font-medium text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
                 <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
-                异常/中断 <strong className="font-mono">{attentionRunCount}</strong>
+                失败/中断 <strong className="font-mono">{attentionRunCount}</strong>
               </span>
             </>
           )}
-          <span className="hidden text-micro text-ink-faint xl:inline">
-            — 拖左侧需求卡连线到 Agent 节点启动，拖节点输出口 ● 可串联流水线
-          </span>
         </div>
 
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          {/* 添加多分支控制块（对齐 Dify / n8n 的并行分支与条件路由节点） */}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={mutatingGraph}
+              onClick={() => {
+                setMutatingGraph(true)
+                void onCreateControlNode('fan_out').finally(() => setMutatingGraph(false))
+              }}
+              title="在画布上添加一个并行广播控制节点，可拉线连向多个 Agent 同时并发执行"
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface-muted px-2.5 text-xs font-medium text-ink-soft transition-colors hover:border-brand-400 hover:bg-surface-brand hover:text-accent disabled:opacity-50"
+            >
+              <span className="font-mono font-bold text-accent">⑃</span>
+              + 并行节点
+            </button>
+            <button
+              type="button"
+              disabled={mutatingGraph}
+              onClick={() => {
+                setMutatingGraph(true)
+                void onCreateControlNode('router').finally(() => setMutatingGraph(false))
+              }}
+              title="在画布上添加一个 LLM 智能路由节点，按需求内容自动择优分发给下游 Agent"
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface-muted px-2.5 text-xs font-medium text-ink-soft transition-colors hover:border-brand-400 hover:bg-surface-brand hover:text-accent disabled:opacity-50"
+            >
+              <span className="font-mono font-bold text-accent">◇</span>
+              + 路由节点
+            </button>
+          </div>
+
           {projects.length > 0 && (
             <Select
               value={project ?? ''}
               onChange={(e) => onProjectChange(e.target.value || null)}
               controlSize="sm"
               aria-label="按项目筛选"
-              wrapperClassName="w-full sm:w-44"
+              wrapperClassName="w-full sm:w-40"
             >
               <option value="">全部项目</option>
               <option value="none">未归属</option>
@@ -660,7 +933,7 @@ export function WorkflowCanvas({
             leftIcon="search"
             controlSize="sm"
             aria-label="搜索需求"
-            wrapperClassName="w-full sm:w-60"
+            wrapperClassName="w-full sm:w-56"
             rightSlot={
               q ? (
                 <IconButton
@@ -676,183 +949,167 @@ export function WorkflowCanvas({
         </div>
       </div>
 
-      {/* 主工作区：左侧待派发池 + 右侧工作流节点画布 */}
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-[288px_minmax(0,1fr)]">
-        {/* 左侧栏：待派发需求池 + 同事转交 */}
+      {/* 主工作区：左侧需求/异常回流池 + 右侧单节点有向图画布 */}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-[292px_minmax(0,1fr)]">
         <aside
           aria-label="待派发需求池"
-          className="flex flex-col rounded-xl border border-line bg-surface p-2.5 lg:max-h-[calc(100vh-11rem)]"
+          className="flex flex-col rounded-xl border border-line bg-surface p-2.5 lg:max-h-[calc(100vh-10.5rem)]"
         >
-          <div className="mb-2 flex items-center justify-between px-1">
-            <span className="label-caps">待派发需求</span>
-            <span className="font-mono text-xs font-medium text-ink-faint">
-              {isLoading ? '·' : inboxRequests.length}
-            </span>
-          </div>
-
-          <div className="flex-1 space-y-2 overflow-y-auto pr-0.5">
-            {isLoading ? (
-              <>
-                <Skeleton className="h-16 rounded-lg" />
-                <Skeleton className="h-16 rounded-lg opacity-60" />
-              </>
-            ) : inboxRequests.length === 0 ? (
-              <div className="flex min-h-[96px] flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-line px-3 py-5 text-center">
-                <span className="text-xs font-medium text-ink-muted">没有待派发需求</span>
-                <span className="text-micro text-ink-faint">
-                  新建需求后，从这里拖线连到右侧 Agent 节点即可执行
+          <div className="flex-1 space-y-3 overflow-y-auto pr-0.5">
+            {/* 分区 1：待派发需求 */}
+            <div>
+              <div className="mb-1.5 flex items-center justify-between px-1">
+                <span className="label-caps">待派发需求</span>
+                <span className="font-mono text-xs font-medium text-ink-faint">
+                  {isLoading ? '·' : inboxRequests.length}
                 </span>
               </div>
-            ) : (
-              inboxRequests.map((req) => {
-                const blocked = (req.unmet_count ?? 0) > 0
-                const beingDragged =
-                  dragWire?.mode === 'request' && dragWire.request.id === req.id
-                return (
-                  <article
-                    key={req.id}
-                    onPointerDown={(e) => startRequestWireDrag(e, req)}
-                    onClick={() => {
-                      if (!dragWire) onOpenDetail(req)
-                    }}
-                    className={cn(
-                      'group relative select-none touch-none overflow-visible rounded-lg border bg-surface px-3 py-2.5 pl-3.5 transition-[border-color,box-shadow,opacity]',
-                      blocked
-                        ? 'cursor-not-allowed border-line opacity-80'
-                        : 'cursor-grab border-line hover:border-ink-faint/70 hover:shadow-lift active:cursor-grabbing',
-                      beingDragged && 'border-brand-600 bg-surface-brand/60 ring-2 ring-brand-500/20'
-                    )}
-                  >
-                    {/* 优先级左色条 */}
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        'absolute inset-y-0 left-0 w-[3px] rounded-l-lg',
-                        req.priority === 'high'
-                          ? 'bg-rose-500'
-                          : req.priority === 'normal'
-                            ? 'bg-ink'
-                            : 'bg-line-strong'
-                      )}
-                    />
 
-                    {/* 右侧连线输出栓 */}
-                    {!blocked && (
-                      <span
-                        aria-hidden="true"
-                        title="按住向右拖出连线到 Agent 节点"
+              <div className="space-y-2">
+                {isLoading ? (
+                  <>
+                    <Skeleton className="h-16 rounded-lg" />
+                    <Skeleton className="h-16 rounded-lg opacity-60" />
+                  </>
+                ) : inboxRequests.length === 0 ? (
+                  <div className="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-line px-3 py-4 text-center">
+                    <span className="text-xs font-medium text-ink-muted">没有待派发新需求</span>
+                    <span className="text-micro text-ink-faint">
+                      点右上角「新建需求」，再从这里拖线到右侧节点启动
+                    </span>
+                  </div>
+                ) : (
+                  inboxRequests.map((req) => (
+                    <RequestPoolCard
+                      key={req.id}
+                      req={req}
+                      agents={agents}
+                      pipelineRoleByAgent={pipelineRoleByAgent}
+                      controlGroups={controlGroups}
+                      beingDragged={
+                        dragWire?.mode === 'request' && dragWire.request.id === req.id
+                      }
+                      onStartWireDrag={(e) => startRequestWireDrag(e, req)}
+                      onDispatchAgent={(agentId) => dispatchToAgentNode(req, agentId)}
+                      onDispatchControl={(g) =>
+                        onDirectAssign(req, { kind: 'group', id: g.id }, g.routing_strategy)
+                      }
+                      onOpenDetail={() => {
+                        if (!dragWire) onOpenDetail(req)
+                      }}
+                    />
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* 分区 2：异常 / 已中断回流区（有失败或中断时自动常驻展示，绝不藏起来！） */}
+            {failedOrCancelledRequests.length > 0 && (
+              <div className="border-t border-line-subtle pt-2.5">
+                <div className="mb-1.5 flex items-center justify-between px-1">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.1em] text-rose-700 dark:text-rose-300">
+                    <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+                    失败 / 已中断回流
+                  </span>
+                  <span className="font-mono text-xs font-semibold text-rose-700 dark:text-rose-300">
+                    {failedOrCancelledRequests.length}
+                  </span>
+                </div>
+
+                <div className="space-y-2">
+                  {failedOrCancelledRequests.map((req) => {
+                    const lastRun = latestFailedRunByRequest.get(req.id)
+                    const failedAgentName =
+                      lastRun?.assignee_type === 'agent'
+                        ? agentMap.get(lastRun.assignee_id)?.name
+                        : groups.find((g) => g.id === lastRun?.assignee_id)?.name
+                    const isCancelled = req.status === 'cancelled'
+                    const beingDragged =
+                      dragWire?.mode === 'request' && dragWire.request.id === req.id
+
+                    return (
+                      <article
+                        key={req.id}
+                        onPointerDown={(e) => startRequestWireDrag(e, req)}
+                        onClick={() => {
+                          if (!dragWire) onOpenDetail(req)
+                        }}
                         className={cn(
-                          'absolute -right-2 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded-full border-2 bg-surface transition-transform group-hover:scale-110 group-hover:border-brand-600',
-                          beingDragged ? 'scale-125 border-brand-600 bg-brand-600' : 'border-line-strong'
+                          'group relative select-none touch-none overflow-visible rounded-lg border p-2.5 pl-3 transition-[border-color,box-shadow]',
+                          isCancelled
+                            ? 'cursor-grab border-line-strong bg-surface-muted/60 hover:shadow-lift'
+                            : 'cursor-grab border-rose-200 bg-rose-50/55 hover:border-rose-300 hover:shadow-lift dark:border-rose-500/35 dark:bg-rose-500/10',
+                          beingDragged && 'border-brand-600 ring-2 ring-brand-500/20'
                         )}
                       >
                         <span
+                          aria-hidden="true"
                           className={cn(
-                            'h-1.5 w-1.5 rounded-full',
-                            beingDragged ? 'bg-white' : 'bg-ink-faint group-hover:bg-brand-600'
+                            'absolute inset-y-0 left-0 w-[3px] rounded-l-lg',
+                            isCancelled ? 'bg-ink-faint' : 'bg-rose-500'
                           )}
                         />
-                      </span>
-                    )}
-
-                    <div className="flex items-start justify-between gap-1.5 pr-1">
-                      <h3 className="line-clamp-2 text-ui font-medium leading-snug text-ink">
-                        {req.title}
-                      </h3>
-                      {req.priority === 'high' && (
-                        <span className="shrink-0 rounded bg-rose-50 px-1 py-px font-mono text-[10px] font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
-                          P0
-                        </span>
-                      )}
-                    </div>
-
-                    {req.project_name && (
-                      <span className="mt-1 inline-flex max-w-full items-center gap-1 rounded bg-surface-muted px-1.5 py-0.5 text-micro text-ink-muted">
-                        <Icon name="layers" className="h-2.5 w-2.5 shrink-0" />
-                        <span className="truncate">{req.project_name}</span>
-                      </span>
-                    )}
-
-                    {blocked && (
-                      <span
-                        className="mt-1 inline-flex items-center gap-1 rounded bg-signal-soft px-1.5 py-0.5 text-micro text-signal-ink ring-1 ring-inset ring-signal/30"
-                        title={`前置未完成：${(req.unmet_titles ?? []).join('、')}`}
-                      >
-                        <Icon name="clock" className="h-2.5 w-2.5 shrink-0" />
-                        {req.unmet_count} 个前置未完成
-                      </span>
-                    )}
-
-                    <div className="mt-2 flex items-center justify-between gap-1.5">
-                      <span className="font-mono text-[11px] tabular-nums text-ink-faint">
-                        {req.status === 'pending'
-                          ? '待接收'
-                          : req.status === 'accepted'
-                            ? '已接收'
-                            : new Date(req.created_at).toLocaleDateString('zh-CN', {
-                                month: '2-digit',
-                                day: '2-digit',
-                              })}
-                      </span>
-
-                      <div
-                        className="flex items-center gap-1"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {/* 键盘与触屏无障碍快捷派发菜单 */}
-                        {!blocked && (agents.length > 0 || groups.length > 0) && (
-                          <Dropdown
-                            ariaLabel={`派发需求：${req.title}`}
-                            panelClassName="w-52"
-                            triggerClassName="rounded px-1.5 py-0.5 text-micro font-medium text-accent hover:bg-surface-brand"
-                            trigger={<span>派发 ▾</span>}
-                          >
-                            {agents.map((a) => (
-                              <DropdownItem
-                                key={a.id}
-                                icon="bot"
-                                description={a.model}
-                                onClick={() =>
-                                  onDirectAssign(req, { kind: 'agent', id: a.id })
-                                }
-                              >
-                                {a.name}
-                              </DropdownItem>
-                            ))}
-                            {groups.map((g) => (
-                              <DropdownItem
-                                key={g.id}
-                                icon="users"
-                                description={STRATEGY_LABEL[g.routing_strategy]}
-                                onClick={() =>
-                                  onDirectAssign(
-                                    req,
-                                    { kind: 'group', id: g.id },
-                                    g.routing_strategy
-                                  )
-                                }
-                              >
-                                {g.name}
-                              </DropdownItem>
-                            ))}
-                          </Dropdown>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onOpenDetail(req)}
-                          className="rounded px-1.5 py-0.5 text-micro text-ink-muted hover:bg-surface-subtle hover:text-ink"
+                        {/* 右侧重派发连线栓：可拖到别的节点重跑！ */}
+                        <span
+                          aria-hidden="true"
+                          title="按住向右拖出连线，改派给其他节点重新执行"
+                          className="absolute -right-2 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded-full border-2 border-rose-400 bg-surface transition-transform group-hover:scale-110 group-hover:border-brand-600"
                         >
-                          详情
-                        </button>
-                      </div>
-                    </div>
-                  </article>
-                )
-              })
+                          <span className="h-1.5 w-1.5 rounded-full bg-rose-500 group-hover:bg-brand-600" />
+                        </span>
+
+                        <div className="flex items-start justify-between gap-1.5 pr-1">
+                          <h4 className="line-clamp-2 text-xs font-medium leading-snug text-ink">
+                            {req.title}
+                          </h4>
+                          <span
+                            className={cn(
+                              'shrink-0 rounded px-1 py-px text-[10px] font-medium',
+                              isCancelled
+                                ? 'bg-surface text-ink-muted'
+                                : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                            )}
+                          >
+                            {isCancelled ? '已中断' : '执行失败'}
+                          </span>
+                        </div>
+
+                        {lastRun?.error && (
+                          <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-rose-700 dark:text-rose-300">
+                            {lastRun.error}
+                          </p>
+                        )}
+
+                        <div
+                          className="mt-2 flex items-center justify-between gap-1.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span className="truncate text-[11px] text-ink-faint">
+                            {failedAgentName ? `节点：${failedAgentName}` : '可拖线换节点重跑'}
+                          </span>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {lastRun && (
+                              <button
+                                type="button"
+                                disabled={busyRunId === lastRun.id}
+                                onClick={() => onRetryRun(lastRun.id, isCancelled)}
+                                className="inline-flex h-6 items-center gap-1 rounded bg-ink px-2 text-[11px] font-medium text-on-ink hover:bg-ink-soft disabled:opacity-50"
+                              >
+                                <Icon name="refresh" className="h-3 w-3" />
+                                {isCancelled ? '中断重试' : '失败重试'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </article>
+                    )
+                  })}
+                </div>
+              </div>
             )}
           </div>
 
-          {/* 同事责任转交槽 */}
+          {/* 同事转交区 */}
           {users.length > 0 && (
             <div className="mt-2.5 border-t border-line-subtle pt-2.5">
               <div className="mb-1.5 flex items-center justify-between gap-1.5 px-1">
@@ -879,7 +1136,7 @@ export function WorkflowCanvas({
                       data-user-drop={u.id}
                       title={`拖到这里分派给「${shortName}」 · 同事 · 转交处理责任`}
                       className={cn(
-                        'inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors',
+                        'inline-flex h-7 select-none items-center gap-1.5 rounded-md border px-2 text-xs transition-colors',
                         snapped
                           ? 'border-brand-600 bg-surface-brand font-medium text-accent ring-2 ring-brand-500/25'
                           : dragWire?.mode === 'request'
@@ -898,23 +1155,23 @@ export function WorkflowCanvas({
             </div>
           )}
 
-          {/* 已进入执行/归档的需求快速查看抽屉（防漏单） */}
-          {settledRequests.length > 0 && (
+          {/* 进行中/已完成需求归档抽屉 */}
+          {runningOrDoneRequests.length > 0 && (
             <div className="mt-2 border-t border-line-subtle pt-2">
               <button
                 type="button"
-                onClick={() => setShowOtherRequests((v) => !v)}
+                onClick={() => setShowCompletedRequests((v) => !v)}
                 className="flex w-full items-center justify-between rounded px-1 py-1 text-micro text-ink-faint hover:bg-surface-muted hover:text-ink-soft"
               >
-                <span>已派发 / 历史需求 ({settledRequests.length})</span>
+                <span>执行中 / 已完成需求 ({runningOrDoneRequests.length})</span>
                 <Icon
-                  name={showOtherRequests ? 'chevron-up' : 'chevron-down'}
+                  name={showCompletedRequests ? 'chevron-up' : 'chevron-down'}
                   className="h-3 w-3"
                 />
               </button>
-              {showOtherRequests && (
-                <ul className="mt-1 max-h-36 space-y-1 overflow-y-auto">
-                  {settledRequests.slice(0, 20).map((r) => (
+              {showCompletedRequests && (
+                <ul className="mt-1 max-h-32 space-y-1 overflow-y-auto">
+                  {runningOrDoneRequests.slice(0, 20).map((r) => (
                     <li key={r.id}>
                       <button
                         type="button"
@@ -934,23 +1191,21 @@ export function WorkflowCanvas({
           )}
         </aside>
 
-        {/* 右侧：可平移/缩放的工作流节点画布 */}
+        {/* 右侧：纯单节点有向图工作流画布 */}
         <section
           ref={viewportRef}
           aria-label="工作流调度画布"
           onPointerDown={startCanvasPan}
           onWheel={onCanvasWheel}
-          style={{
-            backgroundPosition: `${pan.x}px ${pan.y}px`,
-          }}
-          className="canvas-dots relative min-h-[580px] select-none overflow-auto rounded-xl border border-line bg-surface-muted/55 lg:overflow-hidden"
+          style={{ backgroundPosition: `${pan.x}px ${pan.y}px` }}
+          className="canvas-dots relative min-h-[600px] select-none overflow-auto rounded-xl border border-line bg-surface-muted/55"
         >
-          {agents.length === 0 && groups.length === 0 && !isLoading ? (
-            <div className="flex h-full min-h-[460px] items-center justify-center p-6">
+          {agents.length === 0 && controlGroups.length === 0 && !isLoading ? (
+            <div className="flex h-full min-h-[480px] items-center justify-center p-6">
               <EmptyState
                 icon="bot"
                 title="画布上还没有 Agent 节点"
-                description="先创建一个或多个 Agent，它们会作为独立工作站出现在画布上，接收需求连线并自主管理执行状态。"
+                description="每个 Agent 在画布上都是一个独立的单块流程节点。连接节点输出桩 ● 与输入桩 ◉ 即可组装多步协作工作流。"
                 bordered={false}
                 action={
                   <Button as="link" to="/agents" variant="primary" leftIcon="plus">
@@ -961,75 +1216,193 @@ export function WorkflowCanvas({
             </div>
           ) : (
             <div
+              ref={worldRef}
               style={{
                 transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
                 transformOrigin: '0 0',
-                minHeight: canvasContentMinHeight,
+                width: worldBounds.width,
+                minHeight: worldBounds.height,
               }}
-              className="relative min-w-[780px] p-4"
+              className="relative"
             >
-              {/* 1. 多 Agent 编排组子图（流水线 / 并行广播 / 智能路由） */}
-              {groups.map((group) => {
-                const pos = getPos(`group:${group.id}`)
-                const groupPortKey = `group:${group.id}`
-                const isGroupSnapped = dragWire?.snappedKey === groupPortKey
-                const parentRuns = groupRunsByGroup.get(group.id) ?? []
+              {/* 底层 SVG 有向边画布 */}
+              <svg
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 z-10 h-full w-full overflow-visible"
+              >
+                <defs>
+                  <marker
+                    id="dag-arrow-idle"
+                    viewBox="0 0 10 10"
+                    refX="8"
+                    refY="5"
+                    markerWidth="6"
+                    markerHeight="6"
+                    orient="auto"
+                  >
+                    <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="rgb(var(--brand-500))" />
+                  </marker>
+                  <marker
+                    id="dag-arrow-active"
+                    viewBox="0 0 10 10"
+                    refX="8"
+                    refY="5"
+                    markerWidth="6"
+                    markerHeight="6"
+                    orient="auto"
+                  >
+                    <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="rgb(var(--signal))" />
+                  </marker>
+                  <marker
+                    id="dag-arrow-done"
+                    viewBox="0 0 10 10"
+                    refX="8"
+                    refY="5"
+                    markerWidth="6"
+                    markerHeight="6"
+                    orient="auto"
+                  >
+                    <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="rgb(16 185 129)" />
+                  </marker>
+                  <marker
+                    id="dag-arrow-failed"
+                    viewBox="0 0 10 10"
+                    refX="8"
+                    refY="5"
+                    markerWidth="6"
+                    markerHeight="6"
+                    orient="auto"
+                  >
+                    <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="rgb(244 63 94)" />
+                  </marker>
+                </defs>
 
+                {measuredEdges.map((edge) => {
+                  const stroke = edge.active
+                    ? 'rgb(var(--signal))'
+                    : edge.failed
+                      ? 'rgb(244 63 94)'
+                      : edge.completed
+                        ? 'rgb(16 185 129)'
+                        : 'rgb(var(--brand-500))'
+                  const marker = edge.active
+                    ? 'url(#dag-arrow-active)'
+                    : edge.failed
+                      ? 'url(#dag-arrow-failed)'
+                      : edge.completed
+                        ? 'url(#dag-arrow-done)'
+                        : 'url(#dag-arrow-idle)'
+                  return (
+                    <g key={edge.id}>
+                      <path
+                        d={edge.d}
+                        fill="none"
+                        stroke={stroke}
+                        strokeOpacity={0.14}
+                        strokeWidth={6}
+                      />
+                      <path
+                        d={edge.d}
+                        fill="none"
+                        stroke={stroke}
+                        strokeWidth={edge.active ? 2.4 : 1.9}
+                        markerEnd={marker}
+                        className={edge.active ? 'wire-flow' : undefined}
+                      />
+                    </g>
+                  )
+                })}
+              </svg>
+
+              {/* 边中点可交互路标胶囊（悬停显示 × 一键断开连线） */}
+              {measuredEdges.map((edge) => (
+                <button
+                  key={`pill:${edge.id}`}
+                  type="button"
+                  data-edge-pill={edge.id}
+                  disabled={mutatingGraph}
+                  onClick={() => {
+                    setMutatingGraph(true)
+                    void onDisconnectEdge(edge.groupId, edge.targetAgentId).finally(() =>
+                      setMutatingGraph(false)
+                    )
+                  }}
+                  title="点击断开此条工作流连线"
+                  aria-label={`断开连线 ${edge.label}`}
+                  style={{ left: edge.mx, top: edge.my }}
+                  className="group/edge absolute z-20 inline-flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded-full border border-line-strong bg-surface px-2 py-0.5 font-mono text-[10px] font-medium text-ink-muted shadow-card transition-colors hover:border-rose-400 hover:bg-rose-50 hover:text-rose-700 dark:hover:bg-rose-500/20 dark:hover:text-rose-300"
+                >
+                  <span className="group-hover/edge:hidden">{edge.label}</span>
+                  <span className="hidden items-center gap-0.5 font-sans group-hover/edge:inline-flex">
+                    × 断开
+                  </span>
+                </button>
+              ))}
+
+              {/* 1. 轻量控制节点块（并行 ⑃ / 路由 ◇） */}
+              {controlGroups.map((cg) => {
+                const pos = getPos(`group:${cg.id}`)
+                const portKey = `group:${cg.id}`
                 return (
-                  <GroupFlowCluster
-                    key={group.id}
-                    group={group}
-                    pos={pos}
-                    agentMap={agentMap}
-                    parentRuns={parentRuns}
-                    childRunsByParent={childRunsByParent}
-                    acceptingRequestDrop={dragWire?.mode === 'request'}
-                    isGroupSnapped={isGroupSnapped}
-                    snappedPortKey={dragWire?.snappedKey ?? null}
-                    busyRunId={busyRunId}
-                    onHeaderPointerDown={(e) => startNodeMove(e, `group:${group.id}`)}
-                    onTailOutputPortDown={
-                      group.routing_strategy === 'pipeline'
-                        ? (e, agent) => startAgentLinkDrag(e, agent, group.id)
-                        : undefined
-                    }
-                    registerInputPort={registerInputPort}
-                    registerOutputPort={registerOutputPort}
-                    onCancelRun={onCancelRun}
-                    onRetryRun={onRetryRun}
-                    onReplyRun={onReplyRun}
-                    onOpenRequest={(reqId) => {
-                      const matched = requests.find((r) => r.id === reqId)
-                      if (matched) onOpenDetail(matched)
-                    }}
-                  />
+                  <div
+                    key={cg.id}
+                    style={{ left: pos.x, top: pos.y }}
+                    className="absolute z-10"
+                  >
+                    <ControlFlowNode
+                      group={cg}
+                      activeRuns={activeRunsByGroup.get(cg.id) ?? []}
+                      acceptingRequestDrop={dragWire?.mode === 'request'}
+                      isSnappedTarget={dragWire?.snappedKey === portKey}
+                      onHeaderPointerDown={(e) => startNodeMove(e, portKey)}
+                      onOutputPortPointerDown={(e, g) => startNodeLinkDrag(e, 'control', g.id)}
+                      registerInputPort={registerInputPort}
+                      registerOutputPort={registerOutputPort}
+                      onCancelRun={onCancelRun}
+                      onDeleteNode={(gid) => {
+                        setMutatingGraph(true)
+                        void onDeleteControlNode(gid).finally(() => setMutatingGraph(false))
+                      }}
+                    />
+                  </div>
                 )
               })}
 
-              {/* 2. 独立 Agent 工作站节点 */}
+              {/* 2. 单 Agent 原子节点块（每个 Agent 全局唯一，绝不重复） */}
               {agents.map((agent) => {
-                const pos = getPos(`agent:${agent.id}`)
-                const portKey = `agent:${agent.id}`
-                const agentRuns = directRunsByAgent.get(agent.id) ?? []
+                const nodeKey = `agent:${agent.id}`
+                const pos = getPos(nodeKey)
+                const role = pipelineRoleByAgent.get(agent.id) ?? null
+                const agentRuns = runsByAgent.get(agent.id) ?? []
                 const accepting =
                   dragWire?.mode === 'request' ||
-                  (dragWire?.mode === 'link-agent' && dragWire.fromAgent.id !== agent.id)
+                  (dragWire?.mode === 'link' &&
+                    !(dragWire.sourceKind === 'agent' && dragWire.sourceId === agent.id))
 
                 return (
                   <div
                     key={agent.id}
                     style={{ left: pos.x, top: pos.y }}
-                    className="absolute"
+                    className="absolute z-10"
                   >
                     <AgentFlowNode
                       agent={agent}
                       runs={agentRuns}
-                      portKey={portKey}
+                      pipelineRole={role}
+                      triggerFullChain={!entrySingleOnly[agent.id]}
+                      onToggleTriggerMode={() =>
+                        setEntrySingleOnly((prev) => ({
+                          ...prev,
+                          [agent.id]: !prev[agent.id],
+                        }))
+                      }
+                      portKey={nodeKey}
                       acceptingDrop={accepting}
-                      isSnappedTarget={dragWire?.snappedKey === portKey}
+                      isSnappedTarget={dragWire?.snappedKey === nodeKey}
+                      dragMode={dragWire?.mode ?? null}
                       busyRunId={busyRunId}
-                      onHeaderPointerDown={(e) => startNodeMove(e, `agent:${agent.id}`)}
-                      onOutputPortPointerDown={(e, a) => startAgentLinkDrag(e, a)}
+                      onHeaderPointerDown={(e) => startNodeMove(e, nodeKey)}
+                      onOutputPortPointerDown={(e, a) => startNodeLinkDrag(e, 'agent', a.id)}
                       registerInputPort={registerInputPort}
                       registerOutputPort={registerOutputPort}
                       onCancelRun={onCancelRun}
@@ -1047,11 +1420,11 @@ export function WorkflowCanvas({
           )}
 
           {/* 右下角画布控制 HUD */}
-          <div className="absolute bottom-3 right-3 z-20 flex items-center gap-1 rounded-lg border border-line bg-surface/95 p-1 shadow-panel backdrop-blur-md">
+          <div className="sticky bottom-3 float-right mr-3 mt-3 z-30 inline-flex items-center gap-1 rounded-lg border border-line bg-surface/95 p-1 shadow-panel backdrop-blur-md">
             <button
               type="button"
               aria-label="缩小画布"
-              onClick={() => setZoom((z) => Math.max(0.65, Number((z - 0.1).toFixed(2))))}
+              onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.1).toFixed(2))))}
               className="flex h-7 w-7 items-center justify-center rounded text-xs font-semibold text-ink-soft hover:bg-surface-muted hover:text-ink"
             >
               −
@@ -1060,7 +1433,7 @@ export function WorkflowCanvas({
               type="button"
               onClick={() => {
                 setZoom(1)
-                setPan({ x: 24, y: 24 })
+                setPan({ x: 20, y: 20 })
               }}
               title="重置缩放与视角"
               className="rounded px-1.5 py-1 font-mono text-2xs font-medium tabular-nums text-ink-muted hover:bg-surface-muted hover:text-ink"
@@ -1081,7 +1454,7 @@ export function WorkflowCanvas({
               onClick={handleAutoLayout}
               className="rounded px-2 py-1 text-micro font-medium text-ink-soft hover:bg-surface-muted hover:text-ink"
             >
-              自动排列
+              自动拓扑排版
             </button>
             <Link
               to="/agents"
@@ -1094,7 +1467,7 @@ export function WorkflowCanvas({
         </section>
       </div>
 
-      {/* 全局视口级实时拖拽贝塞尔能量连线层 */}
+      {/* 视口级实时拉线预览 SVG */}
       {dragWire && (
         <svg
           aria-hidden="true"
@@ -1102,7 +1475,7 @@ export function WorkflowCanvas({
         >
           <defs>
             <marker
-              id="aw-wire-arrow"
+              id="aw-live-wire-arrow"
               viewBox="0 0 10 10"
               refX="7"
               refY="5"
@@ -1116,9 +1489,8 @@ export function WorkflowCanvas({
               />
             </marker>
           </defs>
-          {/* 柔和底层发光轨 */}
           <path
-            d={bezierPath(dragWire.startX, dragWire.startY, dragWire.curX, dragWire.curY)}
+            d={computeBezier(dragWire.startX, dragWire.startY, dragWire.curX, dragWire.curY).d}
             fill="none"
             stroke={
               dragWire.snappedKey ? 'rgb(var(--brand-500) / 0.22)' : 'rgb(var(--signal) / 0.2)'
@@ -1126,14 +1498,13 @@ export function WorkflowCanvas({
             strokeWidth={7}
             strokeLinecap="round"
           />
-          {/* 主脉冲能量线 */}
           <path
-            d={bezierPath(dragWire.startX, dragWire.startY, dragWire.curX, dragWire.curY)}
+            d={computeBezier(dragWire.startX, dragWire.startY, dragWire.curX, dragWire.curY).d}
             fill="none"
             stroke={dragWire.snappedKey ? 'rgb(var(--brand-600))' : 'rgb(var(--signal))'}
             strokeWidth={2.25}
             strokeLinecap="round"
-            markerEnd="url(#aw-wire-arrow)"
+            markerEnd="url(#aw-live-wire-arrow)"
             className={dragWire.snappedKey ? undefined : 'wire-flow'}
           />
           <circle
@@ -1149,385 +1520,157 @@ export function WorkflowCanvas({
 }
 
 /* ============================================================================
- * 编排组工作流子图容器：按策略把组内成员展开为连线拓扑
+ * 左侧待派发需求卡子组件
  * ============================================================================ */
 
-function GroupFlowCluster({
-  group,
-  pos,
-  agentMap,
-  parentRuns,
-  childRunsByParent,
-  acceptingRequestDrop,
-  isGroupSnapped,
-  snappedPortKey,
-  busyRunId,
-  onHeaderPointerDown,
-  onTailOutputPortDown,
-  registerInputPort,
-  registerOutputPort,
-  onCancelRun,
-  onRetryRun,
-  onReplyRun,
-  onOpenRequest,
+function RequestPoolCard({
+  req,
+  agents,
+  pipelineRoleByAgent,
+  controlGroups,
+  beingDragged,
+  onStartWireDrag,
+  onDispatchAgent,
+  onDispatchControl,
+  onOpenDetail,
 }: {
-  group: Group
-  pos: NodePos
-  agentMap: Map<string, Agent>
-  parentRuns: RunSummary[]
-  childRunsByParent: Map<string, RunSummary[]>
-  acceptingRequestDrop: boolean
-  isGroupSnapped: boolean
-  snappedPortKey: string | null
-  busyRunId?: string | null
-  onHeaderPointerDown: (e: React.PointerEvent<HTMLDivElement>) => void
-  onTailOutputPortDown?: (e: React.PointerEvent<HTMLButtonElement>, agent: Agent) => void
-  registerInputPort: (key: string, el: HTMLElement | null) => void
-  registerOutputPort: (agentId: string, el: HTMLElement | null) => void
-  onCancelRun: (runId: string) => void
-  onRetryRun: (runId: string, fromCancelled: boolean) => void
-  onReplyRun: (runId: string, message: string) => Promise<boolean>
-  onOpenRequest: (requestId: string) => void
+  req: WorkRequest
+  agents: Agent[]
+  pipelineRoleByAgent: Map<string, PipelineMembership>
+  controlGroups: Group[]
+  beingDragged: boolean
+  onStartWireDrag: (e: React.PointerEvent<HTMLElement>) => void
+  onDispatchAgent: (agentId: string) => void
+  onDispatchControl: (group: Group) => void
+  onOpenDetail: () => void
 }) {
-  const clusterRef = useRef<HTMLDivElement>(null)
-  const hubRef = useRef<HTMLSpanElement>(null)
-  const memberPortRefs = useRef(new Map<string, HTMLElement>())
-  const [branchPaths, setBranchPaths] = useState<
-    { key: string; d: string; active: boolean; failed: boolean }[]
-  >([])
-
-  const sortedMembers = useMemo(
-    () => [...group.members].sort((a, b) => a.position - b.position),
-    [group.members]
-  )
-
-  // 汇总该组全部父 Run 下的子 Run，按成员 agent_id 分配到各自节点槽
-  const memberRunsMap = useMemo(() => {
-    const map = new Map<string, RunSummary[]>()
-    for (const parent of parentRuns) {
-      const children = childRunsByParent.get(parent.id) ?? []
-      if (children.length === 0 && sortedMembers[0]) {
-        // direct / 尚未拆出子任务时，挂在入口首个成员上可见
-        const firstId = sortedMembers[0].agent_id
-        const list = map.get(firstId) ?? []
-        list.push(parent)
-        map.set(firstId, list)
-      }
-      for (const child of children) {
-        const list = map.get(child.assignee_id) ?? []
-        list.push(child)
-        map.set(child.assignee_id, list)
-      }
-    }
-    return map
-  }, [parentRuns, childRunsByParent, sortedMembers])
-
-  // 活跃的父 Run（供组头部一键「整组中断」）
-  const activeParentRuns = parentRuns.filter((p) => {
-    if (['queued', 'running', 'needs_input', 'retrying'].includes(p.status)) return true
-    const children = childRunsByParent.get(p.id) ?? []
-    return children.some((c) => ['queued', 'running', 'needs_input', 'retrying'].includes(c.status))
-  })
-
-  const isPipeline = group.routing_strategy === 'pipeline'
-
-  // 非流水线（fan_out / router / direct）的分叉贝塞尔连线测量
-  const recomputeBranches = useCallback(() => {
-    if (isPipeline) return
-    const box = clusterRef.current
-    const hub = hubRef.current
-    if (!box || !hub) return
-    const boxRect = box.getBoundingClientRect()
-    // 反推缩放比例，保证在任何 zoom 下内部 SVG 像素坐标与未缩放布局一致
-    const scale = box.offsetWidth > 0 ? boxRect.width / box.offsetWidth : 1
-    const hubRect = hub.getBoundingClientRect()
-    const x1 = (hubRect.right - boxRect.left) / scale
-    const y1 = (hubRect.top + hubRect.height / 2 - boxRect.top) / scale
-
-    const next: { key: string; d: string; active: boolean; failed: boolean }[] = []
-    for (const m of sortedMembers) {
-      const el = memberPortRefs.current.get(m.agent_id)
-      if (!el) continue
-      const r = el.getBoundingClientRect()
-      const x2 = (r.left + r.width / 2 - boxRect.left) / scale
-      const y2 = (r.top + r.height / 2 - boxRect.top) / scale
-      const mRuns = memberRunsMap.get(m.agent_id) ?? []
-      const active = mRuns.some((run) =>
-        ['queued', 'running', 'retrying', 'needs_input'].includes(run.status)
-      )
-      const failed = !active && mRuns.some((run) => ['failed', 'timeout'].includes(run.status))
-      next.push({ key: m.agent_id, d: bezierPath(x1, y1, x2, y2), active, failed })
-    }
-    setBranchPaths(next)
-  }, [isPipeline, sortedMembers, memberRunsMap])
-
-  const runsSignature = runsCountKey(memberRunsMap)
-  useLayoutEffect(() => {
-    recomputeBranches()
-  }, [recomputeBranches, runsSignature])
-
-  useEffect(() => {
-    if (isPipeline || !clusterRef.current || typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(() => recomputeBranches())
-    ro.observe(clusterRef.current)
-    return () => ro.disconnect()
-  }, [isPipeline, recomputeBranches])
-
-  const groupPortKey = `group:${group.id}`
-
+  const blocked = (req.unmet_count ?? 0) > 0
   return (
-    <div
-      ref={clusterRef}
-      data-group-cluster={group.id}
-      style={{ left: pos.x, top: pos.y }}
+    <article
+      onPointerDown={onStartWireDrag}
+      onClick={onOpenDetail}
       className={cn(
-        'absolute rounded-2xl border-2 border-dashed bg-surface/65 p-3.5 backdrop-blur-sm transition-[border-color,box-shadow]',
-        isGroupSnapped
-          ? 'border-brand-600 bg-surface-brand/40 shadow-pop ring-2 ring-brand-500/25'
-          : activeParentRuns.length > 0
-            ? 'border-signal/60 shadow-panel'
-            : 'border-line-strong/80 shadow-card'
+        'group relative select-none touch-none overflow-visible rounded-lg border bg-surface px-3 py-2.5 pl-3.5 transition-[border-color,box-shadow,opacity]',
+        blocked
+          ? 'cursor-not-allowed border-line opacity-80'
+          : 'cursor-grab border-line hover:border-ink-faint/70 hover:shadow-lift active:cursor-grabbing',
+        beingDragged && 'border-brand-600 bg-surface-brand/60 ring-2 ring-brand-500/20'
       )}
     >
-      {/* 编排流入口投递端口 ◉ */}
       <span
-        ref={(el) => registerInputPort(groupPortKey, el)}
-        data-port-in={groupPortKey}
-        title={`拖到这里分配给「${group.name}」 · ${STRATEGY_LABEL[group.routing_strategy]} · ${group.members.length} 个成员`}
+        aria-hidden="true"
         className={cn(
-          'absolute -left-3 top-6 z-20 flex h-6 w-6 items-center justify-center rounded-full border-2 bg-surface transition-transform duration-150',
-          isGroupSnapped
-            ? 'scale-125 border-brand-600 bg-brand-600 text-white ring-4 ring-brand-500/25'
-            : acceptingRequestDrop
-              ? 'scale-110 border-brand-500 ring-4 ring-brand-500/20'
-              : 'border-brand-600'
+          'absolute inset-y-0 left-0 w-[3px] rounded-l-lg',
+          req.priority === 'high'
+            ? 'bg-rose-500'
+            : req.priority === 'normal'
+              ? 'bg-ink'
+              : 'bg-line-strong'
         )}
-      >
+      />
+
+      {!blocked && (
         <span
+          aria-hidden="true"
+          title="按住向右拖出连线到右侧节点"
           className={cn(
-            'h-2 w-2 rounded-full',
-            isGroupSnapped
-              ? 'bg-white'
-              : acceptingRequestDrop
-                ? 'bg-brand-600 signal-breathe'
-                : 'bg-brand-600'
+            'absolute -right-2 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded-full border-2 bg-surface transition-transform group-hover:scale-110 group-hover:border-brand-600',
+            beingDragged ? 'scale-125 border-brand-600 bg-brand-600' : 'border-line-strong'
           )}
-        />
-      </span>
+        >
+          <span
+            className={cn(
+              'h-1.5 w-1.5 rounded-full',
+              beingDragged ? 'bg-white' : 'bg-ink-faint group-hover:bg-brand-600'
+            )}
+          />
+        </span>
+      )}
 
-      {/* 组头部栏 */}
-      <div
-        onPointerDown={onHeaderPointerDown}
-        className="mb-3 flex cursor-grab items-center justify-between gap-3 border-b border-line pb-2 active:cursor-grabbing"
-      >
-        <div className="flex items-center gap-2">
-          <span className="flex h-6 w-6 items-center justify-center rounded-[5px] bg-surface-brand text-accent ring-1 ring-inset ring-brand-200/70">
-            <Icon name="users" className="h-3.5 w-3.5" />
+      <div className="flex items-start justify-between gap-1.5 pr-1">
+        <h3 className="line-clamp-2 text-ui font-medium leading-snug text-ink">{req.title}</h3>
+        {req.priority === 'high' && (
+          <span className="shrink-0 rounded bg-rose-50 px-1 py-px font-mono text-[10px] font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+            P0
           </span>
-          <span className="text-ui font-semibold text-ink">{group.name}</span>
-          <Badge tone="brand">{STRATEGY_LABEL[group.routing_strategy]}</Badge>
-          <span className="font-mono text-micro text-ink-faint">
-            {sortedMembers.length} 节点
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          {activeParentRuns.length > 0 && (
-            <button
-              type="button"
-              onClick={() => onCancelRun(activeParentRuns[0].id)}
-              className="inline-flex h-6 items-center gap-1 rounded border border-rose-300 bg-rose-50 px-2 text-[11px] font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-300"
-            >
-              <Icon name="x-circle" className="h-3 w-3" />
-              中断整条流
-            </button>
-          )}
-          <Link
-            to="/groups"
-            className="rounded px-1.5 py-0.5 text-micro text-ink-muted hover:bg-surface hover:text-ink"
-          >
-            编排配置
-          </Link>
-        </div>
+        )}
       </div>
 
-      {isGroupSnapped && (
-        <div className="mb-2.5 rounded-lg bg-surface-brand px-3 py-1.5 text-micro font-medium text-accent">
-          松手按「{STRATEGY_LABEL[group.routing_strategy]}」启动「{group.name}」工作流
-        </div>
+      {req.project_name && (
+        <span className="mt-1 inline-flex max-w-full items-center gap-1 rounded bg-surface-muted px-1.5 py-0.5 text-micro text-ink-muted">
+          <Icon name="layers" className="h-2.5 w-2.5 shrink-0" />
+          <span className="truncate">{req.project_name}</span>
+        </span>
       )}
 
-      {sortedMembers.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-line px-6 py-5 text-center text-xs text-ink-faint">
-          该组还没有成员节点 ·{' '}
-          <Link to="/groups" className="text-accent hover:underline">
-            前往添加成员
-          </Link>
-        </div>
-      ) : isPipeline ? (
-        /* Pipeline 串联拓扑：[阶段1] ──▶ [阶段2] ──▶ [阶段3] */
-        <div className="flex items-start">
-          {sortedMembers.map((m, idx) => {
-            const agent =
-              agentMap.get(m.agent_id) ??
-              ({
-                id: m.agent_id,
-                name: m.name,
-                model: 'agent',
-                tools: [],
-                max_steps: 10,
-                status: 'active',
-              } as unknown as Agent)
-            const mRuns = memberRunsMap.get(m.agent_id) ?? []
-            const isLast = idx === sortedMembers.length - 1
-            const nextMember = sortedMembers[idx + 1]
-            const nextRuns = nextMember ? (memberRunsMap.get(nextMember.agent_id) ?? []) : []
-            const wireActive = nextRuns.some((r) =>
-              ['queued', 'running', 'retrying', 'needs_input'].includes(r.status)
-            )
-            const wireDone =
-              !wireActive &&
-              mRuns.some((r) => r.status === 'completed') &&
-              nextRuns.some((r) => r.status === 'completed')
+      {blocked && (
+        <span
+          className="mt-1 inline-flex items-center gap-1 rounded bg-signal-soft px-1.5 py-0.5 text-micro text-signal-ink ring-1 ring-inset ring-signal/30"
+          title={`前置未完成：${(req.unmet_titles ?? []).join('、')}`}
+        >
+          <Icon name="clock" className="h-2.5 w-2.5 shrink-0" />
+          {req.unmet_count} 个前置未完成
+        </span>
+      )}
 
-            return (
-              <div key={m.agent_id} className="flex items-start">
-                <AgentFlowNode
-                  agent={agent}
-                  runs={mRuns}
-                  stageIndex={idx + 1}
-                  portKey={`member:${group.id}:${m.agent_id}`}
-                  droppable={false}
-                  isSnappedTarget={snappedPortKey === `member:${group.id}:${m.agent_id}`}
-                  busyRunId={busyRunId}
-                  onOutputPortPointerDown={
-                    isLast && onTailOutputPortDown
-                      ? (e, a) => onTailOutputPortDown(e, a)
-                      : undefined
-                  }
-                  registerOutputPort={isLast ? registerOutputPort : undefined}
-                  onCancelRun={onCancelRun}
-                  onRetryRun={onRetryRun}
-                  onReplyRun={onReplyRun}
-                  onOpenRequest={onOpenRequest}
-                />
-                {!isLast && (
-                  <div className="flex h-16 w-12 shrink-0 items-center justify-center">
-                    <svg viewBox="0 0 48 24" className="h-6 w-12 overflow-visible">
-                      <line
-                        x1="2"
-                        y1="12"
-                        x2="42"
-                        y2="12"
-                        stroke={
-                          wireActive
-                            ? 'rgb(var(--signal))'
-                            : wireDone
-                              ? 'rgb(16 185 129)'
-                              : 'rgb(var(--line-strong))'
-                        }
-                        strokeWidth={wireActive ? 2.4 : 1.8}
-                        className={wireActive ? 'wire-flow' : undefined}
-                      />
-                      <polygon
-                        points="39,8 46,12 39,16"
-                        fill={
-                          wireActive
-                            ? 'rgb(var(--signal))'
-                            : wireDone
-                              ? 'rgb(16 185 129)'
-                              : 'rgb(var(--line-strong))'
-                        }
-                      />
-                    </svg>
-                  </div>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      ) : (
-        /* Fan-out / Router 分叉拓扑：[分发器] ══▶ 多个并行成员节点 */
-        <div className="relative flex items-center gap-12">
-          <svg
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+      <div className="mt-2 flex items-center justify-between gap-1.5">
+        <span className="font-mono text-[11px] tabular-nums text-ink-faint">
+          {req.status === 'pending'
+            ? '待接收'
+            : req.status === 'accepted'
+              ? '已接收'
+              : new Date(req.created_at).toLocaleDateString('zh-CN', {
+                  month: '2-digit',
+                  day: '2-digit',
+                })}
+        </span>
+
+        <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+          {!blocked && (agents.length > 0 || controlGroups.length > 0) && (
+            <Dropdown
+              ariaLabel={`派发需求：${req.title}`}
+              panelClassName="w-56"
+              triggerClassName="rounded px-1.5 py-0.5 text-micro font-medium text-accent hover:bg-surface-brand"
+              trigger={<span>派发 ▾</span>}
+            >
+              {agents.map((a) => {
+                const role = pipelineRoleByAgent.get(a.id)
+                const desc =
+                  role?.isEntry && role.totalStages > 1
+                    ? `工作流入口（串联 ${role.totalStages} 步）`
+                    : a.model
+                return (
+                  <DropdownItem
+                    key={a.id}
+                    icon="bot"
+                    description={desc}
+                    onClick={() => onDispatchAgent(a.id)}
+                  >
+                    {a.name}
+                  </DropdownItem>
+                )
+              })}
+              {controlGroups.map((g) => (
+                <DropdownItem
+                  key={g.id}
+                  icon="users"
+                  description={g.routing_strategy === 'router' ? '智能路由节点' : '并行分发节点'}
+                  onClick={() => onDispatchControl(g)}
+                >
+                  {g.name}
+                </DropdownItem>
+              ))}
+            </Dropdown>
+          )}
+          <button
+            type="button"
+            onClick={onOpenDetail}
+            className="rounded px-1.5 py-0.5 text-micro text-ink-muted hover:bg-surface-subtle hover:text-ink"
           >
-            {branchPaths.map((bp) => (
-              <path
-                key={bp.key}
-                d={bp.d}
-                fill="none"
-                stroke={
-                  bp.active
-                    ? 'rgb(var(--signal))'
-                    : bp.failed
-                      ? 'rgb(244 63 94)'
-                      : 'rgb(var(--line-strong))'
-                }
-                strokeWidth={bp.active ? 2.25 : 1.6}
-                className={bp.active ? 'wire-flow' : undefined}
-              />
-            ))}
-          </svg>
-
-          <div className="relative z-10 flex flex-col items-center rounded-xl border border-line bg-surface px-3 py-2.5 text-center shadow-card">
-            <span className="font-mono text-xs font-semibold text-accent">
-              {group.routing_strategy === 'router' ? '◇ 智能路由' : '◈ 并行分发'}
-            </span>
-            <span className="mt-0.5 text-[11px] text-ink-faint">
-              {group.routing_strategy === 'router' ? '按内容择优' : '全员同时执行'}
-            </span>
-            <span
-              ref={hubRef}
-              aria-hidden="true"
-              className="absolute -right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 rounded-full border-2 border-brand-600 bg-surface"
-            />
-          </div>
-
-          <div className="relative z-10 flex flex-col gap-3">
-            {sortedMembers.map((m) => {
-              const agent =
-                agentMap.get(m.agent_id) ??
-                ({
-                  id: m.agent_id,
-                  name: m.name,
-                  model: 'agent',
-                  tools: [],
-                  max_steps: 10,
-                  status: 'active',
-                } as unknown as Agent)
-              const mRuns = memberRunsMap.get(m.agent_id) ?? []
-              return (
-                <AgentFlowNode
-                  key={m.agent_id}
-                  agent={agent}
-                  runs={mRuns}
-                  portKey={`member:${group.id}:${m.agent_id}`}
-                  droppable={false}
-                  busyRunId={busyRunId}
-                  registerInputPort={(_k, el) => {
-                    if (el) memberPortRefs.current.set(m.agent_id, el)
-                    else memberPortRefs.current.delete(m.agent_id)
-                  }}
-                  onCancelRun={onCancelRun}
-                  onRetryRun={onRetryRun}
-                  onReplyRun={onReplyRun}
-                  onOpenRequest={onOpenRequest}
-                />
-              )
-            })}
-          </div>
+            详情
+          </button>
         </div>
-      )}
-    </div>
+      </div>
+    </article>
   )
-}
-
-function runsCountKey(map: Map<string, RunSummary[]>): string {
-  const parts: string[] = []
-  for (const [k, list] of map.entries()) {
-    parts.push(`${k}:${list.map((r) => `${r.id}-${r.status}`).join(',')}`)
-  }
-  return parts.join('|')
 }

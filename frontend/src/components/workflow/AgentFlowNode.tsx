@@ -1,21 +1,21 @@
 /**
- * Agent 工作流节点卡（Workflow Station Node）。
+ * 单 Agent 工作流节点块（1 Node = 1 Agent，对齐 Dify / n8n / Langflow）。
  *
- * 每个活跃 Agent 在画布上都是一个独立的自治工作站：
- * - 左侧输入端口 ◉：接收需求卡片磁吸投递，或接收上游 Agent 连线；
- * - 右侧输出端口 ●：可拖出连线到另一个 Agent，串联成 pipeline 流水线组；
- * - 节点内直接管理它自己名下的全部任务生命周期：
- *   1. 执行中 / 排队中：内嵌分段步进轨 + 实时步数与成本 + 一键「中断」；
- *   2. 等待输入（needs_input）：节点琥珀色高亮 + 行内补充回复框继续执行；
- *   3. 失败 / 超时（failed / timeout）：红标 + 错误摘要 + 一键「失败重试」；
- *   4. 已中断（cancelled）：灰标 + 一键「中断重试」（重新入队运行）；
- *   5. 已完成：折叠在底部抽屉，点击任意槽位可跳运行详情看完整日志与制品。
+ * 设计准则：
+ * - 画布上每个活跃 Agent 只有唯一一个独立节点块，绝不出现「大框套多 Agent」或重复节点；
+ * - 左侧输入桩 ◉（In）：既可接收需求卡片投递，也可接收上游 Agent / 控制节点的有向连线；
+ * - 右侧输出桩 ●（Out）：按住向右拖出贝塞尔连线到下游 Agent 输入桩，即可串联成多步工作流；
+ * - 角色自适应顶栏：
+ *   - 作为串联工作流第 1 棒时显示「▶ 工作流入口 · 共 N 步」，投递需求默认启动整条链路接力执行（可切换「仅单跑本节点」）；
+ *   - 作为后续阶段时显示「阶段 #k · 承接上游产出」；
+ * - 节点内统一汇聚并自治管理该 Agent 的全部任务（无论单跑还是作为工作流某一棒的子任务）：
+ *   支持实时步进轨、一键中断、失败重试、中断重试、needs_input 行内补充回复。
  */
 
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 
-import type { Agent, RunSummary } from '../../api/endpoints'
+import type { Agent, Group, RunSummary } from '../../api/endpoints'
 import { formatRetryCountdown } from '../run/RetryStatus'
 import { Badge } from '../ui/Badge'
 import { Icon } from '../ui/Icons'
@@ -52,28 +52,35 @@ function buildStepPreview(run: RunSummary): StepTrackStep[] {
   return steps
 }
 
+export interface PipelineMembership {
+  group: Group
+  /** 1-based 阶段序号 */
+  stage: number
+  totalStages: number
+  isEntry: boolean
+}
+
 export interface AgentFlowNodeProps {
   agent: Agent
+  /** 汇聚到该 Agent 节点的全部任务（含单跑任务与工作流阶段子任务） */
   runs: RunSummary[]
-  /** 是否正在拖拽需求或连线，使输入端口进入待命呼吸态 */
+  /** 该 Agent 在串联工作流中的拓扑角色（未连线时为 null） */
+  pipelineRole?: PipelineMembership | null
+  /** 入口节点投递模式：true=启动整条串联工作流（默认），false=仅单跑本节点 */
+  triggerFullChain?: boolean
+  onToggleTriggerMode?: () => void
+  /** 是否正在拖拽需求或连线，使输入桩进入待命呼吸态 */
   acceptingDrop?: boolean
-  /** 当前磁吸锁定的输入端口是否是本节点 */
+  /** 当前磁吸锁定的目标是否是本节点 */
   isSnappedTarget?: boolean
-  /** 某条 Run 正在执行控制动作（cancel/retry/reply）的 id */
+  /** 当前拖拽模式（用于磁吸提示文案区分「派发需求」与「连接工作流边」） */
+  dragMode?: 'request' | 'link' | null
   busyRunId?: string | null
-  /** 编排组内的阶段序号（1..N），独立节点不传 */
-  stageIndex?: number
-  /** 独立节点支持按住头部拖动位置 */
   onHeaderPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void
-  /** 右侧输出端口拖出连线（串联流水线） */
   onOutputPortPointerDown?: (e: React.PointerEvent<HTMLButtonElement>, agent: Agent) => void
-  /** 端口 DOM 注册回调，供画布测量精确坐标画贝塞尔线与磁吸判定 */
   registerInputPort?: (key: string, el: HTMLElement | null) => void
-  registerOutputPort?: (agentId: string, el: HTMLElement | null) => void
-  /** 端口键值（独立节点为 agent:<id>，组内成员为 member:<groupId>:<agentId>） */
+  registerOutputPort?: (key: string, el: HTMLElement | null) => void
   portKey: string
-  /** 是否允许作为需求直接投递目标（独立节点为 true，组内子节点由组入口统一承接，也可单独投递） */
-  droppable?: boolean
   onCancelRun: (runId: string) => void
   onRetryRun: (runId: string, fromCancelled: boolean) => void
   onReplyRun: (runId: string, message: string) => Promise<boolean>
@@ -84,16 +91,18 @@ export interface AgentFlowNodeProps {
 export function AgentFlowNode({
   agent,
   runs,
+  pipelineRole,
+  triggerFullChain = true,
+  onToggleTriggerMode,
   acceptingDrop,
   isSnappedTarget,
+  dragMode,
   busyRunId,
-  stageIndex,
   onHeaderPointerDown,
   onOutputPortPointerDown,
   registerInputPort,
   registerOutputPort,
   portKey,
-  droppable = true,
   onCancelRun,
   onRetryRun,
   onReplyRun,
@@ -117,40 +126,45 @@ export function AgentFlowNode({
   const cancelledCount = runs.filter((r) => r.status === 'cancelled').length
 
   const hasUrgentSignal = needsInputCount > 0 || runningCount > 0
+  const isEntry = Boolean(pipelineRole?.isEntry && pipelineRole.totalStages > 1)
+
+  const dropTitle = isEntry && triggerFullChain && pipelineRole
+    ? `拖到这里启动串联工作流「${pipelineRole.group.name}」（共 ${pipelineRole.totalStages} 步，首步：${agent.name}）`
+    : `拖到这里分配给「${agent.name}」 · ${agent.model} · ${agent.tools.length} 个工具`
 
   return (
     <div
       data-agent-node={agent.id}
       className={cn(
-        'relative w-[292px] shrink-0 select-none rounded-xl border bg-surface transition-[border-color,box-shadow] duration-150',
+        'relative w-[296px] shrink-0 select-none rounded-xl border bg-surface transition-[border-color,box-shadow] duration-150',
         isSnappedTarget
           ? 'border-brand-600 shadow-pop ring-2 ring-brand-500/30'
           : hasUrgentSignal
-            ? 'border-signal/60 shadow-panel'
+            ? 'border-signal/70 shadow-panel'
             : failedCount > 0
-              ? 'border-rose-300 shadow-panel dark:border-rose-500/40'
-              : 'border-line shadow-panel hover:border-line-strong',
+              ? 'border-rose-300 shadow-panel dark:border-rose-500/45'
+              : isEntry
+                ? 'border-brand-300 shadow-panel dark:border-brand-500/40'
+                : 'border-line shadow-panel hover:border-line-strong',
         className
       )}
     >
-      {/* 左侧输入端口 ◉ */}
+      {/* 左侧输入桩 ◉（In） */}
       <span
         ref={(el) => registerInputPort?.(portKey, el)}
-        data-port-in={droppable ? portKey : undefined}
-        title={
-          droppable
-            ? `拖到这里分配给「${agent.name}」 · ${agent.model} · ${agent.tools.length} 个工具`
-            : `${agent.name} 输入端口`
-        }
+        data-port-in={portKey}
+        title={dropTitle}
         className={cn(
-          'absolute -left-2.5 top-5 z-20 flex h-5 w-5 items-center justify-center rounded-full border-2 bg-surface transition-transform duration-150',
+          'absolute -left-2.5 top-7 z-20 flex h-5 w-5 items-center justify-center rounded-full border-2 bg-surface transition-transform duration-150',
           isSnappedTarget
             ? 'scale-125 border-brand-600 bg-brand-600 text-white ring-4 ring-brand-500/25'
-            : acceptingDrop && droppable
+            : acceptingDrop
               ? 'scale-110 border-brand-500 ring-4 ring-brand-500/20'
               : hasUrgentSignal
                 ? 'border-signal'
-                : 'border-line-strong'
+                : isEntry
+                  ? 'border-brand-600'
+                  : 'border-line-strong'
         )}
       >
         <span
@@ -158,41 +172,77 @@ export function AgentFlowNode({
             'h-1.5 w-1.5 rounded-full',
             isSnappedTarget
               ? 'bg-white'
-              : acceptingDrop && droppable
+              : acceptingDrop
                 ? 'bg-brand-600 signal-breathe'
                 : hasUrgentSignal
                   ? 'bg-signal signal-breathe'
-                  : 'bg-ink-faint'
+                  : isEntry
+                    ? 'bg-brand-600'
+                    : 'bg-ink-faint'
           )}
         />
       </span>
 
-      {/* 右侧输出端口 ●（可拖出连线串联下游 Agent） */}
-      {onOutputPortPointerDown ? (
-        <button
-          ref={(el) => registerOutputPort?.(agent.id, el)}
-          type="button"
-          aria-label={`从 ${agent.name} 拉线连接下游 Agent`}
-          title="按住拖出连线到另一个 Agent，串联为流水线"
-          onPointerDown={(e) => {
-            e.stopPropagation()
-            onOutputPortPointerDown(e, agent)
-          }}
-          className="group/port absolute -right-2.5 top-5 z-20 flex h-5 w-5 cursor-crosshair items-center justify-center rounded-full border-2 border-line-strong bg-surface transition-all hover:scale-125 hover:border-brand-600 hover:ring-4 hover:ring-brand-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+      {/* 右侧输出桩 ●（Out：拖出连线连接下游 Agent） */}
+      <button
+        ref={(el) => registerOutputPort?.(`agent:${agent.id}`, el)}
+        type="button"
+        aria-label={`从 ${agent.name} 拉线连接下游节点`}
+        title="按住向右拖出连线到另一个 Agent 节点，组成多步串联工作流"
+        onPointerDown={(e) => {
+          e.stopPropagation()
+          onOutputPortPointerDown?.(e, agent)
+        }}
+        className="group/port absolute -right-2.5 top-7 z-20 flex h-5 w-5 cursor-crosshair items-center justify-center rounded-full border-2 border-line-strong bg-surface transition-all hover:scale-125 hover:border-brand-600 hover:ring-4 hover:ring-brand-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+      >
+        <span className="h-1.5 w-1.5 rounded-full bg-ink-faint transition-colors group-hover/port:bg-brand-600" />
+      </button>
+
+      {/* 拓扑角色顶条（仅当节点处于某条串联工作流中时展示） */}
+      {pipelineRole && pipelineRole.totalStages > 1 && (
+        <div
+          className={cn(
+            'flex items-center justify-between gap-2 rounded-t-[11px] border-b px-3 py-1 text-[11px]',
+            pipelineRole.isEntry
+              ? 'border-brand-200/70 bg-surface-brand text-accent'
+              : 'border-line-subtle bg-surface-muted text-ink-muted'
+          )}
         >
-          <span className="h-1.5 w-1.5 rounded-full bg-ink-faint transition-colors group-hover/port:bg-brand-600" />
-        </button>
-      ) : (
-        <span
-          ref={(el) => registerOutputPort?.(agent.id, el)}
-          aria-hidden="true"
-          className="absolute -right-2 top-5 z-20 flex h-4 w-4 items-center justify-center rounded-full border-2 border-line-strong bg-surface"
-        >
-          <span className="h-1.5 w-1.5 rounded-full bg-ink-faint" />
-        </span>
+          <span className="inline-flex min-w-0 items-center gap-1 font-medium">
+            {pipelineRole.isEntry ? (
+              <>
+                <Icon name="play" className="h-2.5 w-2.5 shrink-0" />
+                <span className="truncate">
+                  工作流入口 · 1/{pipelineRole.totalStages} 步
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="font-mono font-semibold">
+                  #{pipelineRole.stage}/{pipelineRole.totalStages}
+                </span>
+                <span className="truncate">承接上游产出</span>
+              </>
+            )}
+          </span>
+
+          {pipelineRole.isEntry && onToggleTriggerMode && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onToggleTriggerMode()
+              }}
+              title="切换需求拖入此入口节点时的执行范围"
+              className="shrink-0 rounded border border-brand-300/80 bg-surface px-1.5 py-px text-[10px] font-medium text-accent hover:bg-brand-50"
+            >
+              {triggerFullChain ? '投递=跑整条流' : '投递=仅跑本节点'}
+            </button>
+          )}
+        </div>
       )}
 
-      {/* 节点头部（可拖动定位） */}
+      {/* 节点头部（按住拖动节点位置） */}
       <div
         onPointerDown={onHeaderPointerDown}
         className={cn(
@@ -201,15 +251,9 @@ export function AgentFlowNode({
         )}
       >
         <div className="flex min-w-0 items-center gap-2">
-          {stageIndex != null ? (
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] bg-surface-brand font-mono text-xs font-semibold text-accent ring-1 ring-inset ring-brand-200/70">
-              {stageIndex}
-            </span>
-          ) : (
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] bg-ink font-mono text-xs font-semibold text-on-ink">
-              {agent.name.slice(0, 1)}
-            </span>
-          )}
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] bg-ink font-mono text-xs font-semibold text-on-ink">
+            {agent.name.slice(0, 1)}
+          </span>
           <div className="min-w-0">
             <h3 className="truncate text-ui font-semibold tracking-tight text-ink">{agent.name}</h3>
             <p className="truncate font-mono text-[11px] text-ink-faint">
@@ -229,36 +273,46 @@ export function AgentFlowNode({
             </Badge>
           ) : failedCount > 0 ? (
             <Badge tone="rose" dot>
-              异常 {failedCount}
+              失败 {failedCount}
             </Badge>
           ) : cancelledCount > 0 ? (
             <Badge tone="slate">中断 {cancelledCount}</Badge>
           ) : (
-            <span className="font-mono text-[11px] text-ink-faint">空闲</span>
+            <span className="font-mono text-[11px] text-ink-faint">就绪</span>
           )}
         </div>
       </div>
 
-      {/* 磁吸悬停提示条 */}
+      {/* 磁吸悬停实时提示 */}
       {isSnappedTarget && (
         <div className="border-b border-brand-200/70 bg-surface-brand px-3.5 py-1.5 text-micro font-medium text-accent">
-          松手立即派发给「{agent.name}」执行
+          {dragMode === 'link'
+            ? `松手连接到「${agent.name}」组成下游节点`
+            : isEntry && triggerFullChain && pipelineRole
+              ? `松手启动 ${pipelineRole.totalStages} 步工作流（从 ${agent.name} 开始依次接力）`
+              : `松手派发给「${agent.name}」执行`}
         </div>
       )}
 
-      {/* 节点任务槽列表 */}
+      {/* 节点内自治任务槽 */}
       <div className="space-y-2 p-2.5">
         {activeOrAttention.length === 0 && completedRuns.length === 0 && (
           <div
             className={cn(
-              'flex min-h-[60px] flex-col items-center justify-center rounded-lg border border-dashed px-3 py-3 text-center transition-colors',
-              acceptingDrop && droppable
+              'flex min-h-[58px] flex-col items-center justify-center rounded-lg border border-dashed px-3 py-2.5 text-center transition-colors',
+              acceptingDrop
                 ? 'border-brand-400 bg-surface-brand/60 text-accent'
                 : 'border-line text-ink-faint'
             )}
           >
             <span className="text-micro">
-              {acceptingDrop && droppable ? '松手投递到此节点' : '暂无在途任务 · 拖入需求卡立即启动'}
+              {acceptingDrop
+                ? dragMode === 'link'
+                  ? '松手连接至此节点输入桩'
+                  : '松手投递到此节点'
+                : isEntry && triggerFullChain
+                  ? '拖入需求卡 → 自动按连线顺序接力执行'
+                  : '拖入需求卡执行 · 右侧 ● 可拉线连下游 Agent'}
             </span>
           </div>
         )}
@@ -286,11 +340,10 @@ export function AgentFlowNode({
                   : isRunning || isRetrying
                     ? 'border-line-strong bg-surface-muted/70'
                     : isFailed
-                      ? 'border-rose-200 bg-rose-50/50 dark:border-rose-500/30 dark:bg-rose-500/10'
+                      ? 'border-rose-300 bg-rose-50/75 dark:border-rose-500/40 dark:bg-rose-500/10'
                       : 'border-line bg-surface-muted/40'
               )}
             >
-              {/* 任务标题 + 成本 + 跳转 */}
               <div className="flex items-start justify-between gap-1.5">
                 <button
                   type="button"
@@ -298,6 +351,11 @@ export function AgentFlowNode({
                   className="min-w-0 flex-1 truncate text-left text-xs font-medium text-ink hover:text-accent focus-visible:outline-none focus-visible:underline"
                   title={run.request_title}
                 >
+                  {run.sequence > 0 && (
+                    <span className="mr-1 rounded bg-surface-brand px-1 py-px font-mono text-[10px] text-accent">
+                      S{run.sequence}
+                    </span>
+                  )}
                   {run.request_title}
                 </button>
                 <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-muted">
@@ -313,7 +371,6 @@ export function AgentFlowNode({
                 </Link>
               </div>
 
-              {/* 活跃态：步进轨 */}
               {(isRunning || isQueued || isRetrying || isNeedsInput) && (
                 <div className="mt-1.5">
                   <StepTrack
@@ -325,7 +382,6 @@ export function AgentFlowNode({
                 </div>
               )}
 
-              {/* 失败/超时原因 */}
               {isFailed && (
                 <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-rose-700 dark:text-rose-300">
                   {run.status === 'timeout' ? '执行超时 · ' : ''}
@@ -333,7 +389,6 @@ export function AgentFlowNode({
                 </p>
               )}
 
-              {/* 状态文字 + 节点级动作按钮（中断 / 失败重试 / 中断重试） */}
               <div className="mt-2 flex items-center justify-between gap-1.5">
                 <span className="flex items-center gap-1 font-mono text-[11px] text-ink-faint">
                   {isRunning && (
@@ -344,15 +399,19 @@ export function AgentFlowNode({
                       </span>
                     </>
                   )}
-                  {isQueued && <span>排队待领…</span>}
+                  {isQueued && (
+                    <span>{run.sequence > 1 ? `等待上棒完成…` : '排队待领…'}</span>
+                  )}
                   {isRetrying && (
                     <span className="text-signal-ink">
                       第 {run.attempt} 次 · {retryLeft != null ? `${retryLeft}s 后重试` : '重试中'}
                     </span>
                   )}
-                  {isNeedsInput && <span className="font-sans font-medium text-signal-ink">等待补充信息</span>}
+                  {isNeedsInput && (
+                    <span className="font-sans font-medium text-signal-ink">等待补充信息</span>
+                  )}
                   {isFailed && (
-                    <span className="font-sans text-rose-700 dark:text-rose-300">
+                    <span className="font-sans font-medium text-rose-700 dark:text-rose-300">
                       {run.status === 'timeout' ? '已超时' : '执行失败'}
                       {run.attempt > 1 ? ` · 尝试 ${run.attempt} 次` : ''}
                     </span>
@@ -403,7 +462,6 @@ export function AgentFlowNode({
                 </div>
               </div>
 
-              {/* needs_input 行内快捷回复框 */}
               {isNeedsInput && (
                 <form
                   className="mt-2 flex items-center gap-1"
@@ -450,7 +508,6 @@ export function AgentFlowNode({
           </p>
         )}
 
-        {/* 已完成折叠抽屉 */}
         {completedRuns.length > 0 && (
           <div className="pt-0.5">
             <button
