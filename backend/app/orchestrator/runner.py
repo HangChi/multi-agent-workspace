@@ -11,11 +11,13 @@ run 对象满足 state_machine.RunLike 协议（ORM Run 或测试 dataclass）�
 """
 
 import asyncio
+import inspect
 import json
 import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, is_dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from app.core.config import settings
@@ -175,6 +177,22 @@ StepSink = Callable[[dict[str, Any]], Awaitable[Any]]
 EventSink = Callable[[dict[str, Any]], Awaitable[Any]]
 
 
+def _supports_stream_callbacks(llm: Any) -> tuple[bool, bool]:
+    """探测 llm.chat 是否接收流式回调参数，兼容签名受限的测试替身。"""
+    try:
+        sig = inspect.signature(llm.chat)
+    except (TypeError, ValueError, AttributeError):
+        return False, False
+    has_varkw = any(
+        param.kind == inspect.Parameter.VAR_KEYWORD
+        for param in sig.parameters.values()
+    )
+    return (
+        has_varkw or "on_chunk" in sig.parameters,
+        has_varkw or "on_reasoning_chunk" in sig.parameters,
+    )
+
+
 class ReActRunner:
     """消息序列循环执行器：一次 Run 的完整 ReAct 循环。"""
 
@@ -209,6 +227,9 @@ class ReActRunner:
         self.on_sandbox_result = on_sandbox_result
         self.on_external_started = on_external_started
         self.authorize_tool = authorize_tool
+        self._supports_chunk_cb, self._supports_reasoning_cb = (
+            _supports_stream_callbacks(llm)
+        )
         self.system_prompt = system_prompt or (
             "你是一个任务执行助手。你需要：1) 理解用户需求；2) 必要时调用工具获取信息；"
             "3) 最终用『最终答案』格式给出结果。如果缺少关键信息，回复 __NEEDS_INPUT__ 加补充要求。"
@@ -345,15 +366,75 @@ class ReActRunner:
                     }
                 )
             started = time.monotonic()
+            llm_created_at = datetime.now(UTC).isoformat()
+            running_llm_step: dict[str, Any] = {
+                "id": f"pending-llm-{seq}",
+                "seq": seq,
+                "kind": "llm",
+                "status": "running",
+                "tool_name": None,
+                "duration_ms": 0,
+                "cost_cents": 0,
+                "created_at": llm_created_at,
+            }
+            # 在真正请求模型前先推送 running 步骤，前端立即可见正在推理的步骤与增量流
+            await publish_event({"type": "step_new", "step": running_llm_step})
+
+            async def _on_content_chunk(delta: str, step_seq: int = seq) -> None:
+                await publish_event(
+                    {
+                        "type": "llm_delta",
+                        "seq": step_seq,
+                        "channel": "content",
+                        "delta": delta,
+                    }
+                )
+
+            async def _on_reasoning_chunk(delta: str, step_seq: int = seq) -> None:
+                await publish_event(
+                    {
+                        "type": "llm_delta",
+                        "seq": step_seq,
+                        "channel": "reasoning",
+                        "delta": delta,
+                    }
+                )
+
+            chat_kwargs: dict[str, Any] = {"tools": self._tool_schemas or None}
+            if self._supports_chunk_cb:
+                chat_kwargs["on_chunk"] = _on_content_chunk
+            if self._supports_reasoning_cb:
+                chat_kwargs["on_reasoning_chunk"] = _on_reasoning_chunk
+
             try:
-                resp = await self.llm.chat(messages, tools=self._tool_schemas or None)
+                resp = await self.llm.chat(messages, **chat_kwargs)
             except LLMClientError:
                 # 006：已分类的 LLM 失败向上传播，由 `_execute` 决定「自动重试」
                 # 还是「终态」。在这里吞掉会让重试机制永远看不到原始异常——
                 # 而 `transient` 标记只有原始异常对象上才有（research R-01/R-05）。
+                await publish_event(
+                    {
+                        "type": "step_update",
+                        "step": {
+                            **running_llm_step,
+                            "status": "failed",
+                            "duration_ms": int((time.monotonic() - started) * 1000),
+                        },
+                    }
+                )
                 raise
             except Exception as exc:  # noqa: BLE001 - LLM 兜底：任何异常转可读错误（FR-017）
                 # LLM 异常 → 可读错误（FR-017），正常返回
+                await publish_event(
+                    {
+                        "type": "step_update",
+                        "step": {
+                            **running_llm_step,
+                            "status": "failed",
+                            "duration_ms": int((time.monotonic() - started) * 1000),
+                        },
+                    }
+                )
                 await _settle(
                     RunStatus.FAILED,
                     event_type="run_failed",
@@ -377,6 +458,17 @@ class ReActRunner:
             await publish_event({"type": "cost_update", "cost_cents": run.cost_cents})
             # 熔断按微分判定：按分比较会放过「差一点到 1 分」的超支
             if run_cost_micros > self.cost_limit_cents * 1_000_000:
+                await publish_event(
+                    {
+                        "type": "step_update",
+                        "step": {
+                            **running_llm_step,
+                            "status": "failed",
+                            "cost_cents": resp.cost_cents,
+                            "duration_ms": duration_ms,
+                        },
+                    }
+                )
                 await _settle(
                     RunStatus.FAILED,
                     event_type="run_failed",
@@ -388,26 +480,30 @@ class ReActRunner:
                 raise CostLimitExceeded(run.error)
 
             # 5. 写 LLM 步骤 + 发布事件
+            llm_output: dict[str, Any] = {
+                "content": resp.content,
+                "tool_calls": _redact_tool_calls(resp.tool_calls),
+            }
+            reasoning_text = getattr(resp, "reasoning", "") or ""
+            if reasoning_text:
+                llm_output["reasoning"] = reasoning_text
+
             llm_step: dict[str, Any] = {
                 "seq": seq,
                 "kind": "llm",
                 "status": "completed",
                 "input": _step_input(messages[-1]),
-                "output": {
-                    "content": resp.content,
-                    "tool_calls": _redact_tool_calls(resp.tool_calls),
-                },
+                "output": llm_output,
                 "cost_cents": resp.cost_cents,
                 "duration_ms": duration_ms,
             }
+            await save_step(llm_step)
             await publish_event(
                 {
-                    "type": "step_new",
-                    "step": {"seq": seq, "kind": "llm", "status": "running"},
+                    "type": "step_update",
+                    "step": {**llm_step, "created_at": llm_created_at},
                 }
             )
-            await save_step(llm_step)
-            await publish_event({"type": "step_update", "step": llm_step})
 
             # 6. needs_input 挂起（FR-021）
             if resp.needs_input:
@@ -506,6 +602,23 @@ class ReActRunner:
         for tc in resp.tool_calls:
             seq += 1
             tool_started = time.monotonic()
+            tool_created_at = datetime.now(UTC).isoformat()
+            # 在真正执行工具前立即推送 running 步骤，前端实时感知当前正在调用哪个工具
+            await publish_event(
+                {
+                    "type": "step_new",
+                    "step": {
+                        "id": f"pending-tool-{seq}",
+                        "seq": seq,
+                        "kind": "tool",
+                        "status": "running",
+                        "tool_name": tc.name,
+                        "duration_ms": 0,
+                        "cost_cents": 0,
+                        "created_at": tool_created_at,
+                    },
+                }
+            )
             executor = self.executors.get(tc.name)
             if (
                 executor is not None
@@ -726,12 +839,6 @@ class ReActRunner:
                 "cost_cents": 0,
                 "duration_ms": tool_duration_ms,
             }
-            await publish_event(
-                {
-                    "type": "step_new",
-                    "step": {"seq": seq, "kind": "tool", "status": "running"},
-                }
-            )
             await save_step(tool_step)
             if sandbox_payload is not None and self.on_sandbox_result is not None:
                 await self.on_sandbox_result(
@@ -746,7 +853,12 @@ class ReActRunner:
                         "duration_ms": tool_duration_ms,
                     }
                 )
-            await publish_event({"type": "step_update", "step": tool_step})
+            await publish_event(
+                {
+                    "type": "step_update",
+                    "step": {**tool_step, "created_at": tool_created_at},
+                }
+            )
             if external_failure is not None:
                 if external_failure.category == "policy_denied":
                     await publish_event(

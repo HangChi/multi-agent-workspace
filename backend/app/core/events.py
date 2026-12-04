@@ -20,12 +20,17 @@ from app.core.redis import get_redis
 logger = structlog.get_logger(__name__)
 
 _run_event_prefix = "run:"
+_run_live_prefix = "run:live:"
 _request_event_prefix = "request:"
 _user_event_prefix = "user:"
 
 
 def channel_for_run(run_id: str) -> str:
     return f"{_run_event_prefix}{run_id}"
+
+
+def live_key_for_run(run_id: str) -> str:
+    return f"{_run_live_prefix}{run_id}"
 
 
 def channel_for_request(request_id: str) -> str:
@@ -76,6 +81,39 @@ async def publish_user_notification(user_id: str, payload: dict[str, Any]) -> No
             user_id=user_id[:8],
             error=type(exc).__name__,
         )
+
+
+async def get_run_live_snapshot(run_id: str) -> dict[str, Any] | None:
+    """读取运行期短期流式快照（中途进入详情页或重连时补齐正在进行的步骤与已输出增量）。"""
+    try:
+        raw = await _redis_client().hgetall(live_key_for_run(run_id))
+    except Exception:  # noqa: BLE001 - 快照属增强体验，故障不阻断 WS 握手
+        return None
+    if not raw:
+        return None
+
+    steps: list[dict[str, Any]] = []
+    streams: dict[str, dict[str, str]] = {}
+    for field_key, value in raw.items():
+        key_str = field_key.decode() if isinstance(field_key, bytes) else str(field_key)
+        val_str = value.decode() if isinstance(value, bytes) else str(value)
+        if key_str.startswith("step:"):
+            try:
+                parsed = json.loads(val_str)
+                if isinstance(parsed, dict) and isinstance(parsed.get("seq"), int):
+                    steps.append(parsed)
+            except json.JSONDecodeError:
+                continue
+        elif key_str.startswith("stream:"):
+            parts = key_str.split(":", 2)
+            if len(parts) == 3:
+                _, seq_str, channel = parts
+                streams.setdefault(seq_str, {})[channel] = val_str
+
+    if not steps and not streams:
+        return None
+    steps.sort(key=lambda item: item["seq"])
+    return {"steps": steps, "streams": streams}
 
 
 async def redis_ping() -> bool:

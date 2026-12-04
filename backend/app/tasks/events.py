@@ -24,6 +24,9 @@ from app.core.config import settings
 logger = structlog.get_logger(__name__)
 
 _run_event_prefix = "run:"
+_run_live_prefix = "run:live:"
+_LIVE_TTL_SECONDS = 600
+_LIVE_STREAM_MAX_CHARS = 24576
 
 _client: redis.Redis | None = None
 
@@ -31,6 +34,11 @@ _client: redis.Redis | None = None
 def channel_for_run(run_id: str) -> str:
     """频道名：必须与 API 侧订阅方（app.core.events）保持一致。"""
     return f"{_run_event_prefix}{run_id}"
+
+
+def live_key_for_run(run_id: str) -> str:
+    """短期实时快照 Hash：供中途打开运行详情页或重连后的客户端立即补齐当前流式缓冲。"""
+    return f"{_run_live_prefix}{run_id}"
 
 
 def _redis_client() -> redis.Redis:
@@ -195,10 +203,82 @@ def egress_denied(
     )
 
 
+def _truncate_step_payload(value: Any, max_chars: int = 4096) -> Any:
+    """限制缓存到 Redis 短期快照中的步骤摘要体积，避免大段工具输出撑大内存。"""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value[:max_chars] + ("…" if len(value) > max_chars else "")
+    try:
+        serialized = json.dumps(value, ensure_ascii=False)
+    except (TypeError, ValueError):
+        text = str(value)
+        return text[:max_chars]
+    if len(serialized) <= max_chars:
+        return value
+    if isinstance(value, dict):
+        compact: dict[str, Any] = {}
+        for k, v in value.items():
+            if isinstance(v, str):
+                compact[k] = v[: max_chars // 2] + ("…" if len(v) > max_chars // 2 else "")
+            else:
+                compact[k] = v
+        return compact
+    return serialized[:max_chars] + "…"
+
+
+def _record_live_state(client: Any, run_id: str, payload: dict[str, Any]) -> None:
+    """把进行中的步骤与流式增量顺带写入短期 Hash（兼容只实现 publish 的单测假对象）。"""
+    if not (
+        hasattr(client, "hset")
+        and hasattr(client, "hget")
+        and hasattr(client, "expire")
+    ):
+        return
+    event_type = payload.get("type")
+    key = live_key_for_run(run_id)
+    if event_type == "llm_delta":
+        seq = payload.get("seq")
+        channel = payload.get("channel") or "content"
+        delta = payload.get("delta")
+        if seq is None or not isinstance(delta, str) or not delta:
+            return
+        field_name = f"stream:{seq}:{channel}"
+        current = client.hget(key, field_name) or ""
+        if len(current) < _LIVE_STREAM_MAX_CHARS:
+            client.hset(key, field_name, (current + delta)[:_LIVE_STREAM_MAX_CHARS])
+            client.expire(key, _LIVE_TTL_SECONDS)
+        return
+
+    if event_type in {"step_new", "step_update"}:
+        step = payload.get("step")
+        if not isinstance(step, dict) or step.get("seq") is None:
+            return
+        seq = step["seq"]
+        snapshot_step: dict[str, Any] = {
+            "id": step.get("id") or f"live-{seq}",
+            "seq": seq,
+            "kind": step.get("kind"),
+            "status": step.get("status"),
+            "tool_name": step.get("tool_name"),
+            "duration_ms": step.get("duration_ms") or 0,
+            "cost_cents": step.get("cost_cents") or 0,
+            "created_at": step.get("created_at"),
+        }
+        if "input" in step:
+            snapshot_step["input"] = _truncate_step_payload(step.get("input"), 1200)
+        if "output" in step:
+            snapshot_step["output"] = _truncate_step_payload(step.get("output"), 4096)
+        client.hset(key, f"step:{seq}", json.dumps(snapshot_step, ensure_ascii=False))
+        client.expire(key, _LIVE_TTL_SECONDS)
+
+
 def _publish(run_id: str, payload: dict[str, Any]) -> None:
     """发布事件；Redis 抖动不抛出（Worker 不因事件失败中断执行）。"""
     try:
-        _redis_client().publish(
+        client = _redis_client()
+        _record_live_state(client, run_id, payload)
+        client.publish(
             channel_for_run(run_id), json.dumps(payload, ensure_ascii=False)
         )
     except (redis.RedisError, OSError, ValueError) as exc:

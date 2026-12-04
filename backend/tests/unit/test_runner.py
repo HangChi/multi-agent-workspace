@@ -770,3 +770,69 @@ async def test_revoked_tool_disappears_from_the_next_llm_tool_list():
     assert set(first_tools) == {"tool_a", "tool_b"}
     assert "tool_a" not in after_revoke, "撤销后仍在清单里 → 模型会继续尝试调用"
     assert "tool_b" in after_revoke
+
+
+async def test_step_new_and_llm_delta_emit_before_completion():
+    """step_new(running) 必须在 LLM / 工具调用开始前推送，且流式增量实时转发。"""
+    timeline: list[str] = []
+
+    class StreamingFakeLLM:
+        def __init__(self):
+            self.turn = 0
+
+        async def chat(self, messages, *, on_chunk=None, on_reasoning_chunk=None, **kwargs):
+            self.turn += 1
+            timeline.append(f"llm_enter_{self.turn}")
+            if self.turn == 1:
+                if on_reasoning_chunk:
+                    await on_reasoning_chunk("分析需求")
+                return FakeLLMResponse(
+                    tool_calls=[FakeToolCall("web_search", {"query": "x"})],
+                    cost_cents=1,
+                )
+            if on_chunk:
+                await on_chunk("第一段")
+                await on_chunk("第二段")
+            return FakeLLMResponse(content="第一段第二段", cost_cents=2)
+
+    class TrackedExecutor(FakeExecutor):
+        async def execute(self, arguments):
+            timeline.append("tool_execute")
+            return await super().execute(arguments)
+
+    runner, run, sink = _make_runner(
+        StreamingFakeLLM(),  # type: ignore[arg-type]
+        executors={"web_search": TrackedExecutor()},
+    )
+
+    async def publish_and_record(event: dict[str, Any]) -> None:
+        etype = event["type"]
+        if etype in {"step_new", "step_update"}:
+            step = event["step"]
+            timeline.append(f"{etype}:{step['kind']}:{step['status']}")
+        elif etype == "llm_delta":
+            timeline.append(f"delta:{event['channel']}:{event['delta']}")
+        await sink.publish(event)
+
+    status = await runner.run(
+        run=run,
+        request_text="流式顺序验证",
+        save_step=sink.save_step,
+        publish_event=publish_and_record,
+        set_status=sink.set_status,
+        set_cost=sink.set_cost,
+    )
+
+    assert status == RunStatus.COMPLETED.value
+    # 关键顺序：LLM 1 先发 step_new(running)，再进 chat + delta，再 step_update(completed)
+    assert timeline.index("step_new:llm:running") < timeline.index("llm_enter_1")
+    assert timeline.index("llm_enter_1") < timeline.index("delta:reasoning:分析需求")
+    assert timeline.index("delta:reasoning:分析需求") < timeline.index(
+        "step_update:llm:completed"
+    )
+    # 工具调用也必须先发 step_new(tool:running)，再真正执行 executor.execute
+    assert timeline.index("step_new:tool:running") < timeline.index("tool_execute")
+    assert timeline.index("tool_execute") < timeline.index("step_update:tool:completed")
+    # 第二轮 LLM 的流式正文分片按序到达
+    assert "delta:content:第一段" in timeline
+    assert "delta:content:第二段" in timeline

@@ -7,6 +7,7 @@
 import asyncio
 import json
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -77,9 +78,10 @@ class ToolCall:
 
 @dataclass
 class LLMResponse:
-    """归一化响应：content + tool_calls + 成本（分 / 微分）。"""
+    """归一化响应：content + reasoning + tool_calls + 成本（分 / 微分）。"""
 
     content: str = ""
+    reasoning: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     cost_cents: int = 0
     # 精确成本（1 分 = 1e6 微分）：cost_cents 是它的四舍五入结果
@@ -184,8 +186,52 @@ def _extract_needs_input(message: dict[str, Any]) -> tuple[bool, str]:
     return False, ""
 
 
+def _parse_tool_arguments(raw_args: Any) -> dict[str, Any]:
+    if isinstance(raw_args, str):
+        stripped = raw_args.strip()
+        if not stripped:
+            return {}
+        try:
+            parsed = json.loads(raw_args)
+            return parsed if isinstance(parsed, dict) else {"value": parsed}
+        except (json.JSONDecodeError, TypeError):
+            return {"raw": raw_args}
+    if isinstance(raw_args, dict):
+        return raw_args
+    return {}
+
+
+def _estimate_fallback_usage(
+    messages: list[dict[str, Any]], content: str, reasoning: str, tool_calls: list[ToolCall]
+) -> dict[str, int]:
+    """流式网关未返回 usage 时的保守 token 估算（~4 字符/token），避免成本与熔断归零。"""
+    prompt_chars = sum(len(json.dumps(m, ensure_ascii=False, default=str)) for m in messages)
+    completion_chars = len(content) + len(reasoning) + sum(
+        len(tc.name) + len(json.dumps(tc.arguments, ensure_ascii=False, default=str))
+        for tc in tool_calls
+    )
+    prompt_tokens = max(1, prompt_chars // 4)
+    completion_tokens = max(1, completion_chars // 4) if completion_chars > 0 else 0
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens,
+    }
+
+
+def _field(obj: Any, name: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+ChunkCallback = Callable[[str], Awaitable[Any]]
+_STREAM_FLUSH_INTERVAL_S = 0.04
+_STREAM_FLUSH_CHARS = 48
+
+
 class LiteLLMClient:
-    """同步/异步 chat 封装：返回归一化 LLMResponse（含成本）。"""
+    """同步/异步 chat 封装：返回归一化 LLMResponse（含成本），支持流式增量回调。"""
 
     def __init__(
         self,
@@ -210,12 +256,15 @@ class LiteLLMClient:
         tools: list[dict[str, Any]] | None = None,
         temperature: float = 0.7,
         max_tokens: int = 4096,
+        on_chunk: ChunkCallback | None = None,
+        on_reasoning_chunk: ChunkCallback | None = None,
     ) -> LLMResponse:
-        """调用 LLM，解析 tool_call + 累计成本。
+        """调用 LLM，解析 tool_call + 累计成本；传入回调时开启流式增量推送。
 
         Raises:
             LLMClientError: 连接/鉴权/限流/超时等失败（转为可读错误）
         """
+        want_stream = on_chunk is not None or on_reasoning_chunk is not None
         kwargs: dict[str, Any] = {
             "model": litellm_model_name(self.model, self.base_url),
             "messages": messages,
@@ -234,12 +283,52 @@ class LiteLLMClient:
             kwargs["tools"] = tools
 
         started = time.perf_counter()
+        deadline = self.timeout_seconds + 15
         try:
-            # 硬上限：SDK 的分阶段超时偶尔会有偏差，这里再兜一层
-            response = await asyncio.wait_for(
-                litellm.acompletion(**kwargs),
-                timeout=self.timeout_seconds + 15,
-            )
+            if want_stream:
+                stream_kwargs = {
+                    **kwargs,
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
+                }
+                try:
+                    response = await asyncio.wait_for(
+                        litellm.acompletion(**stream_kwargs),
+                        timeout=deadline,
+                    )
+                except Exception as stream_opt_exc:
+                    # 部分兼容网关不支持 stream_options，降级为纯 stream=True 重试一次
+                    if "stream_options" in str(stream_opt_exc).lower():
+                        fallback_kwargs = {**kwargs, "stream": True}
+                        response = await asyncio.wait_for(
+                            litellm.acompletion(**fallback_kwargs),
+                            timeout=deadline,
+                        )
+                    else:
+                        raise
+            else:
+                # 硬上限：SDK 的分阶段超时偶尔会有偏差，这里再兜一层
+                response = await asyncio.wait_for(
+                    litellm.acompletion(**kwargs),
+                    timeout=deadline,
+                )
+
+            if hasattr(response, "__aiter__"):
+                content, reasoning, tool_calls, usage = await asyncio.wait_for(
+                    self._consume_stream(
+                        response,
+                        messages=messages,
+                        on_chunk=on_chunk,
+                        on_reasoning_chunk=on_reasoning_chunk,
+                    ),
+                    timeout=max(1.0, deadline - (time.perf_counter() - started)),
+                )
+            else:
+                content, reasoning, tool_calls, usage = self._parse_sync_response(response)
+                if reasoning and on_reasoning_chunk is not None:
+                    await on_reasoning_chunk(reasoning)
+                if content and on_chunk is not None:
+                    await on_chunk(content)
         except TimeoutError as exc:
             metrics.LLM_CALLS.inc(model=self.model, outcome="timeout")
             raise LLMClientError(
@@ -260,49 +349,143 @@ class LiteLLMClient:
 
         metrics.LLM_CALLS.inc(model=self.model, outcome="ok")
         metrics.LLM_DURATION.observe(time.perf_counter() - started, model=self.model)
-        metrics.LLM_COST.inc(
-            usage_to_cost_micros(self.model, getattr(response, "usage", None))
-            / 1_000_000,
-            model=self.model,
-        )
+        cost_micros = usage_to_cost_micros(self.model, usage)
+        metrics.LLM_COST.inc(cost_micros / 1_000_000, model=self.model)
 
-        message = response.choices[0].message
-        usage = response.usage
-
-        content = message.get("content") or ""
-        tool_calls: list[ToolCall] = []
-        for tc in message.get("tool_calls") or []:
-            # litellm 返回 ChatCompletionMessageToolCall 对象（非 dict）：
-            # function 可能是对象或 dict，arguments 可能是 dict 或 JSON 字符串
-            fn = tc.get("function") or {}
-            name = (
-                fn.get("name", "")
-                if isinstance(fn, dict)
-                else getattr(fn, "name", "") or ""
-            )
-            raw_args = (
-                fn.get("arguments")
-                if isinstance(fn, dict)
-                else getattr(fn, "arguments", "")
-            )
-            if isinstance(raw_args, str):
-                try:
-                    parsed = json.loads(raw_args)
-                except (json.JSONDecodeError, TypeError):
-                    parsed = {"raw": raw_args}
-            elif isinstance(raw_args, dict):
-                parsed = raw_args
-            else:
-                parsed = {}
-            tool_calls.append(ToolCall(name=name, arguments=parsed))
-
-        needs_input, needs_input_message = _extract_needs_input(message)
+        needs_input, needs_input_message = _extract_needs_input({"content": content})
 
         return LLMResponse(
             content=content,
+            reasoning=reasoning,
             tool_calls=tool_calls,
-            cost_cents=usage_to_cost_cents(self.model, usage),
-            cost_micros=usage_to_cost_micros(self.model, usage),
+            cost_cents=round(cost_micros / 1_000_000),
+            cost_micros=cost_micros,
             needs_input=needs_input,
             needs_input_message=needs_input_message,
         )
+
+    @staticmethod
+    def _parse_sync_response(
+        response: Any,
+    ) -> tuple[str, str, list[ToolCall], dict[str, Any] | None]:
+        message = response.choices[0].message
+        usage = getattr(response, "usage", None)
+        content = _field(message, "content") or ""
+        reasoning = (
+            _field(message, "reasoning_content")
+            or _field(message, "reasoning")
+            or ""
+        )
+        tool_calls: list[ToolCall] = []
+        for tc in _field(message, "tool_calls") or []:
+            fn = _field(tc, "function") or {}
+            name = _field(fn, "name", "") or ""
+            raw_args = _field(fn, "arguments")
+            tool_calls.append(ToolCall(name=name, arguments=_parse_tool_arguments(raw_args)))
+        return content, reasoning, tool_calls, usage
+
+    @staticmethod
+    async def _consume_stream(
+        stream: Any,
+        *,
+        messages: list[dict[str, Any]],
+        on_chunk: ChunkCallback | None,
+        on_reasoning_chunk: ChunkCallback | None,
+    ) -> tuple[str, str, list[ToolCall], dict[str, Any]]:
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        pending_content: list[str] = []
+        pending_reasoning: list[str] = []
+        pending_content_len = 0
+        pending_reasoning_len = 0
+        last_flush = time.perf_counter()
+        tool_accum: dict[int, dict[str, Any]] = {}
+        usage: dict[str, Any] | None = None
+
+        async def _flush(*, force: bool = False) -> None:
+            nonlocal pending_content_len, pending_reasoning_len, last_flush
+            now = time.perf_counter()
+            should_emit = (
+                force
+                or (now - last_flush) >= _STREAM_FLUSH_INTERVAL_S
+                or pending_content_len >= _STREAM_FLUSH_CHARS
+                or pending_reasoning_len >= _STREAM_FLUSH_CHARS
+            )
+            if not should_emit:
+                return
+            if pending_reasoning and on_reasoning_chunk is not None:
+                chunk_text = "".join(pending_reasoning)
+                pending_reasoning.clear()
+                pending_reasoning_len = 0
+                await on_reasoning_chunk(chunk_text)
+            if pending_content and on_chunk is not None:
+                chunk_text = "".join(pending_content)
+                pending_content.clear()
+                pending_content_len = 0
+                await on_chunk(chunk_text)
+            last_flush = time.perf_counter()
+
+        async for chunk in stream:
+            chunk_usage = _field(chunk, "usage")
+            if chunk_usage:
+                usage = chunk_usage
+            choices = _field(chunk, "choices") or []
+            if not choices:
+                continue
+            delta = _field(choices[0], "delta") or _field(choices[0], "message")
+            if not delta:
+                continue
+
+            r_piece = _field(delta, "reasoning_content") or _field(delta, "reasoning")
+            if isinstance(r_piece, str) and r_piece:
+                reasoning_parts.append(r_piece)
+                if on_reasoning_chunk is not None:
+                    pending_reasoning.append(r_piece)
+                    pending_reasoning_len += len(r_piece)
+
+            c_piece = _field(delta, "content")
+            if isinstance(c_piece, str) and c_piece:
+                content_parts.append(c_piece)
+                if on_chunk is not None:
+                    pending_content.append(c_piece)
+                    pending_content_len += len(c_piece)
+
+            for pos, tc in enumerate(_field(delta, "tool_calls") or []):
+                idx_raw = _field(tc, "index")
+                idx = int(idx_raw) if isinstance(idx_raw, int) else pos
+                slot = tool_accum.setdefault(idx, {"name": "", "args_parts": [], "dict_args": None})
+                fn = _field(tc, "function") or {}
+                fn_name = _field(fn, "name")
+                if isinstance(fn_name, str) and fn_name:
+                    slot["name"] += fn_name
+                fn_args = _field(fn, "arguments")
+                if isinstance(fn_args, str) and fn_args:
+                    slot["args_parts"].append(fn_args)
+                elif isinstance(fn_args, dict):
+                    slot["dict_args"] = fn_args
+
+            await _flush(force=False)
+
+        await _flush(force=True)
+
+        content = "".join(content_parts)
+        reasoning = "".join(reasoning_parts)
+        tool_calls: list[ToolCall] = []
+        for idx in sorted(tool_accum):
+            slot = tool_accum[idx]
+            raw_args = (
+                slot["dict_args"]
+                if slot["dict_args"] is not None
+                else "".join(slot["args_parts"])
+            )
+            tool_calls.append(
+                ToolCall(
+                    name=slot["name"],
+                    arguments=_parse_tool_arguments(raw_args),
+                )
+            )
+
+        if not usage:
+            usage = _estimate_fallback_usage(messages, content, reasoning, tool_calls)
+
+        return content, reasoning, tool_calls, usage

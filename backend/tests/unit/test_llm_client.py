@@ -168,3 +168,94 @@ def _async_return(value):
         return value
 
     return _inner
+
+
+def _async_stream(chunks):
+    async def _gen():
+        for chunk in chunks:
+            yield chunk
+
+    async def _inner(**kwargs):
+        assert kwargs.get("stream") is True
+        return _gen()
+
+    return _inner
+
+
+async def test_chat_streams_content_reasoning_and_tool_call_fragments(monkeypatch, client):
+    """开启流式回调时：实时吐出 reasoning/content 增量，并拼合分片的 tool_calls 参数。"""
+    chunks = [
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta={"reasoning_content": "先查一下", "content": None, "tool_calls": None}
+                )
+            ],
+            usage=None,
+        ),
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta={"reasoning_content": "年报数据。", "content": "正在检索", "tool_calls": None}
+                )
+            ],
+            usage=None,
+        ),
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta={
+                        "content": "中…",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "function": {"name": "web_", "arguments": '{"qu'},
+                            }
+                        ],
+                    }
+                )
+            ],
+            usage=None,
+        ),
+        SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta={
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "function": {"name": "search", "arguments": 'ery":"2026"}'},
+                            }
+                        ],
+                    }
+                )
+            ],
+            usage={"prompt_tokens": 20, "completion_tokens": 12, "total_tokens": 32},
+        ),
+    ]
+    monkeypatch.setattr(llm_module.litellm, "acompletion", _async_stream(chunks))
+
+    seen_content: list[str] = []
+    seen_reasoning: list[str] = []
+
+    async def on_c(text: str) -> None:
+        seen_content.append(text)
+
+    async def on_r(text: str) -> None:
+        seen_reasoning.append(text)
+
+    result = await client.chat(
+        [{"role": "user", "content": "查 2026"}],
+        on_chunk=on_c,
+        on_reasoning_chunk=on_r,
+    )
+
+    assert "".join(seen_reasoning) == "先查一下年报数据。"
+    assert "".join(seen_content) == "正在检索中…"
+    assert result.reasoning == "先查一下年报数据。"
+    assert result.content == "正在检索中…"
+    assert len(result.tool_calls) == 1
+    assert result.tool_calls[0].name == "web_search"
+    assert result.tool_calls[0].arguments == {"query": "2026"}
+    assert result.cost_micros > 0

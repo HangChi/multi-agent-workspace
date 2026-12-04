@@ -32,6 +32,7 @@ from sqlalchemy.pool import NullPool
 from app.core import metrics
 from app.core.config import settings
 from app.core.events import (
+    get_run_live_snapshot,
     subscribe_request_events,
     subscribe_run_events,
     subscribe_user_notifications,
@@ -240,6 +241,9 @@ async def ws_run_events(websocket: WebSocket, run_id: str) -> None:
     try:
         await asyncio.wait_for(ready.wait(), timeout=5)
         await send({"type": "ready"})
+        snapshot = await get_run_live_snapshot(run_id)
+        if snapshot:
+            await send({"type": "stream_snapshot", **snapshot})
     except TimeoutError:  # 3.11+ asyncio.TimeoutError 即内置 TimeoutError
         logger.warning("ws_subscribe_slow", run_id=run_id[:8])
 
