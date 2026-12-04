@@ -29,6 +29,10 @@ export interface RunStep {
   duration_ms: number
   cost_cents: number
   created_at: string
+  /** WS step_update / stream_snapshot 实时附带的脱敏输入摘要（轮询 GET 不返回大字段） */
+  input?: unknown
+  /** WS step_update / stream_snapshot 实时附带的输出摘要（content / reasoning / tool_calls 等） */
+  output?: Record<string, unknown> | null
 }
 
 export interface RunArtifact {
