@@ -266,6 +266,7 @@ class ReActRunner:
         should_abort: Callable[[], Awaitable[bool]] | None = None,
         initial_seq: int = 0,
         user_content: str | list[dict[str, Any]] | None = None,
+        prior_turns: list[dict[str, Any]] | None = None,
     ) -> str:
         """执行一次 ReAct 循环，返回最终状态字符串。
 
@@ -331,6 +332,16 @@ class ReActRunner:
                 "content": user_content if user_content is not None else request_text,
             },
         ]
+        # 030：已完成 Run 多轮追问续跑时按序还原前序对话轮次（assistant 回答 + user 追问）
+        for turn in prior_turns or []:
+            role = turn.get("role")
+            turn_content = turn.get("content")
+            if (
+                role in {"assistant", "user"}
+                and isinstance(turn_content, str)
+                and turn_content
+            ):
+                messages.append({"role": role, "content": turn_content})
         # FR-021：needs_input 恢复时注入用户回复（追加到初始需求之后）
         for reply in extra_user_messages or []:
             messages.append({"role": "user", "content": reply})
@@ -582,7 +593,27 @@ class ReActRunner:
             await save_step(final_step)
             await publish_event({"type": "step_update", "step": final_step})
 
-            run.result = {"answer": resp.content}
+            if prior_turns:
+                now_iso = datetime.now(UTC).isoformat()
+                merged_turns: list[dict[str, Any]] = list(prior_turns)
+                for reply in extra_user_messages or []:
+                    if reply:
+                        merged_turns.append(
+                            {"role": "user", "content": reply, "at": now_iso}
+                        )
+                merged_turns.append(
+                    {"role": "assistant", "content": resp.content, "at": now_iso}
+                )
+                existing_result = (
+                    dict(run.result) if isinstance(run.result, dict) else {}
+                )
+                run.result = {
+                    **existing_result,
+                    "answer": resp.content,
+                    "turns": merged_turns,
+                }
+            else:
+                run.result = {"answer": resp.content}
             await _settle(
                 RunStatus.COMPLETED,
                 event_type="run_completed",

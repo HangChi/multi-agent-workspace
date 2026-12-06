@@ -44,6 +44,25 @@ export interface RunArtifact {
   created_at: string
 }
 
+export type ArtifactPreviewKind = 'markdown' | 'csv' | 'json' | 'text' | 'image' | 'unsupported'
+
+export interface ArtifactPreview {
+  kind: ArtifactPreviewKind
+  filename: string
+  mime_type: string | null
+  size_bytes: number
+  content: string | null
+  data_url: string | null
+  truncated: boolean
+  message: string | null
+}
+
+export interface RunTurn {
+  role: 'assistant' | 'user'
+  content: string
+  at?: string
+}
+
 export interface RunExecution {
   id: string
   step_seq: number
@@ -333,6 +352,29 @@ export async function replyRun(id: string, message: string): Promise<{ status: s
   const { data } = await apiClient.post<{ status: string }>(`/runs/${id}/reply`, {
     message,
   })
+  return data
+}
+
+/** 已完成运行继续追问续跑（030：200 running，保留前序对话与步骤）。 */
+export async function followupRun(
+  id: string,
+  message: string
+): Promise<{ status: string; turns?: number }> {
+  const { data } = await apiClient.post<{ status: string; turns?: number }>(
+    `/runs/${id}/followup`,
+    { message }
+  )
+  return data
+}
+
+/** 受界读取制品在线预览数据（030）。 */
+export async function fetchArtifactPreview(
+  runId: string,
+  artifactId: string
+): Promise<ArtifactPreview> {
+  const { data } = await apiClient.get<ArtifactPreview>(
+    `/runs/${runId}/artifacts/${artifactId}/preview`
+  )
   return data
 }
 

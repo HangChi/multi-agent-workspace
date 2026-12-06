@@ -10,9 +10,11 @@
 T074：run_cancel / run_retry / run_reply 审计挂接（detail 含 from_status）。
 """
 
+import logging
 import uuid
 from collections import Counter
-from typing import Annotated
+from datetime import UTC, datetime
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -31,15 +33,23 @@ from app.models.run import Run
 from app.models.sandbox_execution import SandboxExecution
 from app.models.step import Step
 from app.orchestrator.state_machine import RunStatus, transition
-from app.schemas.run import RunOut, RunReplyIn, RunSummaryList, RunSummaryOut
+from app.schemas.run import (
+    ArtifactPreviewOut,
+    RunOut,
+    RunReplyIn,
+    RunSummaryList,
+    RunSummaryOut,
+)
 from app.schemas.sandbox import EgressAccessList, ExecutionDetail, ExecutionSummary
 from app.services import artifact_service, project_member_service, request_service
 from app.services.assignment_service import _enqueue
 from app.services.external_invocation_service import list_run_invocations
 from app.services.request_service import settle_request_status
 from app.services.sandbox_service import execution_artifact_truncation
+from app.tasks import events as run_events
 
 router = APIRouter(prefix="/runs", tags=["runs"])
+logger = logging.getLogger(__name__)
 
 
 def _validate_uuid_param(raw: str, label: str) -> str:
@@ -492,6 +502,121 @@ async def reply_run(
     # 回复后重新入队（FR-021）：needs_input → running 后必须让 Worker 继续执行
     _enqueue([run.id])
     return {"status": "running"}
+
+
+def prepare_followup_turns(run: Any, raw_message: str) -> dict[str, Any]:
+    """校验已完成 Run 的追问前置条件，并将首轮回答与本次用户追问归档进 `result.turns`。"""
+    if run.status != "completed":
+        raise _conflict("仅已完成的运行可继续追问")
+    if run.assignee_type == "group" and run.strategy in {"fan_out", "pipeline"}:
+        raise _conflict("编排组汇总运行不支持直接追问，请进入具体子运行追问")
+    message = raw_message.strip()
+    if not message:
+        raise _conflict("追问内容不能为空")
+
+    existing_result: dict[str, Any] = (
+        dict(run.result) if isinstance(run.result, dict) else {}
+    )
+    turns = list(existing_result.get("turns") or [])
+    if (
+        not turns
+        and isinstance(existing_result.get("answer"), str)
+        and existing_result["answer"].strip()
+    ):
+        finished_at = getattr(run, "finished_at", None)
+        seed_at = (
+            finished_at.isoformat()
+            if isinstance(finished_at, datetime)
+            else datetime.now(UTC).isoformat()
+        )
+        turns.append(
+            {
+                "role": "assistant",
+                "content": existing_result["answer"],
+                "at": seed_at,
+            }
+        )
+
+    turns.append(
+        {
+            "role": "user",
+            "content": message,
+            "at": datetime.now(UTC).isoformat(),
+        }
+    )
+    return {**existing_result, "turns": turns}
+
+
+@router.post("/{run_id}/followup")
+async def followup_run(
+    run_id: ResourceId, payload: RunReplyIn, _m: MemberUser, user: CurrentUser, db: DB
+):
+    """已完成运行继续追问续跑（030）：保留历史步骤/制品/累计成本并携带前序对话进入下一轮。"""
+    run = await _get_owned_run(db, run_id, user, require_write=True, for_update=True)
+    updated_result = prepare_followup_turns(run, payload.message)
+    message = payload.message.strip()
+
+    run.result = updated_result
+    run.error = None
+    run.finished_at = None
+    transition(run, RunStatus.RUNNING, force=True)
+
+    request = await db.get(Request, run.request_id)
+    if request is not None and request.status == "completed":
+        request.status = "running"
+
+    await write_audit(
+        db,
+        user_id=user.id,
+        action="run_followup",
+        target_type="run",
+        target_id=run.id,
+        detail={
+            "from_status": "completed",
+            "message": message,
+            "turn_count": len(updated_result["turns"]),
+        },
+    )
+    await db.commit()
+    try:
+        run_events.status_change(run.id, "running")
+        run_events.log_line(run.id, f"收到追问，继续执行：{message[:80]}")
+    except Exception as exc:  # noqa: BLE001 - Redis 实时通知异常不阻断入队
+        logger.warning("followup_event_publish_failed: %s", exc)
+    _enqueue([run.id])
+    return {"status": "running", "turns": len(updated_result["turns"])}
+
+
+@router.get(
+    "/{run_id}/artifacts/{artifact_id}/preview", response_model=ArtifactPreviewOut
+)
+async def preview_artifact(
+    run_id: ResourceId,
+    artifact_id: ResourceId,
+    user: CurrentUser,
+    db: DB,
+):
+    """受界制品在线预览（030）：鉴权校验后返回安全的文本片段或光栅图 data URI。"""
+    run = await _get_owned_run(db, run_id, user)
+    artifact = await db.get(Artifact, artifact_id)
+    if artifact is None or artifact.run_id != run.id:
+        raise_for_missing("artifact")
+    preview = await artifact_service.read_artifact_preview_async(
+        object_key=artifact.object_key,
+        filename=artifact.filename,
+        mime_type=artifact.mime_type,
+        size_bytes=artifact.size_bytes,
+    )
+    return ArtifactPreviewOut(
+        kind=preview.kind,
+        filename=preview.filename,
+        mime_type=preview.mime_type,
+        size_bytes=preview.size_bytes,
+        content=preview.content,
+        data_url=preview.data_url,
+        truncated=preview.truncated,
+        message=preview.message,
+    )
 
 
 @router.get("/{run_id}/artifacts/{artifact_id}", response_class=RedirectResponse)

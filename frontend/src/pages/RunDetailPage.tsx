@@ -12,6 +12,8 @@ import * as api from '../api/endpoints'
 import { dictKeys } from '../api/queryKeys'
 import { extractError } from '../api/client'
 import { FormattedOutput } from '../components/run/FormattedOutput'
+import { ArtifactPreviewPanel } from '../components/run/ArtifactPreviewPanel'
+import { isPreviewableArtifact } from '../components/run/artifactPreviewUtils'
 import { StepList, type StepStreamBuffer } from '../components/run/StepList'
 import { ExecutionCard } from '../components/run/ExecutionCard'
 import { ExternalToolInvocationCard } from '../components/run/ExternalToolInvocationCard'
@@ -144,6 +146,9 @@ export function RunDetailPage() {
   const [replyMessage, setReplyMessage] = useState('')
   const [needsInputPrompt, setNeedsInputPrompt] = useState<string | null>(null)
   const [replying, setReplying] = useState(false)
+  const [followupMessage, setFollowupMessage] = useState('')
+  const [followingUp, setFollowingUp] = useState(false)
+  const [previewArtifactId, setPreviewArtifactId] = useState<string | null>(null)
   const [acting, setActing] = useState<'cancel' | 'retry' | null>(null)
   const [logs, setLogs] = useState<{ line: string; level: string; at: string }[]>([])
   const [streams, setStreams] = useState<Record<number, StepStreamBuffer>>({})
@@ -168,6 +173,8 @@ export function RunDetailPage() {
     setStreams({})
     setSelectedSeq(null)
     setReplyMessage('')
+    setFollowupMessage('')
+    setPreviewArtifactId(null)
     setNeedsInputPrompt(null)
     setRequestMeta(null)
     setActiveTab('output')
@@ -627,6 +634,54 @@ export function RunDetailPage() {
     }
   }
 
+  const handleFollowup = async () => {
+    const msg = followupMessage.trim()
+    if (!runId || !msg) return
+    setActionError(null)
+    setFollowingUp(true)
+    try {
+      await api.followupRun(runId, msg)
+      setFollowupMessage('')
+      setSelectedSeq(null)
+      setActiveTab('output')
+      autoFollowRef.current = true
+      setRun((prev) => {
+        if (!prev) return prev
+        const prevResult = prev.result ?? {}
+        const existingTurns = Array.isArray(prevResult.turns)
+          ? [...(prevResult.turns as api.RunTurn[])]
+          : []
+        if (
+          existingTurns.length === 0 &&
+          typeof prevResult.answer === 'string' &&
+          prevResult.answer.trim()
+        ) {
+          existingTurns.push({
+            role: 'assistant',
+            content: prevResult.answer,
+            at: prev.finished_at ?? new Date().toISOString(),
+          })
+        }
+        existingTurns.push({ role: 'user', content: msg, at: new Date().toISOString() })
+        return {
+          ...prev,
+          status: 'running',
+          error: null,
+          finished_at: null,
+          result: { ...prevResult, turns: existingTurns },
+        }
+      })
+      reconnect()
+      void qc.invalidateQueries({ queryKey: ['runs'] })
+      void qc.invalidateQueries({ queryKey: ['requests'] })
+      toast.success('追问已发送，Agent 继续执行')
+    } catch (e) {
+      setActionError(extractError(e))
+    } finally {
+      setFollowingUp(false)
+    }
+  }
+
   const copyText = async (text: string, label: string) => {
     try {
       await window.navigator.clipboard.writeText(text)
@@ -713,6 +768,23 @@ export function RunDetailPage() {
   const inspectedStep =
     selectedSeq !== null ? (run.steps.find((s) => s.seq === selectedSeq) ?? null) : null
   const finalAnswer = extractResultAnswer(run.result)
+  const conversationTurns: api.RunTurn[] = Array.isArray(run.result?.turns)
+    ? (run.result.turns as unknown[]).filter(
+        (t): t is api.RunTurn =>
+          Boolean(t) &&
+          typeof t === 'object' &&
+          ((t as { role?: unknown }).role === 'assistant' ||
+            (t as { role?: unknown }).role === 'user') &&
+          typeof (t as { content?: unknown }).content === 'string' &&
+          Boolean((t as { content: string }).content.trim())
+      )
+    : []
+  const canFollowup =
+    run.status === 'completed' &&
+    !(run.assignee_type === 'group' && (run.strategy === 'fan_out' || run.strategy === 'pipeline'))
+  const lastFinalSeq = run.steps
+    .filter((s) => s.kind === 'final')
+    .reduce((max, s) => Math.max(max, s.seq), 0)
 
   const traceEntries = run.steps
     .filter((s) => s.kind !== 'final')
@@ -732,6 +804,10 @@ export function RunDetailPage() {
       const toolCalls = Array.isArray(step.output?.tool_calls) ? step.output?.tool_calls : []
       return { step, content, reasoning, toolCalls }
     })
+  const liveTraceEntries =
+    conversationTurns.length > 0
+      ? traceEntries.filter((e) => e.step.seq > lastFinalSeq)
+      : traceEntries
 
   const latestCopyableOutput =
     finalAnswer ??
@@ -1340,103 +1416,181 @@ export function RunDetailPage() {
               ) : (
                 <div className="max-w-3xl space-y-5">
                   {!terminal ? (
-                    traceEntries.length === 0 ? (
-                      <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
-                        <span className="flex h-9 w-9 items-center justify-center rounded-full bg-signal-soft ring-1 ring-inset ring-signal/40">
-                          <span className="h-2 w-2 rounded-full bg-signal signal-breathe" />
-                        </span>
-                        <p className="text-sm font-medium text-ink">
-                          {run.status === 'queued'
-                            ? '已进入调度队列，等待执行器接管…'
-                            : '已建立实时连接，等待模型首字输出…'}
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="space-y-4">
-                        {traceEntries.map(({ step, content, reasoning, toolCalls }) => (
-                          <div key={step.seq} className="space-y-2.5">
-                            {step.kind === 'llm' && (
-                              <>
-                                {reasoning && (
-                                  <div className="rounded-lg border-l-2 border-accent/55 bg-surface-muted/65 px-3.5 py-2.5">
-                                    <div className="mb-1 flex items-center gap-1.5 font-mono text-[11px] font-medium text-ink-muted">
-                                      <Icon name="sparkles" className="h-3 w-3 text-accent" />
-                                      <span>#{step.seq} 思考过程</span>
-                                    </div>
-                                    <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-ink-muted">
-                                      {reasoning}
-                                      {step.status === 'running' && !content && (
-                                        <span className="ml-0.5 inline-block h-3 w-1.5 translate-y-[1px] bg-accent animate-pulse" />
-                                      )}
-                                    </p>
+                    <div className="space-y-4">
+                      {conversationTurns.length > 0 && (
+                        <div className="space-y-4 border-b border-line-subtle pb-4">
+                          {conversationTurns.map((turn, idx) =>
+                            turn.role === 'user' ? (
+                              <div key={idx} className="flex justify-end">
+                                <div className="max-w-[85%] rounded-xl border border-brand-200/70 bg-brand-50/75 px-3.5 py-2.5 text-sm text-ink dark:border-brand-500/30 dark:bg-brand-500/15">
+                                  <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-accent">
+                                    <Icon name="user" className="h-3 w-3" />
+                                    <span>追问</span>
                                   </div>
-                                )}
-
-                                {content ? (
-                                  <FormattedOutput
-                                    content={content}
-                                    streaming={step.status === 'running'}
-                                  />
-                                ) : step.status === 'running' && !reasoning ? (
-                                  <div className="flex items-center gap-2 py-1 text-xs text-ink-muted">
-                                    <span className="h-2 w-2 rounded-full bg-signal signal-breathe" />
-                                    <span>正在生成内容…</span>
-                                  </div>
-                                ) : null}
-
-                                {toolCalls.length > 0 && !content && (
-                                  <div className="inline-flex items-center gap-1.5 rounded-md bg-surface-muted px-2.5 py-1 font-mono text-xs text-ink-soft">
-                                    <Icon name="zap" className="h-3.5 w-3.5 text-accent" />
-                                    规划调用工具：
-                                    {toolCalls
-                                      .map((tc) =>
-                                        tc && typeof tc === 'object' && 'name' in tc
-                                          ? String((tc as { name?: unknown }).name)
-                                          : 'tool'
-                                      )
-                                      .join(', ')}
-                                  </div>
-                                )}
-                              </>
-                            )}
-
-                            {step.kind === 'tool' && (
+                                  <p className="whitespace-pre-wrap break-words">{turn.content}</p>
+                                </div>
+                              </div>
+                            ) : (
                               <div
-                                className={cn(
-                                  'inline-flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs',
-                                  step.status === 'running'
-                                    ? 'border-signal/50 bg-signal-soft/30 text-signal-ink'
-                                    : step.status === 'failed'
-                                      ? 'border-rose-200 bg-rose-50/70 text-rose-700 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-300'
-                                      : 'border-line-subtle bg-surface-muted/55 text-ink-soft'
-                                )}
+                                key={idx}
+                                className="rounded-xl border border-line-subtle bg-surface-muted/35 p-4"
                               >
-                                {step.status === 'running' ? (
-                                  <span className="h-1.5 w-1.5 rounded-full bg-signal signal-breathe" />
-                                ) : (
-                                  <Icon
-                                    name={step.status === 'failed' ? 'alert-circle' : 'zap'}
-                                    className="h-3.5 w-3.5 text-accent"
-                                  />
-                                )}
-                                <span>{step.status === 'running' ? '正在执行' : '已调用'}</span>
-                                <code className="font-mono text-[11px] font-medium text-accent">
-                                  {step.tool_name ?? 'tool'}
-                                </code>
-                                {step.duration_ms > 0 && (
-                                  <span className="font-mono text-[11px] text-ink-faint">
-                                    ·{' '}
-                                    {step.duration_ms < 1000
-                                      ? `${step.duration_ms}ms`
-                                      : `${(step.duration_ms / 1000).toFixed(1)}s`}
-                                  </span>
-                                )}
+                                <FormattedOutput content={turn.content} />
+                              </div>
+                            )
+                          )}
+                        </div>
+                      )}
+
+                      {liveTraceEntries.length === 0 ? (
+                        <div className="flex flex-col items-center justify-center gap-2 py-12 text-center">
+                          <span className="flex h-9 w-9 items-center justify-center rounded-full bg-signal-soft ring-1 ring-inset ring-signal/40">
+                            <span className="h-2 w-2 rounded-full bg-signal signal-breathe" />
+                          </span>
+                          <p className="text-sm font-medium text-ink">
+                            {run.status === 'queued'
+                              ? '已进入调度队列，等待执行器接管…'
+                              : '已建立实时连接，等待模型首字输出…'}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-4">
+                          {liveTraceEntries.map(({ step, content, reasoning, toolCalls }) => (
+                            <div key={step.seq} className="space-y-2.5">
+                              {step.kind === 'llm' && (
+                                <>
+                                  {reasoning && (
+                                    <div className="rounded-lg border-l-2 border-accent/55 bg-surface-muted/65 px-3.5 py-2.5">
+                                      <div className="mb-1 flex items-center gap-1.5 font-mono text-[11px] font-medium text-ink-muted">
+                                        <Icon name="sparkles" className="h-3 w-3 text-accent" />
+                                        <span>#{step.seq} 思考过程</span>
+                                      </div>
+                                      <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-ink-muted">
+                                        {reasoning}
+                                        {step.status === 'running' && !content && (
+                                          <span className="ml-0.5 inline-block h-3 w-1.5 translate-y-[1px] bg-accent animate-pulse" />
+                                        )}
+                                      </p>
+                                    </div>
+                                  )}
+
+                                  {content ? (
+                                    <FormattedOutput
+                                      content={content}
+                                      streaming={step.status === 'running'}
+                                    />
+                                  ) : step.status === 'running' && !reasoning ? (
+                                    <div className="flex items-center gap-2 py-1 text-xs text-ink-muted">
+                                      <span className="h-2 w-2 rounded-full bg-signal signal-breathe" />
+                                      <span>正在生成内容…</span>
+                                    </div>
+                                  ) : null}
+
+                                  {toolCalls.length > 0 && !content && (
+                                    <div className="inline-flex items-center gap-1.5 rounded-md bg-surface-muted px-2.5 py-1 font-mono text-xs text-ink-soft">
+                                      <Icon name="zap" className="h-3.5 w-3.5 text-accent" />
+                                      规划调用工具：
+                                      {toolCalls
+                                        .map((tc) =>
+                                          tc && typeof tc === 'object' && 'name' in tc
+                                            ? String((tc as { name?: unknown }).name)
+                                            : 'tool'
+                                        )
+                                        .join(', ')}
+                                    </div>
+                                  )}
+                                </>
+                              )}
+
+                              {step.kind === 'tool' && (
+                                <div
+                                  className={cn(
+                                    'inline-flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs',
+                                    step.status === 'running'
+                                      ? 'border-signal/50 bg-signal-soft/30 text-signal-ink'
+                                      : step.status === 'failed'
+                                        ? 'border-rose-200 bg-rose-50/70 text-rose-700 dark:border-rose-500/25 dark:bg-rose-500/10 dark:text-rose-300'
+                                        : 'border-line-subtle bg-surface-muted/55 text-ink-soft'
+                                  )}
+                                >
+                                  {step.status === 'running' ? (
+                                    <span className="h-1.5 w-1.5 rounded-full bg-signal signal-breathe" />
+                                  ) : (
+                                    <Icon
+                                      name={step.status === 'failed' ? 'alert-circle' : 'zap'}
+                                      className="h-3.5 w-3.5 text-accent"
+                                    />
+                                  )}
+                                  <span>{step.status === 'running' ? '正在执行' : '已调用'}</span>
+                                  <code className="font-mono text-[11px] font-medium text-accent">
+                                    {step.tool_name ?? 'tool'}
+                                  </code>
+                                  {step.duration_ms > 0 && (
+                                    <span className="font-mono text-[11px] text-ink-faint">
+                                      ·{' '}
+                                      {step.duration_ms < 1000
+                                        ? `${step.duration_ms}ms`
+                                        : `${(step.duration_ms / 1000).toFixed(1)}s`}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ) : conversationTurns.length > 0 ? (
+                    <div className="space-y-4">
+                      {traceEntries.some((e) => e.reasoning) && (
+                        <details className="rounded-lg border border-line-subtle bg-surface-muted/55 px-3.5 py-2">
+                          <summary className="cursor-pointer select-none text-xs font-medium text-ink-muted hover:text-ink">
+                            展开模型推理思考过程
+                          </summary>
+                          <div className="mt-2 space-y-2 border-t border-line-subtle pt-2 text-xs leading-relaxed text-ink-muted">
+                            {traceEntries
+                              .filter((e) => e.reasoning)
+                              .map((e) => (
+                                <p key={e.step.seq} className="whitespace-pre-wrap break-words">
+                                  {e.reasoning}
+                                </p>
+                              ))}
+                          </div>
+                        </details>
+                      )}
+                      {conversationTurns.map((turn, idx) => {
+                        const isLatestAssistant =
+                          turn.role === 'assistant' && idx === conversationTurns.length - 1
+                        return turn.role === 'user' ? (
+                          <div key={idx} className="flex justify-end">
+                            <div className="max-w-[85%] rounded-xl border border-brand-200/70 bg-brand-50/75 px-3.5 py-2.5 text-sm text-ink dark:border-brand-500/30 dark:bg-brand-500/15">
+                              <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-accent">
+                                <Icon name="user" className="h-3 w-3" />
+                                <span>追问</span>
+                              </div>
+                              <p className="whitespace-pre-wrap break-words">{turn.content}</p>
+                            </div>
+                          </div>
+                        ) : (
+                          <div
+                            key={idx}
+                            className={cn(
+                              isLatestAssistant
+                                ? ''
+                                : 'rounded-xl border border-line-subtle bg-surface-muted/35 p-4'
+                            )}
+                          >
+                            {!isLatestAssistant && (
+                              <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-ink-faint">
+                                <Icon name="bot" className="h-3 w-3 text-accent" />
+                                <span>前序产出</span>
                               </div>
                             )}
+                            <FormattedOutput content={turn.content} />
                           </div>
-                        ))}
-                      </div>
-                    )
+                        )
+                      })}
+                    </div>
                   ) : finalAnswer ? (
                     <div className="space-y-4">
                       {traceEntries.some((e) => e.reasoning) && (
@@ -1524,7 +1678,7 @@ export function RunDetailPage() {
                     </div>
                   )}
 
-                  {/* 制品条（仅在有文件产出时展示） */}
+                  {/* 制品条（仅在有文件产出时展示，支持页内在线预览与鉴权下载） */}
                   {run.artifacts.length > 0 && (
                     <div className="border-t border-line-subtle pt-4">
                       <div className="mb-2 flex items-center gap-2">
@@ -1532,28 +1686,57 @@ export function RunDetailPage() {
                         <Badge tone="emerald">{run.artifacts.length}</Badge>
                       </div>
                       <ul className="divide-y divide-line-subtle rounded-lg border border-line">
-                        {run.artifacts.map((art) => (
-                          <li
-                            key={art.id}
-                            className="flex items-center gap-2.5 px-3.5 py-2 hover:bg-surface-muted/50"
-                          >
-                            <Icon name="file" className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
-                            <span className="min-w-0 flex-1 truncate text-xs text-ink-soft">
-                              {art.filename}
-                            </span>
-                            <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-faint">
-                              {formatBytes(art.size_bytes)}
-                            </span>
-                            <Button
-                              size="xs"
-                              variant="secondary"
-                              leftIcon="download"
-                              onClick={() => void downloadArtifact(art.id)}
-                            >
-                              下载
-                            </Button>
-                          </li>
-                        ))}
+                        {run.artifacts.map((art) => {
+                          const canPreview = isPreviewableArtifact(art.filename, art.mime_type)
+                          const isPreviewOpen = previewArtifactId === art.id
+                          return (
+                            <li key={art.id} className="px-3.5 py-2 hover:bg-surface-muted/35">
+                              <div className="flex items-center gap-2.5">
+                                <Icon name="file" className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
+                                <span className="min-w-0 flex-1 truncate text-xs text-ink-soft">
+                                  {art.filename}
+                                </span>
+                                <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-faint">
+                                  {formatBytes(art.size_bytes)}
+                                </span>
+                                {canPreview && (
+                                  <Button
+                                    size="xs"
+                                    variant="ghost"
+                                    leftIcon={isPreviewOpen ? 'eye-off' : 'eye'}
+                                    aria-label={
+                                      isPreviewOpen
+                                        ? `收起预览 ${art.filename}`
+                                        : `预览制品 ${art.filename}`
+                                    }
+                                    onClick={() =>
+                                      setPreviewArtifactId(isPreviewOpen ? null : art.id)
+                                    }
+                                  >
+                                    {isPreviewOpen ? '收起' : '预览'}
+                                  </Button>
+                                )}
+                                <Button
+                                  size="xs"
+                                  variant="secondary"
+                                  leftIcon="download"
+                                  onClick={() => void downloadArtifact(art.id)}
+                                >
+                                  下载
+                                </Button>
+                              </div>
+                              {isPreviewOpen && (
+                                <ArtifactPreviewPanel
+                                  runId={run.id}
+                                  artifactId={art.id}
+                                  filename={art.filename}
+                                  onClose={() => setPreviewArtifactId(null)}
+                                  onDownload={() => void downloadArtifact(art.id)}
+                                />
+                              )}
+                            </li>
+                          )
+                        })}
                       </ul>
                     </div>
                   )}
@@ -1592,6 +1775,36 @@ export function RunDetailPage() {
                 </div>
               )}
             </div>
+            {canFollowup && activeTab === 'output' && !inspectedStep && (
+              <div className="shrink-0 border-t border-line-subtle bg-surface-muted/45 px-5 py-3">
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <Input
+                    value={followupMessage}
+                    onChange={(e) => setFollowupMessage(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                        e.preventDefault()
+                        void handleFollowup()
+                      }
+                    }}
+                    placeholder="基于当前产出继续追问或要求修改（按 Enter 发送）…"
+                    wrapperClassName="flex-1"
+                    aria-label="继续追问输入"
+                    disabled={followingUp}
+                  />
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    leftIcon="send"
+                    loading={followingUp}
+                    disabled={!followupMessage.trim()}
+                    onClick={() => void handleFollowup()}
+                  >
+                    发送追问
+                  </Button>
+                </div>
+              </div>
+            )}
           </section>
         </div>
       </div>

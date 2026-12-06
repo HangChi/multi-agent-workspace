@@ -13,6 +13,7 @@
 """
 
 import asyncio
+import base64
 import hashlib
 import io
 import os
@@ -484,3 +485,212 @@ async def load_request_attachments_async(
     if not attachments:
         return []
     return await asyncio.to_thread(load_request_attachments, list(attachments))
+
+
+# ---------------------------------------------------------------------------
+# 制品页内受界预览（030：避免浏览器跨源直连 MinIO CORS 与超大文件全量传输）
+# ---------------------------------------------------------------------------
+
+_PREVIEW_TEXT_MAX_BYTES = 256 * 1024
+_PREVIEW_IMAGE_MAX_BYTES = 8 * 1024 * 1024
+_RASTER_IMAGE_MIMES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+_SAFE_RASTER_MIME_SET = frozenset(_RASTER_IMAGE_MIMES.values())
+_PREVIEW_TEXT_EXTS = frozenset(
+    {
+        ".txt",
+        ".log",
+        ".py",
+        ".sh",
+        ".sql",
+        ".yaml",
+        ".yml",
+        ".xml",
+        ".html",
+        ".htm",
+        ".svg",
+        ".css",
+        ".js",
+        ".ts",
+        ".tsx",
+        ".ini",
+        ".toml",
+        ".cfg",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ArtifactPreview:
+    """单份制品的受界在线预览数据。"""
+
+    kind: str
+    filename: str
+    mime_type: str | None
+    size_bytes: int
+    content: str | None = None
+    data_url: str | None = None
+    truncated: bool = False
+    message: str | None = None
+
+
+def classify_artifact_preview_kind(filename: str, mime_type: str | None) -> str:
+    """根据扩展名与 MIME 判定安全的页内预览类型（SVG/HTML 强制按源码文本预览，杜绝 XSS）。"""
+    _, ext = os.path.splitext(filename.lower())
+    lowered_mime = (mime_type or "").lower().split(";", 1)[0].strip()
+
+    # SVG / HTML 绝不走富媒体渲染，统一降级为纯文本源码查看
+    if ext in {".svg", ".html", ".htm"} or lowered_mime in {
+        "image/svg+xml",
+        "text/html",
+    }:
+        return "text"
+
+    if lowered_mime in _SAFE_RASTER_MIME_SET or (
+        ext in _RASTER_IMAGE_MIMES and lowered_mime in {"", "application/octet-stream"}
+    ):
+        return "image"
+
+    if ext in {".md", ".markdown"} or lowered_mime == "text/markdown":
+        return "markdown"
+
+    if ext in {".csv", ".tsv"} or lowered_mime in {
+        "text/csv",
+        "application/csv",
+        "text/tab-separated-values",
+    }:
+        return "csv"
+
+    if ext in {".json", ".jsonl"} or lowered_mime == "application/json":
+        return "json"
+
+    if (
+        ext in _PREVIEW_TEXT_EXTS
+        or lowered_mime.startswith("text/")
+        or lowered_mime
+        in {
+            "application/xml",
+            "application/javascript",
+            "application/x-yaml",
+            "application/yaml",
+            "application/sql",
+        }
+    ):
+        return "text"
+
+    return "unsupported"
+
+
+def read_artifact_preview(
+    *,
+    object_key: str,
+    filename: str,
+    mime_type: str | None,
+    size_bytes: int,
+) -> ArtifactPreview:
+    """从对象存储受界读取制品内容用于在线预览。"""
+    kind = classify_artifact_preview_kind(filename, mime_type)
+    if kind == "unsupported":
+        return ArtifactPreview(
+            kind="unsupported",
+            filename=filename,
+            mime_type=mime_type,
+            size_bytes=size_bytes,
+            message="该文件格式暂不支持页内预览，请点击下载查看。",
+        )
+
+    if kind == "image" and size_bytes > _PREVIEW_IMAGE_MAX_BYTES:
+        return ArtifactPreview(
+            kind="unsupported",
+            filename=filename,
+            mime_type=mime_type,
+            size_bytes=size_bytes,
+            message="图片超过 8MB 在线预览上限，请下载原图查看。",
+        )
+
+    read_limit = (
+        _PREVIEW_IMAGE_MAX_BYTES if kind == "image" else _PREVIEW_TEXT_MAX_BYTES
+    )
+    resp: Any = None
+    try:
+        resp = _minio_client().get_object(settings.minio_bucket, object_key)
+        raw = resp.read(read_limit + 1)
+    except S3Error as exc:
+        raise AppError("NOT_FOUND", "制品对象不存在") from exc
+    finally:
+        if resp is not None:
+            try:
+                resp.close()
+            finally:
+                resp.release_conn()
+
+    if kind == "image":
+        if len(raw) > _PREVIEW_IMAGE_MAX_BYTES:
+            return ArtifactPreview(
+                kind="unsupported",
+                filename=filename,
+                mime_type=mime_type,
+                size_bytes=size_bytes,
+                message="图片超过 8MB 在线预览上限，请下载原图查看。",
+            )
+        _, ext = os.path.splitext(filename.lower())
+        lowered_mime = (mime_type or "").lower().split(";", 1)[0].strip()
+        safe_mime = (
+            lowered_mime
+            if lowered_mime in _SAFE_RASTER_MIME_SET
+            else _RASTER_IMAGE_MIMES.get(ext, "image/png")
+        )
+        encoded = base64.b64encode(raw).decode("ascii")
+        return ArtifactPreview(
+            kind="image",
+            filename=filename,
+            mime_type=safe_mime,
+            size_bytes=size_bytes or len(raw),
+            data_url=f"data:{safe_mime};base64,{encoded}",
+            truncated=False,
+        )
+
+    truncated = len(raw) > _PREVIEW_TEXT_MAX_BYTES
+    chunk = raw[:_PREVIEW_TEXT_MAX_BYTES]
+    if b"\x00" in chunk[:4096]:
+        return ArtifactPreview(
+            kind="unsupported",
+            filename=filename,
+            mime_type=mime_type,
+            size_bytes=size_bytes,
+            message="检测到二进制内容，请下载文件后查看。",
+        )
+    decoded = chunk.decode("utf-8", errors="replace")
+    return ArtifactPreview(
+        kind=kind,
+        filename=filename,
+        mime_type=mime_type,
+        size_bytes=size_bytes or len(raw),
+        content=decoded,
+        truncated=truncated,
+        message="文件较大，当前仅展示前 256 KB 预览内容；如需全量数据请下载原文件。"
+        if truncated
+        else None,
+    )
+
+
+async def read_artifact_preview_async(
+    *,
+    object_key: str,
+    filename: str,
+    mime_type: str | None,
+    size_bytes: int,
+) -> ArtifactPreview:
+    """异步包装：在线程池中读取受界预览。"""
+    return await asyncio.to_thread(
+        read_artifact_preview,
+        object_key=object_key,
+        filename=filename,
+        mime_type=mime_type,
+        size_bytes=size_bytes,
+    )

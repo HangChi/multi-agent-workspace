@@ -51,6 +51,19 @@ class ArtifactOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ArtifactPreviewOut(BaseModel):
+    """制品在线预览载荷（030：受界文本或安全光栅图片 data URI）。"""
+
+    kind: str
+    filename: str
+    mime_type: str | None = None
+    size_bytes: int
+    content: str | None = None
+    data_url: str | None = None
+    truncated: bool = False
+    message: str | None = None
+
+
 class ExternalToolInvocationOut(BaseModel):
     id: str
     step_id: str | None = None

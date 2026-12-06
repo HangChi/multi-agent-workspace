@@ -14,6 +14,8 @@ import { Button } from '../ui/Button'
 import { Card } from '../ui/Card'
 import { ToastContext } from '../ui/useToast'
 import { formatBytes } from '../../utils/formatBytes'
+import { ArtifactPreviewPanel } from './ArtifactPreviewPanel'
+import { isPreviewableArtifact } from './artifactPreviewUtils'
 
 export interface ExecutionSummary {
   id: string
@@ -223,6 +225,7 @@ function ArtifactList({
 }) {
   const toast = useContext(ToastContext)
   const [downloadError, setDownloadError] = useState<string | null>(null)
+  const [previewId, setPreviewId] = useState<string | null>(null)
   // 直链拿不到鉴权：先换预签名 URL 再跳转
   const download = async (artifactId: string) => {
     setDownloadError(null)
@@ -240,25 +243,52 @@ function ArtifactList({
       <h3 className="text-xs font-medium text-ink-soft">执行制品</h3>
       {downloadError && <p className="text-xs text-rose-600">{downloadError}</p>}
       <ul className="space-y-1">
-        {artifacts.map((artifact) => (
-          <li
-            key={artifact.id}
-            className="flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-xs"
-          >
-            <span className="min-w-0 flex-1 truncate text-ink" title={artifact.filename}>
-              {artifact.filename}
-            </span>
-            <span className="text-ink-faint">{formatBytes(artifact.size_bytes)}</span>
-            <Button
-              size="xs"
-              variant="secondary"
-              leftIcon="download"
-              onClick={() => void download(artifact.id)}
-            >
-              下载
-            </Button>
-          </li>
-        ))}
+        {artifacts.map((artifact) => {
+          const canPreview = isPreviewableArtifact(artifact.filename)
+          const isPreviewOpen = previewId === artifact.id
+          return (
+            <li key={artifact.id} className="rounded-lg border border-line px-3 py-2 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 truncate text-ink" title={artifact.filename}>
+                  {artifact.filename}
+                </span>
+                <span className="text-ink-faint">{formatBytes(artifact.size_bytes)}</span>
+                {canPreview && (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    leftIcon={isPreviewOpen ? 'eye-off' : 'eye'}
+                    aria-label={
+                      isPreviewOpen
+                        ? `收起预览 ${artifact.filename}`
+                        : `预览制品 ${artifact.filename}`
+                    }
+                    onClick={() => setPreviewId(isPreviewOpen ? null : artifact.id)}
+                  >
+                    {isPreviewOpen ? '收起' : '预览'}
+                  </Button>
+                )}
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  leftIcon="download"
+                  onClick={() => void download(artifact.id)}
+                >
+                  下载
+                </Button>
+              </div>
+              {isPreviewOpen && (
+                <ArtifactPreviewPanel
+                  runId={runId}
+                  artifactId={artifact.id}
+                  filename={artifact.filename}
+                  onClose={() => setPreviewId(null)}
+                  onDownload={() => void download(artifact.id)}
+                />
+              )}
+            </li>
+          )
+        })}
       </ul>
     </section>
   )

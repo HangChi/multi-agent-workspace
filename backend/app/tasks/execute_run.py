@@ -721,35 +721,61 @@ async def _execute(
 
     if run.assignee_type == "group":
         if run.strategy == "router":
-            router_prompt, _ = _build_request_prompt_and_parts(
-                request, loaded_attachments, has_sandbox=False
+            cached_routing = (
+                run.result.get("routing")
+                if isinstance(run.result, dict)
+                and isinstance(run.result.get("routing"), dict)
+                else None
             )
-            decision = await route(
-                db, group_id=run.assignee_id, request_text=router_prompt
+            cached_agent_id = (
+                str(cached_routing.get("selected_agent_id"))
+                if cached_routing and cached_routing.get("selected_agent_id")
+                else None
             )
-            if decision is None:
-                # 状态机要求 queued → running → failed，先迁移再终结
-                transition(run, RunStatus.RUNNING)
-                await _fail_run(db, run, "组内无可用成员，无法路由", settle=False)
-                return
-            # 路由决策也是一次 LLM 调用，成本计入本 Run（不能消失在账外）
-            if decision.cost_cents or decision.cost_micros:
-                run.cost_micros = (run.cost_micros or 0) + decision.cost_micros
-                run.cost_cents = round(run.cost_micros / 1_000_000)
-                await db.commit()
-                run_events.cost_update(run.id, run.cost_cents)
-            agent = decision.agent
-            routing = {
-                "strategy": "router",
-                "selected_agent_id": agent.id,
-                "selected_agent_name": agent.name,
-                "reason": decision.reason,
-                "cost_cents": decision.cost_cents,
-            }
-            run_events.log_line(run.id, f"路由选择：{agent.name}（{decision.reason}）")
-            logger.info(
-                "router_selected", run_id=_run_id_for_log(run), agent_id=agent.id[:8]
+            reused_agent = (
+                await db.get(Agent, cached_agent_id) if cached_agent_id else None
             )
+            if (
+                reused_agent is not None
+                and getattr(reused_agent, "status", "active") == "active"
+                and cached_routing is not None
+            ):
+                agent = reused_agent
+                routing = dict(cached_routing)
+            else:
+                router_prompt, _ = _build_request_prompt_and_parts(
+                    request, loaded_attachments, has_sandbox=False
+                )
+                decision = await route(
+                    db, group_id=run.assignee_id, request_text=router_prompt
+                )
+                if decision is None:
+                    # 状态机要求 queued → running → failed，先迁移再终结
+                    transition(run, RunStatus.RUNNING)
+                    await _fail_run(db, run, "组内无可用成员，无法路由", settle=False)
+                    return
+                # 路由决策也是一次 LLM 调用，成本计入本 Run（不能消失在账外）
+                if decision.cost_cents or decision.cost_micros:
+                    run.cost_micros = (run.cost_micros or 0) + decision.cost_micros
+                    run.cost_cents = round(run.cost_micros / 1_000_000)
+                    await db.commit()
+                    run_events.cost_update(run.id, run.cost_cents)
+                agent = decision.agent
+                routing = {
+                    "strategy": "router",
+                    "selected_agent_id": agent.id,
+                    "selected_agent_name": agent.name,
+                    "reason": decision.reason,
+                    "cost_cents": decision.cost_cents,
+                }
+                run_events.log_line(
+                    run.id, f"路由选择：{agent.name}（{decision.reason}）"
+                )
+                logger.info(
+                    "router_selected",
+                    run_id=_run_id_for_log(run),
+                    agent_id=agent.id[:8],
+                )
         elif run.strategy == "pipeline":
             logger.warning(
                 "pipeline_parent_should_not_be_queued", run_id=_run_id_for_log(run)
@@ -935,11 +961,18 @@ async def _execute(
                     *user_content[1:],
                 ]
 
+    prior_turns = (
+        list(run.result.get("turns") or [])
+        if isinstance(run.result, dict) and isinstance(run.result.get("turns"), list)
+        else None
+    )
+
     try:
         final_status = await runner.run(
             run=run,
             request_text=request_text,
             user_content=user_content,
+            prior_turns=prior_turns,
             save_step=save_step,
             publish_event=publish_event,
             set_status=set_status,
