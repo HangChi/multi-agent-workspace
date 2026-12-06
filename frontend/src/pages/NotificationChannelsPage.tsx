@@ -80,13 +80,14 @@ export function NotificationChannelsPage() {
 
   const testMut = useMutation({
     mutationFn: (id: string) => testChannel(id),
-    onSuccess: (result) => {
+    onSuccess: (result, id) => {
       if (result.ok) {
         toast.success(`测试成功（HTTP ${result.status_code}）`)
       } else {
         toast.error(`测试失败：${result.error ?? '未知错误'}`)
       }
       invalidate()
+      void qc.invalidateQueries({ queryKey: ['channelDeliveries', id] })
     },
     onError: (err) => toast.error(extractError(err)),
   })

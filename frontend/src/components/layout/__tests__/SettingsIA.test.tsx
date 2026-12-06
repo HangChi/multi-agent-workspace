@@ -73,11 +73,7 @@ function wrap(ui: React.ReactNode, initialEntry = '/settings/general') {
 describe('Settings IA & deduplication', () => {
   it('groups settings navigation into 3 sections and removes Agent Templates duplicate', () => {
     const adminGroups = groupSettingsNav('admin')
-    expect(adminGroups.map((g) => g.label)).toEqual([
-      '个人与偏好',
-      '自动化与扩展',
-      '组织与安全',
-    ])
+    expect(adminGroups.map((g) => g.label)).toEqual(['个人与偏好', '自动化与扩展', '组织与安全'])
     const allPaths = adminGroups.flatMap((g) => g.items.map((i) => i.to))
     expect(allPaths).not.toContain('/settings/templates')
     expect(allPaths).toEqual([

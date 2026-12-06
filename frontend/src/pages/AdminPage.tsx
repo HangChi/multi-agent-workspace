@@ -363,9 +363,7 @@ export function AdminPage() {
               >
                 <Icon name={tab.icon} className="h-3.5 w-3.5" />
                 {tab.label}
-                {tab.key === 'mcp' && alertCount > 0 && (
-                  <Badge tone="rose">{alertCount}</Badge>
-                )}
+                {tab.key === 'mcp' && alertCount > 0 && <Badge tone="rose">{alertCount}</Badge>}
               </button>
             )
           })}
@@ -806,11 +804,7 @@ export function AdminPage() {
                 placeholder="例如 10.0.0.0/8 或 blocked.example.com"
                 wrapperClassName="min-w-0 flex-1"
               />
-              <Button
-                variant="primary"
-                loading={egressBusy}
-                onClick={() => void addBlacklist()}
-              >
+              <Button variant="primary" loading={egressBusy} onClick={() => void addBlacklist()}>
                 添加
               </Button>
             </div>

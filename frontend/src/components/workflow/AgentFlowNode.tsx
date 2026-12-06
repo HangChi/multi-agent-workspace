@@ -12,7 +12,7 @@
  *   支持实时步进轨、一键中断、失败重试、中断重试、needs_input 行内补充回复。
  */
 
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { Link } from 'react-router-dom'
 
 import type { Agent, Group, RunSummary } from '../../api/endpoints'
@@ -88,7 +88,7 @@ export interface AgentFlowNodeProps {
   className?: string
 }
 
-export function AgentFlowNode({
+export const AgentFlowNode = memo(function AgentFlowNode({
   agent,
   runs,
   pipelineRole,
@@ -128,9 +128,10 @@ export function AgentFlowNode({
   const hasUrgentSignal = needsInputCount > 0 || runningCount > 0
   const isEntry = Boolean(pipelineRole?.isEntry && pipelineRole.totalStages > 1)
 
-  const dropTitle = isEntry && triggerFullChain && pipelineRole
-    ? `拖到这里启动串联工作流「${pipelineRole.group.name}」（共 ${pipelineRole.totalStages} 步，首步：${agent.name}）`
-    : `拖到这里分配给「${agent.name}」 · ${agent.model} · ${agent.tools.length} 个工具`
+  const dropTitle =
+    isEntry && triggerFullChain && pipelineRole
+      ? `拖到这里启动串联工作流「${pipelineRole.group.name}」（共 ${pipelineRole.totalStages} 步，首步：${agent.name}）`
+      : `拖到这里分配给「${agent.name}」 · ${agent.model} · ${agent.tools.length} 个工具`
 
   return (
     <div
@@ -212,9 +213,7 @@ export function AgentFlowNode({
             {pipelineRole.isEntry ? (
               <>
                 <Icon name="play" className="h-2.5 w-2.5 shrink-0" />
-                <span className="truncate">
-                  工作流入口 · 1/{pipelineRole.totalStages} 步
-                </span>
+                <span className="truncate">工作流入口 · 1/{pipelineRole.totalStages} 步</span>
               </>
             ) : (
               <>
@@ -399,9 +398,7 @@ export function AgentFlowNode({
                       </span>
                     </>
                   )}
-                  {isQueued && (
-                    <span>{run.sequence > 1 ? `等待上棒完成…` : '排队待领…'}</span>
-                  )}
+                  {isQueued && <span>{run.sequence > 1 ? `等待上棒完成…` : '排队待领…'}</span>}
                   {isRetrying && (
                     <span className="text-signal-ink">
                       第 {run.attempt} 次 · {retryLeft != null ? `${retryLeft}s 后重试` : '重试中'}
@@ -519,10 +516,7 @@ export function AgentFlowNode({
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                 最近完成 ({completedRuns.length})
               </span>
-              <Icon
-                name={showCompleted ? 'chevron-up' : 'chevron-down'}
-                className="h-3 w-3"
-              />
+              <Icon name={showCompleted ? 'chevron-up' : 'chevron-down'} className="h-3 w-3" />
             </button>
             {showCompleted && (
               <ul className="mt-1 space-y-1 border-t border-line-subtle pt-1.5">
@@ -550,4 +544,4 @@ export function AgentFlowNode({
       </div>
     </div>
   )
-}
+})

@@ -144,7 +144,9 @@ export function AgentTemplatesPage({ embedded = false }: { embedded?: boolean } 
     onSuccess: (agent) => {
       toast.success(agent.warning ? `已创建，但${agent.warning}` : `已按模板创建「${agent.name}」`)
       setUsing(null)
+      setError(null)
       invalidate()
+      void qc.invalidateQueries({ queryKey: ['agents'] })
       void navigate(`/agents?highlight=${agent.id}`)
     },
     onError: (err) => setError(extractError(err)),

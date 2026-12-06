@@ -174,7 +174,11 @@ export function Board({
       const prevActive = activeSet.has(prev.status)
       if (rActive && !prevActive) {
         map.set(r.request_id, r)
-      } else if (rActive === prevActive && r.assignee_type === 'agent' && prev.assignee_type !== 'agent') {
+      } else if (
+        rActive === prevActive &&
+        r.assignee_type === 'agent' &&
+        prev.assignee_type !== 'agent'
+      ) {
         map.set(r.request_id, r)
       }
     }
@@ -230,9 +234,7 @@ export function Board({
   const visibleColumns = useMemo(
     () =>
       filter === 'all'
-        ? COLUMNS.filter(
-            (c) => ALWAYS_VISIBLE_IN_ALL.has(c.status) || (counts[c.status] ?? 0) > 0
-          )
+        ? COLUMNS.filter((c) => ALWAYS_VISIBLE_IN_ALL.has(c.status) || (counts[c.status] ?? 0) > 0)
         : COLUMNS.filter((c) => c.status === filter),
     [filter, counts]
   )
@@ -403,7 +405,7 @@ export function Board({
           <div className="relative mt-2">
             <div
               ref={columnsScrollRef}
-              role="list"
+              role="group"
               aria-label="看板列"
               className="flex items-stretch gap-3.5 overflow-x-auto pb-3"
             >
@@ -432,7 +434,10 @@ export function Board({
                     )}
                   >
                     <header className="mb-2.5 flex items-center gap-2 border-b border-line-strong/80 pb-2">
-                      <span aria-hidden="true" className={cn('h-1.5 w-1.5 shrink-0 rounded-full', dotClass)} />
+                      <span
+                        aria-hidden="true"
+                        className={cn('h-1.5 w-1.5 shrink-0 rounded-full', dotClass)}
+                      />
                       <h2
                         className={cn(
                           'text-ui font-semibold tracking-tight',

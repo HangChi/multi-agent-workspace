@@ -42,7 +42,6 @@ export function AppLayout() {
           </ErrorBoundary>
         </ContentShell>
       </main>
-
     </div>
   )
 }

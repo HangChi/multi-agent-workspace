@@ -51,9 +51,14 @@ export function OrganizationPage() {
   const {
     data: departments = [],
     isLoading,
+    isError: deptError,
     refetch,
   } = useQuery({ queryKey: ['departments'], queryFn: fetchDepartments })
-  const { data: members = [] } = useQuery({
+  const {
+    data: members = [],
+    isError: membersError,
+    refetch: refetchMembers,
+  } = useQuery({
     queryKey: ['departmentMembers'],
     queryFn: fetchDepartmentMembers,
   })
@@ -216,6 +221,7 @@ export function OrganizationPage() {
                       <Button
                         size="sm"
                         loading={renameMut.isPending}
+                        disabled={!editingName.trim()}
                         onClick={() => renameMut.mutate(dept.id)}
                       >
                         保存
@@ -315,8 +321,18 @@ export function OrganizationPage() {
             </li>
           ))}
         </ul>
+        {(deptError || membersError) && (
+          <p className="mb-2 text-xs text-rose-600">加载组织架构数据失败，请点击下方刷新重试。</p>
+        )}
         <div className="mt-2 text-right">
-          <Button variant="ghost" size="sm" onClick={() => void refetch()}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              void refetch()
+              void refetchMembers()
+            }}
+          >
             刷新
           </Button>
         </div>

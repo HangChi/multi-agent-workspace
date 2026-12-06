@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useContext, useEffect, useState } from 'react'
 
+import { extractError } from '../../api/client'
 import {
   fetchExecution,
   fetchExecutionEgress,
@@ -11,6 +12,7 @@ import {
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Card } from '../ui/Card'
+import { ToastContext } from '../ui/useToast'
 import { formatBytes } from '../../utils/formatBytes'
 
 export interface ExecutionSummary {
@@ -97,7 +99,11 @@ export function ExecutionCard({
           <span className="text-sm font-medium text-ink">
             沙箱执行 · <span className="font-mono">{execution.language}</span>
           </span>
-          <Badge tone={failed ? 'rose' : status === 'running' ? 'amber' : 'emerald'} dot={status === 'running'} pulse={status === 'running'}>
+          <Badge
+            tone={failed ? 'rose' : status === 'running' ? 'amber' : 'emerald'}
+            dot={status === 'running'}
+            pulse={status === 'running'}
+          >
             {status}
           </Badge>
           {failureCategory && (
@@ -215,14 +221,24 @@ function ArtifactList({
   runId: string
   artifacts: ExecutionDetailType['artifacts']
 }) {
+  const toast = useContext(ToastContext)
+  const [downloadError, setDownloadError] = useState<string | null>(null)
   // 直链拿不到鉴权：先换预签名 URL 再跳转
   const download = async (artifactId: string) => {
-    const { url } = await resolveArtifactDownloadUrl(runId, artifactId)
-    openDownloadUrl(url)
+    setDownloadError(null)
+    try {
+      const { url } = await resolveArtifactDownloadUrl(runId, artifactId)
+      openDownloadUrl(url)
+    } catch (e) {
+      const msg = extractError(e)
+      setDownloadError(msg)
+      toast?.error('下载失败', msg)
+    }
   }
   return (
     <section aria-label="执行制品" className="space-y-1.5">
       <h3 className="text-xs font-medium text-ink-soft">执行制品</h3>
+      {downloadError && <p className="text-xs text-rose-600">{downloadError}</p>}
       <ul className="space-y-1">
         {artifacts.map((artifact) => (
           <li

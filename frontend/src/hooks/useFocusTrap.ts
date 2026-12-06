@@ -12,7 +12,7 @@
  * 面板需要 tabIndex={-1} 才能接收初始焦点。
  */
 
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import type { RefObject } from 'react'
 
 const FOCUSABLE =
@@ -28,6 +28,16 @@ export function useFocusTrap(
   /** 打开时优先聚焦的元素（如确认框的「取消」）；缺省聚焦面板本身 */
   initialFocus?: RefObject<HTMLElement>
 ) {
+  const onCloseRef = useRef(onClose)
+  const panelRefHolder = useRef(panelRef)
+  const initialFocusHolder = useRef(initialFocus)
+
+  useEffect(() => {
+    onCloseRef.current = onClose
+    panelRefHolder.current = panelRef
+    initialFocusHolder.current = initialFocus
+  }, [onClose, panelRef, initialFocus])
+
   useEffect(() => {
     if (!active) return
 
@@ -42,11 +52,11 @@ export function useFocusTrap(
       if (e.key === 'Escape') {
         // 只让栈顶响应：确认框压在弹窗上时，Esc 只关确认框
         if (!isTop()) return
-        onClose()
+        onCloseRef.current()
         return
       }
       if (e.key !== 'Tab' || !isTop()) return
-      const panel = panelRef.current
+      const panel = panelRefHolder.current.current
       if (!panel) return
       const focusable = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
         (el) => el.offsetParent !== null || el.getClientRects().length > 0
@@ -57,12 +67,12 @@ export function useFocusTrap(
       }
       const first = focusable[0]
       const last = focusable[focusable.length - 1]
-      const active = document.activeElement
-      const inside = panel.contains(active)
-      if (!e.shiftKey && (!inside || active === last)) {
+      const activeEl = document.activeElement
+      const inside = panel.contains(activeEl)
+      if (!e.shiftKey && (!inside || activeEl === last)) {
         e.preventDefault()
         first.focus()
-      } else if (e.shiftKey && (!inside || active === first || active === panel)) {
+      } else if (e.shiftKey && (!inside || activeEl === first || activeEl === panel)) {
         e.preventDefault()
         last.focus()
       }
@@ -78,9 +88,9 @@ export function useFocusTrap(
     if (scrollbarWidth > 0) document.body.style.paddingRight = `${scrollbarWidth}px`
 
     // 焦点进入面板（或调用方指定的初始焦点），避免读屏停留在背后的页面；
-    // 延时一帧等挂载稳定
+    // 仅在 active 由 false → true 时触发一次，输入状态或后台轮询重渲染绝不抢走焦点
     const timer = window.setTimeout(() => {
-      const target = initialFocus?.current ?? panelRef.current
+      const target = initialFocusHolder.current?.current ?? panelRefHolder.current.current
       target?.focus()
     }, 0)
 
@@ -94,5 +104,5 @@ export function useFocusTrap(
       // 焦点归还：仅当触发元素仍在文档中才还，避免抢走用户已主动转移的焦点
       if (previouslyFocused?.isConnected) previouslyFocused.focus()
     }
-  }, [active, onClose, panelRef, initialFocus])
+  }, [active])
 }

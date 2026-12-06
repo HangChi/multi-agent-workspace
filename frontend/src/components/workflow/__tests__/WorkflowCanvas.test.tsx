@@ -101,7 +101,12 @@ describe('WorkflowCanvas 单节点有向图工作流（1 Node = 1 Agent）', () 
     const onCreateControlNode = vi.fn().mockResolvedValue(undefined)
 
     const runs: RunSummary[] = [
-      makeRun({ id: 'run-running', status: 'running', request_title: '正在跑的任务', current_step: 3 }),
+      makeRun({
+        id: 'run-running',
+        status: 'running',
+        request_title: '正在跑的任务',
+        current_step: 3,
+      }),
       makeRun({
         id: 'run-failed',
         request_id: 'req-failed',

@@ -64,7 +64,11 @@ export function Badge({
       {dot && (
         <span className="relative flex h-1.5 w-1.5 shrink-0">
           <span
-            className={cn('relative h-1.5 w-1.5 rounded-full', DOTS[tone], pulse && 'signal-breathe')}
+            className={cn(
+              'relative h-1.5 w-1.5 rounded-full',
+              DOTS[tone],
+              pulse && 'signal-breathe'
+            )}
           />
         </span>
       )}

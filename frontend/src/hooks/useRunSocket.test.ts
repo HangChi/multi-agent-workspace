@@ -252,4 +252,23 @@ describe('useRunSocket token 续期', () => {
     expect(MockWebSocket.instances).toHaveLength(2)
     expect(MockWebSocket.instances[1].protocols).toEqual(['aw.bearer', 'rotated-token'])
   })
+
+  it('终态关闭后调用 reconnect() 能清除终态锁并重新建立实时连接（修复重试后假死）', () => {
+    const { result } = setup()
+    const ws1 = MockWebSocket.instances[0]
+    act(() => ws1.open())
+    expect(result.current.status).toBe('connected')
+
+    act(() => ws1.emit({ type: 'run_failed', error: 'boom' }))
+    expect(ws1.closed).toBe(true)
+    expect(result.current.connected).toBe(false)
+
+    act(() => result.current.reconnect())
+    expect(MockWebSocket.instances).toHaveLength(2)
+
+    const ws2 = MockWebSocket.instances[1]
+    act(() => ws2.open())
+    expect(result.current.connected).toBe(true)
+    expect(result.current.status).toBe('connected')
+  })
 })

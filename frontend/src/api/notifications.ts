@@ -13,6 +13,11 @@ export type NotificationType =
   // 010：成员变动（只发给对方本人；删项目不发）
   | 'project_member_added'
   | 'project_member_removed'
+  // 017：项目所有权移交
+  | 'project_ownership_received'
+  // 027：邀请码申请审批结果
+  | 'invite_request_approved'
+  | 'invite_request_rejected'
 
 export interface Notification {
   id: string

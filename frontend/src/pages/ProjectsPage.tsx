@@ -310,55 +310,54 @@ export function ProjectsPage() {
                   <span className="shrink-0 text-ui tabular-nums text-ink-muted">
                     {project.request_count} 条需求 · {project.member_count} 人
                   </span>
-                  {/* 操作组：左侧细分隔线与信息区隔开，三个 ghost 按钮
-                      不再像散落在行尾的裸文字 */}
-                  <div className="flex shrink-0 items-center gap-0.5 border-l border-line-subtle pl-2">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      leftIcon="edit"
-                      onClick={() => {
-                        setRenamingId(project.id)
-                        setRenameDraft(project.name)
-                      }}
-                    >
-                      改名
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      leftIcon={project.status === 'active' ? 'archive' : 'refresh'}
-                      onClick={() =>
-                        statusMut.mutate({
-                          id: project.id,
-                          status: project.status === 'active' ? 'archived' : 'active',
-                        })
-                      }
-                    >
-                      {project.status === 'active' ? '归档' : '恢复'}
-                    </Button>
-                    {/* 017：移交入口。owner 且至少还有另一个成员才给——
-                        没有其他成员时移交必然 409，不给走不通的路 */}
-                    {project.owner_id === user?.id && project.member_count > 1 && (
+                  {/* 操作组：改名/归档/移交/删除均为创建者（owner）特权，共享成员仅查看 */}
+                  {project.owner_id === user?.id && (
+                    <div className="flex shrink-0 items-center gap-0.5 border-l border-line-subtle pl-2">
                       <Button
                         variant="ghost"
                         size="sm"
-                        leftIcon="users"
-                        onClick={() => setTransferTarget(project)}
+                        leftIcon="edit"
+                        onClick={() => {
+                          setRenamingId(project.id)
+                          setRenameDraft(project.name)
+                        }}
                       >
-                        移交
+                        改名
                       </Button>
-                    )}
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      tone="danger"
-                      leftIcon="trash"
-                      onClick={() => void onDelete(project)}
-                    >
-                      删除
-                    </Button>
-                  </div>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        leftIcon={project.status === 'active' ? 'archive' : 'refresh'}
+                        onClick={() =>
+                          statusMut.mutate({
+                            id: project.id,
+                            status: project.status === 'active' ? 'archived' : 'active',
+                          })
+                        }
+                      >
+                        {project.status === 'active' ? '归档' : '恢复'}
+                      </Button>
+                      {project.member_count > 1 && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          leftIcon="users"
+                          onClick={() => setTransferTarget(project)}
+                        >
+                          移交
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        tone="danger"
+                        leftIcon="trash"
+                        onClick={() => void onDelete(project)}
+                      >
+                        删除
+                      </Button>
+                    </div>
+                  )}
 
                   {/* 010：成员区（owner 可管理，成员只读——后端同一谓词） */}
                   <div className="w-full border-t border-line-subtle pt-2">

@@ -30,10 +30,19 @@ function wsUrl(): string {
 export function useNotificationSocket(onEvent: () => void): void {
   const accessToken = useAuthStore((s) => s.accessToken)
   const handlerRef = useRef(onEvent)
-  handlerRef.current = onEvent
+  const tokenRef = useRef(accessToken)
+  const hasToken = accessToken !== null && accessToken !== undefined
 
   useEffect(() => {
-    if (!accessToken) return undefined
+    handlerRef.current = onEvent
+  }, [onEvent])
+
+  useEffect(() => {
+    tokenRef.current = accessToken
+  }, [accessToken])
+
+  useEffect(() => {
+    if (!hasToken) return undefined
 
     let closed = false
     let retries = 0
@@ -57,8 +66,8 @@ export function useNotificationSocket(onEvent: () => void): void {
     }
 
     const connect = () => {
-      if (closed) return
-      socket = new WebSocket(wsUrl(), [BEARER_PROTOCOL, accessToken])
+      if (closed || !tokenRef.current) return
+      socket = new WebSocket(wsUrl(), [BEARER_PROTOCOL, tokenRef.current])
 
       socket.onopen = () => {
         retries = 0
@@ -97,5 +106,5 @@ export function useNotificationSocket(onEvent: () => void): void {
       closed = true
       cleanup()
     }
-  }, [accessToken])
+  }, [hasToken])
 }

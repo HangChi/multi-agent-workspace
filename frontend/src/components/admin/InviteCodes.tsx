@@ -118,6 +118,7 @@ export function InviteCodes() {
       setError(null)
       toast.success(items.length > 1 ? `已生成 ${items.length} 张邀请码` : '邀请码已生成')
       void queryClient.invalidateQueries({ queryKey: ['admin', 'invite-codes'] })
+      void queryClient.invalidateQueries({ queryKey: ['inviteStats'] })
     },
     onError: (err) => setError(err),
   })
@@ -127,6 +128,7 @@ export function InviteCodes() {
     onSuccess: () => {
       toast.success('邀请码已吊销')
       void queryClient.invalidateQueries({ queryKey: ['admin', 'invite-codes'] })
+      void queryClient.invalidateQueries({ queryKey: ['inviteStats'] })
     },
     onError: (err) => setError(err),
   })

@@ -36,8 +36,9 @@ export function LoginPage() {
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [loading, setLoading] = useState(false)
 
-  /** 深链回跳：未登录访问受保护页时，守卫把原地址放在 state.from。 */
-  const from = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname
+  /** 深链回跳：未登录访问受保护页时，守卫把原地址（含 query 参数）放在 state.from。 */
+  const fromLoc = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from
+  const from = fromLoc?.pathname ? `${fromLoc.pathname}${fromLoc.search ?? ''}` : undefined
 
   const clear = (key: keyof FieldErrors) =>
     setFieldErrors((v) => (v[key] ? { ...v, [key]: undefined } : v))
@@ -77,6 +78,7 @@ export function LoginPage() {
           还没有账号？{' '}
           <Link
             to="/register"
+            state={location.state}
             className="font-medium text-accent underline-offset-4 hover:text-accent hover:underline"
           >
             使用邀请码注册

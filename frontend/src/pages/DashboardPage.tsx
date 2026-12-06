@@ -215,8 +215,7 @@ function QuotaRing({ pct }: { pct: number }) {
   const r = (size - stroke) / 2
   const circumference = 2 * Math.PI * r
   const filled = (Math.min(Math.max(pct, 0.8), 100) / 100) * circumference
-  const ringClass =
-    pct >= 85 ? 'stroke-rose-500' : pct >= 60 ? 'stroke-signal' : 'stroke-brand-600'
+  const ringClass = pct >= 85 ? 'stroke-rose-500' : pct >= 60 ? 'stroke-signal' : 'stroke-brand-600'
 
   return (
     <div className="relative shrink-0" style={{ width: size, height: size }}>
@@ -250,15 +249,7 @@ function QuotaRing({ pct }: { pct: number }) {
   )
 }
 
-function CostCard({
-  cents,
-  micros,
-  trend,
-}: {
-  cents: number
-  micros?: number
-  trend: number[]
-}) {
+function CostCard({ cents, micros, trend }: { cents: number; micros?: number; trend: number[] }) {
   const effectiveCents = micros && micros > 0 ? micros / 1_000_000 : cents
   const pct = (effectiveCents / MONTHLY_QUOTA_CENTS) * 100
   const remaining = Math.max(MONTHLY_QUOTA_CENTS - cents, 0)

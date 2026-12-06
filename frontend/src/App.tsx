@@ -1,7 +1,7 @@
 /** 应用入口：QueryClient + 全局 Provider（Toast/确认框）+ Router + 启动时恢复会话。 */
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { Suspense, lazy, useEffect } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { BrowserRouter } from 'react-router-dom'
 
 import { CommandProvider } from './components/command/CommandProvider'
@@ -11,6 +11,7 @@ import { ErrorBoundary } from './components/ui/ErrorBoundary'
 import { ToastProvider } from './components/ui/Toast'
 import { AppRouter } from './router'
 import { useAuthStore } from './stores/authStore'
+import { useBoardStore } from './stores/boardStore'
 import { useThemeSync } from './stores/themeStore'
 
 const queryClient = new QueryClient({
@@ -47,9 +48,14 @@ const CommandPalette = lazy(() =>
   import('./components/command/CommandPalette').then((m) => ({ default: m.CommandPalette }))
 )
 
-/** 命令面板挂在 Provider 内层：它需要读同一个 open 状态 */
+/** 命令面板挂在 Provider 内层：仅在首次打开（⌘K）后挂载，确保按需 chunk 真正懒加载 */
 function CommandLayer() {
   const { open, setOpen } = useCommandPalette()
+  const [hasOpened, setHasOpened] = useState(false)
+  useEffect(() => {
+    if (open) setHasOpened(true)
+  }, [open])
+  if (!hasOpened && !open) return null
   return (
     <Suspense fallback={null}>
       <CommandPalette open={open} onClose={() => setOpen(false)} />
@@ -58,11 +64,23 @@ function CommandLayer() {
 }
 
 export default function App() {
+  const userId = useAuthStore((s) => s.user?.id ?? null)
+  const prevUserIdRef = useRef<string | null | undefined>(undefined)
+
   // 启动时恢复会话。必须放在 effect 里：写在 render body 里会每次渲染都执行，
   // 而 init 内部要打 /auth/me（401 后还要消耗 refresh token）。
   useEffect(() => {
     void useAuthStore.getState().init()
   }, [])
+
+  // 退出登录或切换账号时清空内存查询缓存与看板本地映射，杜绝跨用户数据残留泄漏
+  useEffect(() => {
+    if (prevUserIdRef.current !== undefined && prevUserIdRef.current !== userId) {
+      queryClient.clear()
+      useBoardStore.getState().reset()
+    }
+    prevUserIdRef.current = userId
+  }, [userId])
   // 主题：应用当前模式并跟随系统变化
   useThemeSync()
 

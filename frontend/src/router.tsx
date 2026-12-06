@@ -141,13 +141,50 @@ function useDocumentTitle() {
   }, [pathname])
 }
 
-/** 登录守卫：未登录 → /login（带上原目标，登录后回跳）。 */
+/** 登录守卫：未登录 → /login（带上原目标与查询参数，登录后完整回跳）。 */
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { initialized, isAuthenticated } = useAuth()
   const location = useLocation()
   if (!initialized) return <FullPageLoading />
   if (!isAuthenticated)
-    return <Navigate to="/login" replace state={{ from: { pathname: location.pathname } }} />
+    return (
+      <Navigate
+        to="/login"
+        replace
+        state={{ from: { pathname: location.pathname, search: location.search } }}
+      />
+    )
+  return <>{children}</>
+}
+
+/** 成员守卫：只读 viewer → 403 提示（与侧栏 memberOnly 保持一致）。 */
+function RequireMember({ children }: { children: React.ReactNode }) {
+  const { isMember } = useAuth()
+  if (!isMember) {
+    return (
+      <div className="flex min-h-[60vh] items-center justify-center">
+        <div className="w-full max-w-sm rounded-2xl border border-line bg-surface p-6 text-center shadow-card">
+          <span className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-rose-50 text-rose-500 ring-1 ring-inset ring-rose-100">
+            <Icon name="shield" className="h-5 w-5" />
+          </span>
+          <p className="text-base font-semibold text-ink">403 · 只读账号无访问权限</p>
+          <p className="mt-1 text-sm leading-relaxed text-ink-muted">
+            该功能需要成员或管理员权限，如需升级请联系系统管理员。
+          </p>
+          <Button
+            as="link"
+            to="/"
+            variant="secondary"
+            size="sm"
+            leftIcon="arrow-left"
+            className="mt-4"
+          >
+            返回看板
+          </Button>
+        </div>
+      </div>
+    )
+  }
   return <>{children}</>
 }
 
@@ -230,11 +267,19 @@ export function AppRouter() {
             <Route path="marketplace" element={<Suspended element={<MarketplacePage />} />} />
             <Route
               path="notifications"
-              element={<Suspended element={<NotificationChannelsPage />} />}
+              element={
+                <RequireMember>
+                  <Suspended element={<NotificationChannelsPage />} />
+                </RequireMember>
+              }
             />
             <Route
               path="invite-requests"
-              element={<Suspended element={<InviteRequestsPage />} />}
+              element={
+                <RequireMember>
+                  <Suspended element={<InviteRequestsPage />} />
+                </RequireMember>
+              }
             />
             <Route
               path="organization"

@@ -100,6 +100,7 @@ export function Dropdown({
   return (
     <div className="relative" ref={rootRef}>
       <button
+        id={triggerId}
         ref={triggerRef}
         type="button"
         aria-haspopup="menu"

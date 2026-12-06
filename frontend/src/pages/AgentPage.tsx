@@ -379,229 +379,235 @@ export function AgentPage() {
         <>
           {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
 
-      {/* 列表拉取失败 ≠ 没有 Agent */}
-      {listError && (
-        <ErrorBanner
-          error="Agent 列表加载失败，可能是网络或服务暂时不可用"
-          retry={() => void refetchAgents()}
-        />
-      )}
+          {/* 列表拉取失败 ≠ 没有 Agent */}
+          {listError && (
+            <ErrorBanner
+              error="Agent 列表加载失败，可能是网络或服务暂时不可用"
+              retry={() => void refetchAgents()}
+            />
+          )}
 
-      {formOpen && (
-        <div
-          ref={formWrapRef}
-          className="rounded-xl border border-line/90 bg-surface shadow-card animate-fade-in-up"
-        >
-          <div className="flex items-center gap-2.5 border-b border-line-subtle px-5 py-3.5">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-brand-50 text-accent ring-1 ring-inset ring-brand-100">
-              <Icon name={editing ? 'edit' : 'plus'} className="h-4 w-4" />
-            </span>
-            <h2 className="text-sm font-semibold text-ink">
-              {editing
-                ? `编辑 Agent「${editing.name}」`
-                : fromTemplate
-                  ? `按模板创建：${fromTemplate.name}`
-                  : '新建 Agent'}
-            </h2>
-          </div>
-          <div className="p-5">
-            <AgentForm
-              // key 按编辑对象走：连点两个「编辑」不会把 A 的字段留给 B
-              // （组件已挂载，useState 初始化器不会重跑——静默数据覆盖）
-              key={editing?.id ?? fromTemplate?.id ?? 'new'}
-              initial={
-                editing ??
-                (fromTemplate
-                  ? {
-                      id: '',
-                      owner_id: '',
-                      name: fromTemplate.name,
-                      description: fromTemplate.description,
-                      system_prompt: fromTemplate.system_prompt,
-                      model: fromTemplate.model,
-                      temperature: fromTemplate.temperature,
-                      max_steps: fromTemplate.max_steps,
-                      max_run_seconds: fromTemplate.max_run_seconds,
-                      tools: fromTemplate.tools,
-                      cost_limit_cents: fromTemplate.cost_limit_cents,
-                      egress_mode: fromTemplate.egress_mode,
-                      status: 'active',
-                      created_at: '',
-                      updated_at: '',
-                    }
-                  : undefined)
+          {formOpen && (
+            <div
+              ref={formWrapRef}
+              className="rounded-xl border border-line/90 bg-surface shadow-card animate-fade-in-up"
+            >
+              <div className="flex items-center gap-2.5 border-b border-line-subtle px-5 py-3.5">
+                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-brand-50 text-accent ring-1 ring-inset ring-brand-100">
+                  <Icon name={editing ? 'edit' : 'plus'} className="h-4 w-4" />
+                </span>
+                <h2 className="text-sm font-semibold text-ink">
+                  {editing
+                    ? `编辑 Agent「${editing.name}」`
+                    : fromTemplate
+                      ? `按模板创建：${fromTemplate.name}`
+                      : '新建 Agent'}
+                </h2>
+              </div>
+              <div className="p-5">
+                <AgentForm
+                  // key 按编辑对象走：连点两个「编辑」不会把 A 的字段留给 B
+                  // （组件已挂载，useState 初始化器不会重跑——静默数据覆盖）
+                  key={editing?.id ?? fromTemplate?.id ?? 'new'}
+                  initial={
+                    editing ??
+                    (fromTemplate
+                      ? {
+                          id: '',
+                          owner_id: '',
+                          name: fromTemplate.name,
+                          description: fromTemplate.description,
+                          system_prompt: fromTemplate.system_prompt,
+                          model: fromTemplate.model,
+                          temperature: fromTemplate.temperature,
+                          max_steps: fromTemplate.max_steps,
+                          max_run_seconds: fromTemplate.max_run_seconds,
+                          tools: fromTemplate.tools,
+                          cost_limit_cents: fromTemplate.cost_limit_cents,
+                          egress_mode: fromTemplate.egress_mode,
+                          status: 'active',
+                          created_at: '',
+                          updated_at: '',
+                        }
+                      : undefined)
+                  }
+                  onSubmit={fromTemplate ? onSubmitFromTemplate : onSubmit}
+                  onCancel={closeForm}
+                  submitting={
+                    createMut.isPending || updateMut.isPending || fromTemplateMut.isPending
+                  }
+                  error={error}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+            <Input
+              value={q}
+              onChange={(e) => changeSearch(e.target.value)}
+              placeholder="搜索名称或描述"
+              leftIcon="search"
+              controlSize="sm"
+              aria-label="搜索 Agent"
+              wrapperClassName="w-full lg:w-72"
+              rightSlot={
+                search ? (
+                  <IconButton
+                    icon="x"
+                    label="清除搜索"
+                    size="xs"
+                    onClick={() => changeSearch('')}
+                    className="mr-0.5"
+                  />
+                ) : undefined
               }
-              onSubmit={fromTemplate ? onSubmitFromTemplate : onSubmit}
-              onCancel={closeForm}
-              submitting={createMut.isPending || updateMut.isPending || fromTemplateMut.isPending}
-              error={error}
             />
-          </div>
-        </div>
-      )}
-
-      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-        <Input
-          value={q}
-          onChange={(e) => changeSearch(e.target.value)}
-          placeholder="搜索名称或描述"
-          leftIcon="search"
-          controlSize="sm"
-          aria-label="搜索 Agent"
-          wrapperClassName="w-full lg:w-72"
-          rightSlot={
-            search ? (
-              <IconButton
-                icon="x"
-                label="清除搜索"
-                size="xs"
-                onClick={() => changeSearch('')}
-                className="mr-0.5"
+            <div className="flex flex-wrap items-center gap-3">
+              <SegmentedControl
+                options={FILTER_OPTIONS}
+                value={filter}
+                onChange={changeFilter}
+                ariaLabel="按状态筛选 Agent"
               />
-            ) : undefined
-          }
-        />
-        <div className="flex flex-wrap items-center gap-3">
-          <SegmentedControl
-            options={FILTER_OPTIONS}
-            value={filter}
-            onChange={changeFilter}
-            ariaLabel="按状态筛选 Agent"
-          />
-          <p className="text-xs text-ink-faint">
-            {search && (
-              <>
-                「<span className="text-ink-soft">{search}</span>」命中{' '}
-                <span className="font-medium text-ink-soft">{total}</span> 个
-              </>
-            )}
-            {!search && (
-              <>
-                共 <span className="font-medium text-ink-soft">{total}</span> 个
-              </>
-            )}
-          </p>
-        </div>
-      </div>
-
-      {isLoading ? (
-        <div className="space-y-3">
-          <CardSkeleton />
-          <CardSkeleton />
-          <CardSkeleton />
-        </div>
-      ) : items.length === 0 ? (
-        <EmptyState
-          icon={search ? 'search' : filter === 'archived' ? 'archive' : 'bot'}
-          title={
-            search
-              ? `没有匹配「${search}」的 Agent`
-              : total === 0 && filter === 'all'
-                ? '还没有 Agent'
-                : filter === 'archived'
-                  ? '没有已归档的 Agent'
-                  : filter === 'active'
-                    ? '没有活跃的 Agent'
-                    : '没有 Agent'
-          }
-          description={
-            search
-              ? '换个关键词，或清空搜索看看全部 Agent。'
-              : total === 0 && filter === 'all'
-                ? 'Agent 是可执行的最小单元：给它一段提示词、一个模型和一组工具，就能开始接需求。'
-                : '切换筛选条件查看其他状态的 Agent。'
-          }
-          action={
-            search ? (
-              <Button variant="secondary" leftIcon="refresh" onClick={() => changeSearch('')}>
-                清空搜索
-              </Button>
-            ) : total === 0 && filter === 'all' ? (
-              <Button variant="primary" leftIcon="plus" onClick={() => setShowForm(true)}>
-                新建第一个 Agent
-              </Button>
-            ) : (
-              <Button variant="secondary" leftIcon="refresh" onClick={() => changeFilter('all')}>
-                查看全部
-              </Button>
-            )
-          }
-        />
-      ) : (
-        <div className="space-y-3">
-          {items.map((agent) => (
-            <AgentListItem
-              key={agent.id}
-              agent={agent}
-              onEdit={() => openEdit(agent)}
-              onArchive={() => void onArchive(agent)}
-              onDelete={() => void onDelete(agent)}
-              onClone={() => onClone(agent)}
-              onSaveAsTemplate={() => onSaveAsTemplate(agent)}
-            />
-          ))}
-          <Pagination
-            page={page}
-            pageSize={PAGE_SIZE}
-            total={total}
-            onChange={setPage}
-            loading={isLoading}
-          />
-        </div>
-      )}
-
-      <TemplatePicker
-        open={pickerOpen}
-        onClose={() => setPickerOpen(false)}
-        onPick={(tpl) => {
-          setPickerOpen(false)
-          openFromTemplate(tpl)
-        }}
-      />
-
-      <Modal
-        open={!!savingAs}
-        onClose={() => {
-          setSavingAs(null)
-          setSaveAsName('')
-        }}
-        title="另存为模板"
-        description="把当前配置快照成模板。之后修改这个 Agent 不会影响模板，反之亦然。"
-      >
-        <div className="space-y-4">
-          <Input
-            label="模板名称"
-            required
-            value={saveAsName}
-            onChange={(e) => setSaveAsName(e.target.value)}
-            maxLength={60}
-            hint="同名模板会被拒绝，不会自动加后缀"
-          />
-          <div className="flex items-center justify-end gap-2 border-t border-line-subtle pt-4">
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setSavingAs(null)
-                setSaveAsName('')
-              }}
-            >
-              取消
-            </Button>
-            <Button
-              variant="primary"
-              loading={saveAsMut.isPending}
-              disabled={!saveAsName.trim()}
-              onClick={() => {
-                if (savingAs) {
-                  saveAsMut.mutate({ id: savingAs.id, name: saveAsName.trim() })
-                }
-              }}
-            >
-              保存模板
-            </Button>
+              <p className="text-xs text-ink-faint">
+                {search && (
+                  <>
+                    「<span className="text-ink-soft">{search}</span>」命中{' '}
+                    <span className="font-medium text-ink-soft">{total}</span> 个
+                  </>
+                )}
+                {!search && (
+                  <>
+                    共 <span className="font-medium text-ink-soft">{total}</span> 个
+                  </>
+                )}
+              </p>
+            </div>
           </div>
-        </div>
-      </Modal>
+
+          {isLoading ? (
+            <div className="space-y-3">
+              <CardSkeleton />
+              <CardSkeleton />
+              <CardSkeleton />
+            </div>
+          ) : items.length === 0 ? (
+            <EmptyState
+              icon={search ? 'search' : filter === 'archived' ? 'archive' : 'bot'}
+              title={
+                search
+                  ? `没有匹配「${search}」的 Agent`
+                  : total === 0 && filter === 'all'
+                    ? '还没有 Agent'
+                    : filter === 'archived'
+                      ? '没有已归档的 Agent'
+                      : filter === 'active'
+                        ? '没有活跃的 Agent'
+                        : '没有 Agent'
+              }
+              description={
+                search
+                  ? '换个关键词，或清空搜索看看全部 Agent。'
+                  : total === 0 && filter === 'all'
+                    ? 'Agent 是可执行的最小单元：给它一段提示词、一个模型和一组工具，就能开始接需求。'
+                    : '切换筛选条件查看其他状态的 Agent。'
+              }
+              action={
+                search ? (
+                  <Button variant="secondary" leftIcon="refresh" onClick={() => changeSearch('')}>
+                    清空搜索
+                  </Button>
+                ) : total === 0 && filter === 'all' ? (
+                  <Button variant="primary" leftIcon="plus" onClick={() => setShowForm(true)}>
+                    新建第一个 Agent
+                  </Button>
+                ) : (
+                  <Button
+                    variant="secondary"
+                    leftIcon="refresh"
+                    onClick={() => changeFilter('all')}
+                  >
+                    查看全部
+                  </Button>
+                )
+              }
+            />
+          ) : (
+            <div className="space-y-3">
+              {items.map((agent) => (
+                <AgentListItem
+                  key={agent.id}
+                  agent={agent}
+                  onEdit={() => openEdit(agent)}
+                  onArchive={() => void onArchive(agent)}
+                  onDelete={() => void onDelete(agent)}
+                  onClone={() => onClone(agent)}
+                  onSaveAsTemplate={() => onSaveAsTemplate(agent)}
+                />
+              ))}
+              <Pagination
+                page={page}
+                pageSize={PAGE_SIZE}
+                total={total}
+                onChange={setPage}
+                loading={isLoading}
+              />
+            </div>
+          )}
+
+          <TemplatePicker
+            open={pickerOpen}
+            onClose={() => setPickerOpen(false)}
+            onPick={(tpl) => {
+              setPickerOpen(false)
+              openFromTemplate(tpl)
+            }}
+          />
+
+          <Modal
+            open={!!savingAs}
+            onClose={() => {
+              setSavingAs(null)
+              setSaveAsName('')
+            }}
+            title="另存为模板"
+            description="把当前配置快照成模板。之后修改这个 Agent 不会影响模板，反之亦然。"
+          >
+            <div className="space-y-4">
+              <Input
+                label="模板名称"
+                required
+                value={saveAsName}
+                onChange={(e) => setSaveAsName(e.target.value)}
+                maxLength={60}
+                hint="同名模板会被拒绝，不会自动加后缀"
+              />
+              <div className="flex items-center justify-end gap-2 border-t border-line-subtle pt-4">
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setSavingAs(null)
+                    setSaveAsName('')
+                  }}
+                >
+                  取消
+                </Button>
+                <Button
+                  variant="primary"
+                  loading={saveAsMut.isPending}
+                  disabled={!saveAsName.trim()}
+                  onClick={() => {
+                    if (savingAs) {
+                      saveAsMut.mutate({ id: savingAs.id, name: saveAsName.trim() })
+                    }
+                  }}
+                >
+                  保存模板
+                </Button>
+              </div>
+            </div>
+          </Modal>
         </>
       )}
     </Page>

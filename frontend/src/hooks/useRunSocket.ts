@@ -59,6 +59,8 @@ export function useRunSocket(
   const [retryCount, setRetryCount] = useState(0)
   const wsRef = useRef<WebSocket | null>(null)
   const retriesRef = useRef(0)
+  const terminalRef = useRef(false)
+  const heartbeatRef = useRef<number | null>(null)
   const timerRef = useRef<number | null>(null)
   const onEventRef = useRef(onEvent)
   /**
@@ -82,6 +84,13 @@ export function useRunSocket(
     onEventRef.current = onEvent
   }, [onEvent])
 
+  const stopHeartbeat = () => {
+    if (heartbeatRef.current !== null) {
+      window.clearInterval(heartbeatRef.current)
+      heartbeatRef.current = null
+    }
+  }
+
   useEffect(() => {
     if (!runId || !hasToken || !enabled) {
       setStatus('connecting')
@@ -90,17 +99,9 @@ export function useRunSocket(
     }
 
     let closedByUnmount = false
-    /** 已收到终态事件：主动关闭后不应重连 */
-    let terminal = false
-    let retries = retriesRef.current
-    let heartbeat: number | null = null
-
-    const stopHeartbeat = () => {
-      if (heartbeat !== null) {
-        window.clearInterval(heartbeat)
-        heartbeat = null
-      }
-    }
+    terminalRef.current = false
+    retriesRef.current = 0
+    setRetryCount(0)
 
     const cleanup = () => {
       stopHeartbeat()
@@ -109,6 +110,7 @@ export function useRunSocket(
         timerRef.current = null
       }
       if (wsRef.current) {
+        wsRef.current.onopen = null
         wsRef.current.onclose = null
         wsRef.current.onmessage = null
         wsRef.current.onerror = null
@@ -118,22 +120,21 @@ export function useRunSocket(
     }
 
     const connect = () => {
-      if (closedByUnmount || terminal) return
+      if (closedByUnmount || terminalRef.current) return
       // 重试中的连接尝试要显示「重连中」而不是「连接中」
-      setStatus(retries > 0 ? 'reconnecting' : 'connecting')
+      setStatus(retriesRef.current > 0 ? 'reconnecting' : 'connecting')
       // 用 ref 里的最新 token 建连（握手只校验一次，续期不影响已建连接）
       const ws = new WebSocket(wsUrl(runId), [BEARER_PROTOCOL, tokenRef.current ?? ''])
       wsRef.current = ws
 
       ws.onopen = () => {
-        retries = 0
         retriesRef.current = 0
         setRetryCount(0)
         setStatus('connected')
         setConnected(true)
         // 心跳：服务端回 pong，同时刷新反代的空闲计时
         stopHeartbeat()
-        heartbeat = window.setInterval(() => {
+        heartbeatRef.current = window.setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'ping' }))
           }
@@ -145,8 +146,10 @@ export function useRunSocket(
           const event = JSON.parse(msg.data as string) as RunSocketEvent
           onEventRef.current(event)
           if (TERMINAL_EVENTS.has(event.type)) {
-            terminal = true
+            terminalRef.current = true
             stopHeartbeat()
+            setConnected(false)
+            setStatus('connecting')
             ws.close(1000, 'run-terminal')
           }
         } catch {
@@ -157,13 +160,13 @@ export function useRunSocket(
       ws.onclose = () => {
         stopHeartbeat()
         setConnected(false)
-        if (closedByUnmount || terminal) return
-        if (retries < MAX_RETRIES) {
-          retries += 1
-          retriesRef.current = retries
-          setRetryCount(retries)
+        if (closedByUnmount || terminalRef.current) return
+        if (retriesRef.current < MAX_RETRIES) {
+          const nextRetries = retriesRef.current + 1
+          retriesRef.current = nextRetries
+          setRetryCount(nextRetries)
           setStatus('reconnecting')
-          const delay = BASE_DELAY_MS * 2 ** (retries - 1)
+          const delay = BASE_DELAY_MS * 2 ** (nextRetries - 1)
           timerRef.current = window.setTimeout(connect, delay)
         } else {
           // 退避耗尽：不再自动重连，等用户手动（页面此时应降级轮询）
@@ -192,14 +195,18 @@ export function useRunSocket(
     status,
     retryCount,
     reconnect: () => {
-      // 手动重连：重置退避计数，清掉在途计时器与旧 socket，立刻重连
+      // 手动重连 / 任务重试：重置终态锁与退避计数，清理在途心跳与旧 socket，立刻重连
+      terminalRef.current = false
       retriesRef.current = 0
       setRetryCount(0)
+      stopHeartbeat()
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current)
         timerRef.current = null
       }
       if (wsRef.current) {
+        wsRef.current.onopen = null
+        wsRef.current.onmessage = null
         wsRef.current.onclose = null
         wsRef.current.onerror = null
         wsRef.current.close()

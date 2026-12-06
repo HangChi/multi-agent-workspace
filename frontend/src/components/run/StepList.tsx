@@ -34,14 +34,16 @@ function summarizeStepSnippet(step: RunStep, stream?: StepStreamBuffer): string 
     const toolCalls = Array.isArray(out?.tool_calls) ? out.tool_calls : []
 
     if (step.status === 'running') {
-      if (liveContent) return liveContent.replace(/\s+/g, ' ').slice(-48)
-      if (liveReasoning) return `思考：${liveReasoning.replace(/\s+/g, ' ').slice(-42)}`
+      if (liveContent) return liveContent.slice(-180).replace(/\s+/g, ' ').slice(-48)
+      if (liveReasoning) return `思考：${liveReasoning.slice(-180).replace(/\s+/g, ' ').slice(-42)}`
       return '正在流式生成…'
     }
     if (toolCalls.length > 0) {
       const names = toolCalls
         .map((tc) =>
-          tc && typeof tc === 'object' && 'name' in tc ? String((tc as { name?: unknown }).name) : ''
+          tc && typeof tc === 'object' && 'name' in tc
+            ? String((tc as { name?: unknown }).name)
+            : ''
         )
         .filter(Boolean)
       if (names.length > 0) return `调用 ${names.join(', ')}`
@@ -49,7 +51,12 @@ function summarizeStepSnippet(step: RunStep, stream?: StepStreamBuffer): string 
     const persistedContent =
       typeof out?.content === 'string' && out.content.trim() ? out.content.trim() : ''
     const text = persistedContent || liveContent
-    return text ? text.replace(/[#*`>\-\n]+/g, ' ').trim().slice(0, 44) : null
+    return text
+      ? text
+          .replace(/[#*`>\-\n]+/g, ' ')
+          .trim()
+          .slice(0, 44)
+      : null
   }
 
   if (step.kind === 'tool') {
@@ -124,11 +131,7 @@ export function StepList({ steps, streams, selectedSeq = null, onSelectSeq }: St
               role={interactive ? 'button' : undefined}
               tabIndex={interactive ? 0 : undefined}
               aria-pressed={interactive ? isSelected : undefined}
-              onClick={
-                interactive
-                  ? () => onSelectSeq?.(isSelected ? null : step.seq)
-                  : undefined
-              }
+              onClick={interactive ? () => onSelectSeq?.(isSelected ? null : step.seq) : undefined}
               onKeyDown={
                 interactive
                   ? (e) => {

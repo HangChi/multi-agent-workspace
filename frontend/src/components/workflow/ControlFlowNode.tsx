@@ -8,6 +8,8 @@
  * - 支持一键中断当前活跃分支或删除该控制节点。
  */
 
+import { memo } from 'react'
+
 import type { Group, RunSummary } from '../../api/endpoints'
 import { Badge } from '../ui/Badge'
 import { Icon } from '../ui/Icons'
@@ -26,7 +28,7 @@ export interface ControlFlowNodeProps {
   onDeleteNode: (groupId: string) => void
 }
 
-export function ControlFlowNode({
+export const ControlFlowNode = memo(function ControlFlowNode({
   group,
   activeRuns,
   acceptingRequestDrop,
@@ -155,4 +157,4 @@ export function ControlFlowNode({
       </div>
     </div>
   )
-}
+})

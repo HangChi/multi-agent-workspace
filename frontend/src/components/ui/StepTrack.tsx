@@ -41,11 +41,18 @@ function segmentClass(step: StepTrackStep): string {
   return 'bg-ink-muted'
 }
 
-export function StepTrack({ steps, capacity, size = 'md', className, label = '执行步骤' }: StepTrackProps) {
+export function StepTrack({
+  steps,
+  capacity,
+  size = 'md',
+  className,
+  label = '执行步骤',
+}: StepTrackProps) {
   const remaining = capacity ? Math.max(0, capacity - steps.length) : 0
   const total = steps.length + remaining
   const scale = total > MAX_SEGMENTS ? MAX_SEGMENTS / total : 1
-  const visibleSteps = scale < 1 ? sample(steps, Math.max(1, Math.round(steps.length * scale))) : steps
+  const visibleSteps =
+    scale < 1 ? sample(steps, Math.max(1, Math.round(steps.length * scale))) : steps
   const visibleRemaining = scale < 1 ? Math.round(remaining * scale) : remaining
 
   const failed = steps.filter((s) => s.status === 'failed').length
@@ -60,7 +67,11 @@ export function StepTrack({ steps, capacity, size = 'md', className, label = '�
     <div
       role="img"
       aria-label={description}
-      className={cn('flex w-full items-center gap-[3px]', size === 'sm' ? 'h-1.5' : 'h-2', className)}
+      className={cn(
+        'flex w-full items-center gap-[3px]',
+        size === 'sm' ? 'h-1.5' : 'h-2',
+        className
+      )}
     >
       {visibleSteps.map((step, i) => (
         <span
@@ -101,7 +112,12 @@ export function StepTrackLegend({ className }: { className?: string }) {
     { label: '失败', cls: 'bg-rose-500' },
   ]
   return (
-    <ul className={cn('flex flex-wrap items-center gap-x-3 gap-y-1 text-micro text-ink-faint', className)}>
+    <ul
+      className={cn(
+        'flex flex-wrap items-center gap-x-3 gap-y-1 text-micro text-ink-faint',
+        className
+      )}
+    >
       {items.map((it) => (
         <li key={it.label} className="inline-flex items-center gap-1.5">
           <span aria-hidden="true" className={cn('h-2 w-2 rounded-[2px]', it.cls)} />

@@ -56,8 +56,10 @@ export function ExternalToolServers() {
     queryFn: fetchExternalServers,
   })
 
-  const invalidate = () =>
+  const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['external-tool-servers'] })
+    void queryClient.invalidateQueries({ queryKey: ['marketplace-tools'] })
+  }
 
   const review = useMutation({
     mutationFn: ({

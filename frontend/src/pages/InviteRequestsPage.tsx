@@ -45,8 +45,7 @@ export function InviteRequestsPage() {
   const confirm = useConfirm()
   const isAdmin = user?.role === 'admin'
   const [searchParams, setSearchParams] = useSearchParams()
-  const adminTab: AdminInviteTab =
-    searchParams.get('tab') === 'requests' ? 'requests' : 'codes'
+  const adminTab: AdminInviteTab = searchParams.get('tab') === 'requests' ? 'requests' : 'codes'
 
   const setAdminTab = (next: AdminInviteTab) => {
     const nextParams = new URLSearchParams(searchParams)
@@ -77,10 +76,14 @@ export function InviteRequestsPage() {
   }
 
   const createMut = useMutation({
-    mutationFn: () => createInviteRequest({ role, count: Number(count), reason }),
+    mutationFn: () => {
+      const parsed = Math.max(1, Math.min(20, Math.trunc(Number(count) || 1)))
+      return createInviteRequest({ role, count: parsed, reason: reason.trim() })
+    },
     onSuccess: () => {
       setReason('')
       setCount('1')
+      setError(null)
       toast.success('已提交申请，等待管理员审批')
       invalidate()
     },
@@ -191,7 +194,7 @@ export function InviteRequestsPage() {
               rows={rows}
               pendingCount={pending.length}
               isAdmin
-              approving={approveMut.isPending}
+              approvingId={approveMut.isPending ? (approveMut.variables ?? null) : null}
               onApprove={(id) => approveMut.mutate(id)}
               onReject={(row) => void onReject(row)}
             />
@@ -244,7 +247,7 @@ export function InviteRequestsPage() {
             rows={rows}
             pendingCount={pending.length}
             isAdmin={false}
-            approving={false}
+            approvingId={null}
             onApprove={() => undefined}
             onReject={() => undefined}
           />
@@ -258,14 +261,14 @@ function RequestQueueSection({
   rows,
   pendingCount,
   isAdmin,
-  approving,
+  approvingId,
   onApprove,
   onReject,
 }: {
   rows: InviteRequest[]
   pendingCount: number
   isAdmin: boolean
-  approving: boolean
+  approvingId: string | null
   onApprove: (id: string) => void
   onReject: (row: InviteRequest) => void
 }) {
@@ -294,9 +297,7 @@ function RequestQueueSection({
             <li key={row.id}>
               <Card padding="sm">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone={STATUS_META[row.status].tone}>
-                    {STATUS_META[row.status].label}
-                  </Badge>
+                  <Badge tone={STATUS_META[row.status].tone}>{STATUS_META[row.status].label}</Badge>
                   <span className="text-ui text-ink-soft">
                     {row.role === 'member' ? '成员' : '只读'} × {row.count}
                   </span>
@@ -311,15 +312,15 @@ function RequestQueueSection({
                   </span>
                   {isAdmin && row.status === 'pending' && (
                     <span className="flex items-center gap-1">
-                      <Button size="sm" loading={approving} onClick={() => onApprove(row.id)}>
-                        批准并生成
-                      </Button>
                       <Button
                         size="sm"
-                        variant="ghost"
-                        tone="danger"
-                        onClick={() => onReject(row)}
+                        loading={approvingId === row.id}
+                        disabled={approvingId !== null && approvingId !== row.id}
+                        onClick={() => onApprove(row.id)}
                       >
+                        批准并生成
+                      </Button>
+                      <Button size="sm" variant="ghost" tone="danger" onClick={() => onReject(row)}>
                         拒绝
                       </Button>
                     </span>

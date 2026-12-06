@@ -13,6 +13,7 @@ interface BoardState {
   openAssign: (request: WorkRequest, target: AssignTarget) => void
   closeAssign: () => void
   setRunForRequest: (requestId: string, runId: string) => void
+  reset: () => void
 }
 
 export const useBoardStore = create<BoardState>((set) => ({
@@ -25,4 +26,6 @@ export const useBoardStore = create<BoardState>((set) => ({
 
   setRunForRequest: (requestId, runId) =>
     set((state) => ({ runByRequest: { ...state.runByRequest, [requestId]: runId } })),
+
+  reset: () => set({ pending: null, runByRequest: {} }),
 }))

@@ -3,7 +3,7 @@
  * 不使用 dangerouslySetInnerHTML，天然杜绝 XSS，支持流式未闭合代码块平滑展示与打字光标。
  */
 
-import { Fragment, type ReactNode } from 'react'
+import { Fragment, memo, useMemo, type ReactNode } from 'react'
 
 import { cn } from '../ui/cn'
 
@@ -215,8 +215,12 @@ const CURSOR = (
   />
 )
 
-export function FormattedOutput({ content, streaming = false, className }: FormattedOutputProps) {
-  const blocks = parseBlocks(content)
+export const FormattedOutput = memo(function FormattedOutput({
+  content,
+  streaming = false,
+  className,
+}: FormattedOutputProps) {
+  const blocks = useMemo(() => parseBlocks(content), [content])
 
   if (blocks.length === 0) {
     return streaming ? <div className={cn('py-1', className)}>{CURSOR}</div> : null
@@ -262,7 +266,10 @@ export function FormattedOutput({ content, streaming = false, className }: Forma
             )
           case 'ul':
             return (
-              <ul key={idx} className="list-disc space-y-1.5 pl-5 text-ink-soft marker:text-ink-faint">
+              <ul
+                key={idx}
+                className="list-disc space-y-1.5 pl-5 text-ink-soft marker:text-ink-faint"
+              >
                 {block.items.map((item, itemIdx) => (
                   <li key={itemIdx} className="leading-relaxed">
                     {renderInline(item)}
@@ -273,7 +280,10 @@ export function FormattedOutput({ content, streaming = false, className }: Forma
             )
           case 'ol':
             return (
-              <ol key={idx} className="list-decimal space-y-1.5 pl-5 text-ink-soft marker:font-mono marker:text-xs marker:text-ink-faint">
+              <ol
+                key={idx}
+                className="list-decimal space-y-1.5 pl-5 text-ink-soft marker:font-mono marker:text-xs marker:text-ink-faint"
+              >
                 {block.items.map((item, itemIdx) => (
                   <li key={itemIdx} className="leading-relaxed">
                     {renderInline(item)}
@@ -345,4 +355,4 @@ export function FormattedOutput({ content, streaming = false, className }: Forma
       })}
     </div>
   )
-}
+})

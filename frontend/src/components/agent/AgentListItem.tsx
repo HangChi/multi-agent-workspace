@@ -48,9 +48,7 @@ export function AgentListItem({
           <span
             className={cn(
               'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ring-1 ring-inset',
-              active
-                ? 'bg-ink text-on-ink ring-ink'
-                : 'bg-surface-subtle text-ink-faint ring-line'
+              active ? 'bg-ink text-on-ink ring-ink' : 'bg-surface-subtle text-ink-faint ring-line'
             )}
           >
             <Icon name="bot" className="h-[18px] w-[18px]" />

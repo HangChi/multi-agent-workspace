@@ -43,7 +43,12 @@ import { ControlFlowNode } from './ControlFlowNode'
 const POSITION_STORAGE_KEY = 'aw.workflow.dag.positions.v2'
 
 /** 待派发新需求状态 */
-const INBOX_STATUSES = new Set<WorkRequest['status']>(['created', 'pending', 'accepted', 'assigned'])
+const INBOX_STATUSES = new Set<WorkRequest['status']>([
+  'created',
+  'pending',
+  'accepted',
+  'assigned',
+])
 
 interface NodePos {
   x: number
@@ -252,47 +257,60 @@ export function WorkflowCanvas({
   }, [groups])
 
   // 统一把所有 Run 汇聚到对应的唯一单 Agent 节点（单跑 + 工作流子任务全在同一个节点上，绝不分家！）
-  const { runsByAgent, activeRunsByGroup, latestFailedRunByRequest, latestRunByRequest } =
-    useMemo(() => {
-      const runsByAgent = new Map<string, RunSummary[]>()
-      const activeRunsByGroup = new Map<string, RunSummary[]>()
-      const latestFailedRunByRequest = new Map<string, RunSummary>()
-      const latestRunByRequest = new Map<string, RunSummary>()
-      const activeSet = new Set(['queued', 'running', 'retrying', 'needs_input'])
+  const {
+    runsByAgent,
+    activeRunsByGroup,
+    runGroupById,
+    latestFailedRunByRequest,
+    latestRunByRequest,
+  } = useMemo(() => {
+    const runsByAgent = new Map<string, RunSummary[]>()
+    const activeRunsByGroup = new Map<string, RunSummary[]>()
+    const runGroupById = new Map<string, string>()
+    const latestFailedRunByRequest = new Map<string, RunSummary>()
+    const latestRunByRequest = new Map<string, RunSummary>()
+    const activeSet = new Set(['queued', 'running', 'retrying', 'needs_input'])
 
-      for (const run of runs) {
-        if (run.assignee_type === 'agent') {
-          const list = runsByAgent.get(run.assignee_id) ?? []
+    for (const run of runs) {
+      if (run.assignee_type === 'agent') {
+        const list = runsByAgent.get(run.assignee_id) ?? []
+        list.push(run)
+        runsByAgent.set(run.assignee_id, list)
+      } else if (run.assignee_type === 'group') {
+        runGroupById.set(run.id, run.assignee_id)
+        if (activeSet.has(run.status)) {
+          const list = activeRunsByGroup.get(run.assignee_id) ?? []
           list.push(run)
-          runsByAgent.set(run.assignee_id, list)
-        } else if (run.assignee_type === 'group') {
-          if (activeSet.has(run.status)) {
-            const list = activeRunsByGroup.get(run.assignee_id) ?? []
-            list.push(run)
-            activeRunsByGroup.set(run.assignee_id, list)
-          }
-        }
-        if (
-          ['failed', 'timeout', 'cancelled'].includes(run.status) &&
-          !latestFailedRunByRequest.has(run.request_id)
-        ) {
-          latestFailedRunByRequest.set(run.request_id, run)
-        }
-        const prev = latestRunByRequest.get(run.request_id)
-        if (!prev) {
-          latestRunByRequest.set(run.request_id, run)
-        } else if (activeSet.has(run.status) && !activeSet.has(prev.status)) {
-          latestRunByRequest.set(run.request_id, run)
-        } else if (
-          activeSet.has(run.status) === activeSet.has(prev.status) &&
-          run.assignee_type === 'agent' &&
-          prev.assignee_type !== 'agent'
-        ) {
-          latestRunByRequest.set(run.request_id, run)
+          activeRunsByGroup.set(run.assignee_id, list)
         }
       }
-      return { runsByAgent, activeRunsByGroup, latestFailedRunByRequest, latestRunByRequest }
-    }, [runs])
+      if (
+        ['failed', 'timeout', 'cancelled'].includes(run.status) &&
+        !latestFailedRunByRequest.has(run.request_id)
+      ) {
+        latestFailedRunByRequest.set(run.request_id, run)
+      }
+      const prev = latestRunByRequest.get(run.request_id)
+      if (!prev) {
+        latestRunByRequest.set(run.request_id, run)
+      } else if (activeSet.has(run.status) && !activeSet.has(prev.status)) {
+        latestRunByRequest.set(run.request_id, run)
+      } else if (
+        activeSet.has(run.status) === activeSet.has(prev.status) &&
+        run.assignee_type === 'agent' &&
+        prev.assignee_type !== 'agent'
+      ) {
+        latestRunByRequest.set(run.request_id, run)
+      }
+    }
+    return {
+      runsByAgent,
+      activeRunsByGroup,
+      runGroupById,
+      latestFailedRunByRequest,
+      latestRunByRequest,
+    }
+  }, [runs])
 
   // 推导画布上的全部有向边（GraphEdgeSpec[]）
   const edgeSpecs = useMemo<GraphEdgeSpec[]>(() => {
@@ -306,10 +324,11 @@ export function WorkflowCanvas({
       for (let i = 0; i < sorted.length - 1; i += 1) {
         const from = sorted[i]
         const to = sorted[i + 1]
-        const targetRuns = (runsByAgent.get(to.agent_id) ?? []).filter((r) => r.parent_run_id != null)
-        const sourceRuns = (runsByAgent.get(from.agent_id) ?? []).filter(
-          (r) => r.parent_run_id != null
-        )
+        const belongsToGroup = (r: RunSummary) =>
+          r.parent_run_id != null &&
+          (!runGroupById.has(r.parent_run_id) || runGroupById.get(r.parent_run_id) === pg.id)
+        const targetRuns = (runsByAgent.get(to.agent_id) ?? []).filter(belongsToGroup)
+        const sourceRuns = (runsByAgent.get(from.agent_id) ?? []).filter(belongsToGroup)
         const active = targetRuns.some((r) =>
           ['queued', 'running', 'retrying', 'needs_input'].includes(r.status)
         )
@@ -341,10 +360,16 @@ export function WorkflowCanvas({
         .sort((a, b) => a.position - b.position)
         .filter((m) => agentMap.has(m.agent_id))
       for (const m of sorted) {
-        const targetRuns = (runsByAgent.get(m.agent_id) ?? []).filter((r) => r.parent_run_id != null)
+        const targetRuns = (runsByAgent.get(m.agent_id) ?? []).filter(
+          (r) =>
+            r.parent_run_id != null &&
+            (!runGroupById.has(r.parent_run_id) || runGroupById.get(r.parent_run_id) === cg.id)
+        )
         const active =
           (activeRunsByGroup.get(cg.id)?.length ?? 0) > 0 ||
-          targetRuns.some((r) => ['queued', 'running', 'retrying', 'needs_input'].includes(r.status))
+          targetRuns.some((r) =>
+            ['queued', 'running', 'retrying', 'needs_input'].includes(r.status)
+          )
         const failed =
           !active && targetRuns.some((r) => r.status === 'failed' || r.status === 'timeout')
         const completed = !active && !failed && targetRuns.some((r) => r.status === 'completed')
@@ -364,7 +389,7 @@ export function WorkflowCanvas({
     }
 
     return specs
-  }, [pipelineGroups, controlGroups, agentMap, runsByAgent, activeRunsByGroup])
+  }, [pipelineGroups, controlGroups, agentMap, runsByAgent, activeRunsByGroup, runGroupById])
 
   // DAG 拓扑自动排版坐标（按左→右分层排列，绝不堆叠）
   const defaultPositions = useMemo(() => {
@@ -571,17 +596,70 @@ export function WorkflowCanvas({
     [pipelineRoleByAgent, entrySingleOnly, onDirectAssign]
   )
 
-  // 全局连线拖拽事件循环
+  // 全局连线拖拽事件循环（仅按布尔态绑定一次监听，通过 ref 读最新连线坐标与回调，避免 120Hz 反复拆绑监听）
+  const isDraggingWire = dragWire !== null
+  const dragWireStateRef = useRef(dragWire)
+  const dragCtxRef = useRef({
+    findNearestTargetKey,
+    dispatchToAgentNode,
+    onDirectAssign,
+    onColleagueAssignStart,
+    onLinkNodes,
+    groups,
+    agentMap,
+    mutatingGraph,
+    getPos,
+    positions,
+  })
   useEffect(() => {
-    if (!dragWire) return
+    dragWireStateRef.current = dragWire
+  }, [dragWire])
+  useEffect(() => {
+    dragCtxRef.current = {
+      findNearestTargetKey,
+      dispatchToAgentNode,
+      onDirectAssign,
+      onColleagueAssignStart,
+      onLinkNodes,
+      groups,
+      agentMap,
+      mutatingGraph,
+      getPos,
+      positions,
+    }
+  }, [
+    findNearestTargetKey,
+    dispatchToAgentNode,
+    onDirectAssign,
+    onColleagueAssignStart,
+    onLinkNodes,
+    groups,
+    agentMap,
+    mutatingGraph,
+    getPos,
+    positions,
+  ])
+
+  const activeGestureCleanupRef = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    return () => {
+      activeGestureCleanupRef.current?.()
+      activeGestureCleanupRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!isDraggingWire) return
 
     const onMove = (e: PointerEvent) => {
-      const snappedKey = findNearestTargetKey(
+      const currentWire = dragWireStateRef.current
+      if (!currentWire) return
+      const snappedKey = dragCtxRef.current.findNearestTargetKey(
         e.clientX,
         e.clientY,
-        dragWire.mode,
-        dragWire.mode === 'link' && dragWire.sourceKind === 'agent'
-          ? dragWire.sourceId
+        currentWire.mode,
+        currentWire.mode === 'link' && currentWire.sourceKind === 'agent'
+          ? currentWire.sourceId
           : undefined
       )
       let curX = e.clientX
@@ -594,45 +672,51 @@ export function WorkflowCanvas({
           curY = r.top + r.height / 2
         }
       }
-      setDragWire((prev) => (prev ? { ...prev, curX, curY, snappedKey } : null))
+      setDragWire((prev) =>
+        prev
+          ? prev.curX === curX && prev.curY === curY && prev.snappedKey === snappedKey
+            ? prev
+            : { ...prev, curX, curY, snappedKey }
+          : null
+      )
     }
 
     const onUp = () => {
-      const current = dragWire
+      const current = dragWireStateRef.current
+      const ctx = dragCtxRef.current
       setDragWire(null)
       if (!current?.snappedKey) return
 
       if (current.mode === 'request') {
         const key = current.snappedKey
         if (key.startsWith('agent:')) {
-          dispatchToAgentNode(current.request, key.slice('agent:'.length))
+          ctx.dispatchToAgentNode(current.request, key.slice('agent:'.length))
         } else if (key.startsWith('group:')) {
           const gid = key.slice('group:'.length)
-          const grp = groups.find((g) => g.id === gid)
-          onDirectAssign(
+          const grp = ctx.groups.find((g) => g.id === gid)
+          ctx.onDirectAssign(
             current.request,
             { kind: 'group', id: gid },
             grp?.routing_strategy ?? 'fan_out'
           )
         } else if (key.startsWith('user:')) {
-          onColleagueAssignStart(current.request, {
+          ctx.onColleagueAssignStart(current.request, {
             kind: 'user',
             id: key.slice('user:'.length),
           })
         }
       } else if (current.mode === 'link') {
         const targetId = current.snappedKey.slice('agent:'.length)
-        const toAgent = agentMap.get(targetId)
-        if (toAgent && !mutatingGraph) {
-          // 若目标节点原本叠在源节点左方且未手动摆远，顺手把目标放到源节点右侧方便看清流向
+        const toAgent = ctx.agentMap.get(targetId)
+        if (toAgent && !ctx.mutatingGraph) {
           const srcPosKey =
             current.sourceKind === 'agent'
               ? `agent:${current.sourceId}`
               : `group:${current.sourceId}`
           const dstPosKey = `agent:${toAgent.id}`
-          const srcPos = getPos(srcPosKey)
-          const dstPos = getPos(dstPosKey)
-          if (dstPos.x < srcPos.x + 220 && !positions[dstPosKey]) {
+          const srcPos = ctx.getPos(srcPosKey)
+          const dstPos = ctx.getPos(dstPosKey)
+          if (dstPos.x < srcPos.x + 220 && !ctx.positions[dstPosKey]) {
             const nudged = { x: srcPos.x + 368, y: srcPos.y }
             setPositions((prev) => {
               const next = { ...prev, [dstPosKey]: nudged }
@@ -641,10 +725,9 @@ export function WorkflowCanvas({
             })
           }
           setMutatingGraph(true)
-          void onLinkNodes(
-            { kind: current.sourceKind, id: current.sourceId },
-            toAgent
-          ).finally(() => setMutatingGraph(false))
+          void ctx
+            .onLinkNodes({ kind: current.sourceKind, id: current.sourceId }, toAgent)
+            .finally(() => setMutatingGraph(false))
         }
       }
     }
@@ -665,19 +748,7 @@ export function WorkflowCanvas({
       window.removeEventListener('pointercancel', onUp)
       window.removeEventListener('keydown', onKeyDown)
     }
-  }, [
-    dragWire,
-    findNearestTargetKey,
-    dispatchToAgentNode,
-    onDirectAssign,
-    onColleagueAssignStart,
-    onLinkNodes,
-    groups,
-    agentMap,
-    mutatingGraph,
-    getPos,
-    positions,
-  ])
+  }, [isDraggingWire])
 
   const startRequestWireDrag = (e: React.PointerEvent<HTMLElement>, req: WorkRequest) => {
     if (e.button !== 0) return
@@ -710,12 +781,15 @@ export function WorkflowCanvas({
     }
 
     const cleanupCheck = () => {
+      activeGestureCleanupRef.current = null
       window.removeEventListener('selectstart', blockSelect, true)
       window.removeEventListener('pointermove', onMoveCheck)
       window.removeEventListener('pointerup', cleanupCheck)
       window.removeEventListener('pointercancel', cleanupCheck)
     }
 
+    activeGestureCleanupRef.current?.()
+    activeGestureCleanupRef.current = cleanupCheck
     window.addEventListener('pointermove', onMoveCheck)
     window.addEventListener('pointerup', cleanupCheck)
     window.addEventListener('pointercancel', cleanupCheck)
@@ -753,6 +827,7 @@ export function WorkflowCanvas({
     const startClientX = e.clientX
     const startClientY = e.clientY
     const initial = getPos(nodeKey)
+    let latestPositions: Record<string, NodePos> | null = null
 
     const onMove = (ev: PointerEvent) => {
       const dx = (ev.clientX - startClientX) / zoom
@@ -762,19 +837,27 @@ export function WorkflowCanvas({
         y: Math.max(8, Math.round(initial.y + dy)),
       }
       setPositions((prev) => {
+        if (prev[nodeKey]?.x === nextPos.x && prev[nodeKey]?.y === nextPos.y) return prev
         const updated = { ...prev, [nodeKey]: nextPos }
-        savePositions(updated)
+        latestPositions = updated
         return updated
       })
     }
 
     const onUp = () => {
+      activeGestureCleanupRef.current = null
       releaseLock()
+      if (latestPositions) {
+        savePositions(latestPositions)
+        latestPositions = null
+      }
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
     }
 
+    activeGestureCleanupRef.current?.()
+    activeGestureCleanupRef.current = onUp
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onUp)
@@ -797,22 +880,31 @@ export function WorkflowCanvas({
       setPan({ x: ev.clientX - startX, y: ev.clientY - startY })
     }
     const onUp = () => {
+      activeGestureCleanupRef.current = null
       releaseLock()
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
     }
+    activeGestureCleanupRef.current?.()
+    activeGestureCleanupRef.current = onUp
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onUp)
   }
 
-  const onCanvasWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!(e.ctrlKey || e.metaKey)) return
-    e.preventDefault()
-    const delta = e.deltaY < 0 ? 0.08 : -0.08
-    setZoom((z) => Math.min(1.35, Math.max(0.6, Number((z + delta).toFixed(2)))))
-  }
+  useEffect(() => {
+    const el = viewportRef.current
+    if (!el) return
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return
+      e.preventDefault()
+      const delta = e.deltaY < 0 ? 0.08 : -0.08
+      setZoom((z) => Math.min(1.35, Math.max(0.6, Number((z + delta).toFixed(2)))))
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
 
   const activeRunCount = runs.filter(
     (r) => !r.parent_run_id && ['queued', 'running', 'retrying', 'needs_input'].includes(r.status)
@@ -905,8 +997,7 @@ export function WorkflowCanvas({
               title="在画布上添加一个并行广播控制节点，可拉线连向多个 Agent 同时并发执行"
               className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface-muted px-2.5 text-xs font-medium text-ink-soft transition-colors hover:border-brand-400 hover:bg-surface-brand hover:text-accent disabled:opacity-50"
             >
-              <span className="font-mono font-bold text-accent">⑃</span>
-              + 并行节点
+              <span className="font-mono font-bold text-accent">⑃</span>+ 并行节点
             </button>
             <button
               type="button"
@@ -918,8 +1009,7 @@ export function WorkflowCanvas({
               title="在画布上添加一个 LLM 智能路由节点，按需求内容自动择优分发给下游 Agent"
               className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface-muted px-2.5 text-xs font-medium text-ink-soft transition-colors hover:border-brand-400 hover:bg-surface-brand hover:text-accent disabled:opacity-50"
             >
-              <span className="font-mono font-bold text-accent">◇</span>
-              + 路由节点
+              <span className="font-mono font-bold text-accent">◇</span>+ 路由节点
             </button>
           </div>
 
@@ -1301,7 +1391,6 @@ export function WorkflowCanvas({
           ref={viewportRef}
           aria-label="工作流调度画布"
           onPointerDown={startCanvasPan}
-          onWheel={onCanvasWheel}
           style={{ backgroundPosition: `${pan.x}px ${pan.y}px` }}
           className="canvas-dots relative h-[560px] min-h-0 select-none overflow-auto rounded-xl border border-line bg-surface-muted/55 lg:h-full"
         >
@@ -1449,11 +1538,7 @@ export function WorkflowCanvas({
                 const pos = getPos(`group:${cg.id}`)
                 const portKey = `group:${cg.id}`
                 return (
-                  <div
-                    key={cg.id}
-                    style={{ left: pos.x, top: pos.y }}
-                    className="absolute z-10"
-                  >
+                  <div key={cg.id} style={{ left: pos.x, top: pos.y }} className="absolute z-10">
                     <ControlFlowNode
                       group={cg}
                       activeRuns={activeRunsByGroup.get(cg.id) ?? []}
@@ -1485,11 +1570,7 @@ export function WorkflowCanvas({
                     !(dragWire.sourceKind === 'agent' && dragWire.sourceId === agent.id))
 
                 return (
-                  <div
-                    key={agent.id}
-                    style={{ left: pos.x, top: pos.y }}
-                    className="absolute z-10"
-                  >
+                  <div key={agent.id} style={{ left: pos.x, top: pos.y }} className="absolute z-10">
                     <AgentFlowNode
                       agent={agent}
                       runs={agentRuns}

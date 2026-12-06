@@ -54,6 +54,11 @@ const TYPE_META: Record<
   // 010：成员变动（两种共用一条 meta，文案按 type 二分）
   project_member_added: { label: '成员变动', icon: 'users' },
   project_member_removed: { label: '成员变动', icon: 'users' },
+  // 017：项目所有权移交
+  project_ownership_received: { label: '项目移交', icon: 'users' },
+  // 027：邀请码申请审批结果
+  invite_request_approved: { label: '申请通过', icon: 'check-circle' },
+  invite_request_rejected: { label: '申请拒绝', icon: 'x-circle' },
 }
 
 /** 后端新增通知类型时不能把整个铃铛搞崩（TYPE_META 直索引会 TypeError） */
@@ -160,8 +165,21 @@ export function NotificationBell() {
   }
 
   const openNotification = (n: Notification) => {
+    if (!n.read_at) {
+      void markNotificationsRead([n.id])
+        .then(() => qc.invalidateQueries({ queryKey: ['notifications'] }))
+        .catch(() => undefined)
+    }
     if (n.request_id) {
       navigate(`/?request=${n.request_id}`)
+    } else if (
+      n.type === 'project_member_added' ||
+      n.type === 'project_member_removed' ||
+      n.type === 'project_ownership_received'
+    ) {
+      navigate('/projects')
+    } else if (n.type === 'invite_request_approved' || n.type === 'invite_request_rejected') {
+      navigate('/settings/invite-requests')
     }
   }
 

@@ -38,8 +38,7 @@ const VARIANTS: Record<ButtonVariant, string> = {
     'border border-brand-300/70 bg-transparent text-accent hover:border-brand-400 hover:bg-brand-50 active:bg-brand-100',
   ghost:
     'border border-transparent text-ink-soft hover:bg-ink/[0.06] hover:text-ink active:bg-ink/10',
-  danger:
-    'border border-rose-700 bg-rose-600 text-white hover:bg-rose-700 active:bg-rose-800',
+  danger: 'border border-rose-700 bg-rose-600 text-white hover:bg-rose-700 active:bg-rose-800',
   success:
     'border border-emerald-700 bg-emerald-600 text-white hover:bg-emerald-700 active:bg-emerald-800',
   warning:

@@ -1,6 +1,6 @@
 /** 看板页（T047/T048 + T056-T058）：需求列表 + 创建 + 附件上传 + 拖拽分配。 */
 
-import { useCallback, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 
@@ -29,10 +29,13 @@ import {
   RoutingStrategy,
   WorkRequest,
 } from '../api/endpoints'
-import { Board } from '../components/board/Board'
 import { AssignModal, AssignTarget } from '../components/board/AssignModal'
-import { WorkflowCanvas } from '../components/workflow/WorkflowCanvas'
 import { DispatchPanel } from '../components/board/DispatchPanel'
+
+const Board = lazy(() => import('../components/board/Board').then((m) => ({ default: m.Board })))
+const WorkflowCanvas = lazy(() =>
+  import('../components/workflow/WorkflowCanvas').then((m) => ({ default: m.WorkflowCanvas }))
+)
 import { DependencySection } from '../components/request/DependencySection'
 import { RejectModal } from '../components/board/RejectModal'
 import { AttachmentUploader } from '../components/request/AttachmentUploader'
@@ -100,10 +103,15 @@ export function BoardPage() {
     }
   }
 
-  /** 重拉单个需求的完整详情（经手链/dependencies 只有详情端有）。 */
+  const activeDetailIdRef = useRef<string | null>(null)
+
+  /** 重拉单个需求的完整详情（经手链/dependencies 只有详情端有），防竞态覆写或已关闭重开。 */
   const refreshDetail = useCallback((id: string) => {
+    activeDetailIdRef.current = id
     void fetchRequest(id)
-      .then(setDetail)
+      .then((fresh) => {
+        if (activeDetailIdRef.current === id) setDetail(fresh)
+      })
       .catch(() => undefined)
   }, [])
 
@@ -138,6 +146,7 @@ export function BoardPage() {
   const projectParam = searchParams.get('project')
   const project = projectParam === 'none' || projectParam ? projectParam : null
   const closeDetail = () => {
+    activeDetailIdRef.current = null
     setDetail(null)
     if (deepLinkId) {
       const next = new URLSearchParams(searchParams)
@@ -205,10 +214,16 @@ export function BoardPage() {
   // 工作流画布与经典看板共用运行摘要（活跃运行时 2.5s 刷新，静默时 12s），让经典看板卡片与详情弹窗也能直达 Agent 运行详情
   const { data: runsData } = useQuery({
     queryKey: ['runs', project],
-    queryFn: () =>
-      typeof fetchRuns === 'function'
-        ? fetchRuns({ project_id: project }).catch(() => ({ items: [], total: 0 }))
-        : Promise.resolve({ items: [], total: 0 }),
+    queryFn: async () => {
+      if (typeof fetchRuns !== 'function') return { items: [], total: 0 }
+      try {
+        return await fetchRuns({ project_id: project })
+      } catch (err) {
+        // 已有历史缓存时抛出错误交给 React Query 保留旧数据；首次请求若单测未 mock 则兜底空列表
+        if (qc.getQueryData(['runs', project])) throw err
+        return { items: [], total: 0 }
+      }
+    },
     refetchInterval: (q) => {
       const items = q.state.data?.items ?? []
       const hasActive = items.some((r) =>
@@ -217,6 +232,26 @@ export function BoardPage() {
       return hasActive ? 2500 : 12000
     },
   })
+
+  // 当原本处于排队/执行中的 Run 进入终态或等待输入时，自动联动刷新需求列表，消除看板卡片停留在「执行中」的滞后
+  const prevActiveRunsRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    const items = runsData?.items ?? []
+    const nextActive = new Set(
+      items.filter((r) => ['queued', 'running', 'retrying'].includes(r.status)).map((r) => r.id)
+    )
+    let settled = false
+    for (const oldId of prevActiveRunsRef.current) {
+      if (!nextActive.has(oldId)) {
+        settled = true
+        break
+      }
+    }
+    prevActiveRunsRef.current = nextActive
+    if (settled) {
+      void qc.invalidateQueries({ queryKey: ['requests'] })
+    }
+  }, [runsData, qc])
 
   const createMut = useMutation({
     mutationFn: createRequest,
@@ -229,7 +264,11 @@ export function BoardPage() {
     onError: (err) => setError(extractError(err)),
   })
 
-  const { assign, assignAsync, isPending: assigning } = useAssignRequest((err) => {
+  const {
+    assign,
+    assignAsync,
+    isPending: assigning,
+  } = useAssignRequest((err) => {
     if (err) setError(err)
     else {
       if (pending) {
@@ -415,9 +454,7 @@ export function BoardPage() {
 
         // 情况 C：新建一条干净的两节点串联流
         const baseName = `${fromAgent.name} → ${toAgent.name}`.slice(0, 52)
-        const uniqSuffix = list.some((g) => g.name === baseName)
-          ? ` #${list.length + 1}`
-          : ''
+        const uniqSuffix = list.some((g) => g.name === baseName) ? ` #${list.length + 1}` : ''
         const created = await createGroup({
           name: `${baseName}${uniqSuffix}`,
           description: '画布节点连线工作流',
@@ -706,60 +743,62 @@ export function BoardPage() {
         />
       )}
 
-      {viewMode === 'workflow' ? (
-        <WorkflowCanvas
-          requests={requests}
-          runs={runsData?.items ?? []}
-          agents={activeAgents}
-          groups={allGroups}
-          users={userOptions?.items ?? []}
-          projects={projectOptions?.items ?? []}
-          project={project}
-          onProjectChange={onProjectChange}
-          isLoading={isLoading}
-          busyRunId={busyRunId}
-          onDirectAssign={handleDirectAssign}
-          onColleagueAssignStart={(r, t) => {
-            setError(null)
-            openAssign(r, t)
-          }}
-          onLinkNodes={handleLinkNodes}
-          onDisconnectEdge={handleDisconnectEdge}
-          onCreateControlNode={handleCreateControlNode}
-          onDeleteControlNode={handleDeleteControlNode}
-          onCancelRun={(id) => void handleNodeCancelRun(id)}
-          onRetryRun={(id, fromCancelled) => void handleNodeRetryRun(id, fromCancelled)}
-          onReplyRun={handleNodeReplyRun}
-          onOpenDetail={handleOpenDetail}
-          emptyAction={
-            <Button variant="primary" leftIcon="plus" onClick={() => setShowForm(true)}>
-              新建第一张需求
-            </Button>
-          }
-        />
-      ) : (
-        <Board
-          requests={requests}
-          runs={runsData?.items ?? []}
-          agents={activeAgents}
-          groups={allGroups}
-          users={userOptions?.items ?? []}
-          projects={projectOptions?.items ?? []}
-          project={project}
-          onProjectChange={onProjectChange}
-          isLoading={isLoading}
-          onAssignStart={(r, t) => {
-            setError(null)
-            openAssign(r, t)
-          }}
-          onOpenDetail={handleOpenDetail}
-          emptyAction={
-            <Button variant="primary" leftIcon="plus" onClick={() => setShowForm(true)}>
-              新建第一张需求
-            </Button>
-          }
-        />
-      )}
+      <Suspense fallback={null}>
+        {viewMode === 'workflow' ? (
+          <WorkflowCanvas
+            requests={requests}
+            runs={runsData?.items ?? []}
+            agents={activeAgents}
+            groups={allGroups}
+            users={userOptions?.items ?? []}
+            projects={projectOptions?.items ?? []}
+            project={project}
+            onProjectChange={onProjectChange}
+            isLoading={isLoading}
+            busyRunId={busyRunId}
+            onDirectAssign={handleDirectAssign}
+            onColleagueAssignStart={(r, t) => {
+              setError(null)
+              openAssign(r, t)
+            }}
+            onLinkNodes={handleLinkNodes}
+            onDisconnectEdge={handleDisconnectEdge}
+            onCreateControlNode={handleCreateControlNode}
+            onDeleteControlNode={handleDeleteControlNode}
+            onCancelRun={(id) => void handleNodeCancelRun(id)}
+            onRetryRun={(id, fromCancelled) => void handleNodeRetryRun(id, fromCancelled)}
+            onReplyRun={handleNodeReplyRun}
+            onOpenDetail={handleOpenDetail}
+            emptyAction={
+              <Button variant="primary" leftIcon="plus" onClick={() => setShowForm(true)}>
+                新建第一张需求
+              </Button>
+            }
+          />
+        ) : (
+          <Board
+            requests={requests}
+            runs={runsData?.items ?? []}
+            agents={activeAgents}
+            groups={allGroups}
+            users={userOptions?.items ?? []}
+            projects={projectOptions?.items ?? []}
+            project={project}
+            onProjectChange={onProjectChange}
+            isLoading={isLoading}
+            onAssignStart={(r, t) => {
+              setError(null)
+              openAssign(r, t)
+            }}
+            onOpenDetail={handleOpenDetail}
+            emptyAction={
+              <Button variant="primary" leftIcon="plus" onClick={() => setShowForm(true)}>
+                新建第一张需求
+              </Button>
+            }
+          />
+        )}
+      </Suspense>
 
       {/* 分配 / 分派确认弹窗 */}
       {pending && (
@@ -927,11 +966,7 @@ export function BoardPage() {
                                 Stage #{r.sequence}
                               </span>
                             )}
-                            <Badge
-                              tone={meta.tone}
-                              dot
-                              pulse={r.status === 'running'}
-                            >
+                            <Badge tone={meta.tone} dot pulse={r.status === 'running'}>
                               {meta.label}
                             </Badge>
                             <span className="font-mono text-[11px] tabular-nums text-ink-faint">

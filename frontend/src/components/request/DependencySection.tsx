@@ -315,7 +315,9 @@ function DependencyChain({ requestId }: { requestId: string }) {
           )}
         </p>
         {graph?.truncated && (
-          <span className="text-xs text-signal-ink">节点过多，仅显示前 {graph.nodes.length} 条</span>
+          <span className="text-xs text-signal-ink">
+            节点过多，仅显示前 {graph.nodes.length} 条
+          </span>
         )}
       </div>
 

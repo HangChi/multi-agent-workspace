@@ -151,10 +151,19 @@ export function RunDetailPage() {
   const [activeTab, setActiveTab] = useState<'output' | 'raw' | 'logs'>('output')
 
   const loadedRunRef = useRef(false)
+  const activeRunIdRef = useRef(runId)
   const streamStageRef = useRef<HTMLDivElement>(null)
   const autoFollowRef = useRef(true)
+  const pendingDeltasRef = useRef<Record<number, StepStreamBuffer>>({})
+  const deltaRafRef = useRef<number | null>(null)
 
   useEffect(() => {
+    activeRunIdRef.current = runId
+    pendingDeltasRef.current = {}
+    if (deltaRafRef.current !== null) {
+      window.cancelAnimationFrame(deltaRafRef.current)
+      deltaRafRef.current = null
+    }
     setLogs([])
     setStreams({})
     setSelectedSeq(null)
@@ -166,13 +175,24 @@ export function RunDetailPage() {
     autoFollowRef.current = true
   }, [runId])
 
+  useEffect(() => {
+    return () => {
+      if (deltaRafRef.current !== null) {
+        window.cancelAnimationFrame(deltaRafRef.current)
+        deltaRafRef.current = null
+      }
+    }
+  }, [])
+
   const load = useCallback(async () => {
     if (!runId) return
+    const requestedId = runId
     const firstLoad = !loadedRunRef.current
     if (firstLoad) setLoading(true)
     setError(null)
     try {
-      const fetched = await api.fetchRun(runId)
+      const fetched = await api.fetchRun(requestedId)
+      if (activeRunIdRef.current !== requestedId) return
       setRun((prev) => {
         if (!prev || prev.id !== fetched.id) return fetched
         const prevBySeq = new Map(prev.steps.map((s) => [s.seq, s]))
@@ -198,9 +218,9 @@ export function RunDetailPage() {
       })
       loadedRunRef.current = true
     } catch (e) {
-      setError(extractError(e))
+      if (activeRunIdRef.current === requestedId) setError(extractError(e))
     } finally {
-      setLoading(false)
+      if (activeRunIdRef.current === requestedId) setLoading(false)
     }
   }, [runId])
 
@@ -269,16 +289,34 @@ export function RunDetailPage() {
         const channel = event.channel === 'reasoning' ? 'reasoning' : 'content'
         const delta = typeof event.delta === 'string' ? event.delta : ''
         if (!Number.isFinite(seq) || !delta) break
-        setStreams((prev) => {
-          const cur = prev[seq] ?? {}
-          return {
-            ...prev,
-            [seq]: {
-              ...cur,
-              [channel]: (cur[channel] ?? '') + delta,
-            },
-          }
-        })
+        const pending = pendingDeltasRef.current[seq] ?? {}
+        pendingDeltasRef.current[seq] = {
+          ...pending,
+          [channel]: (pending[channel] ?? '') + delta,
+        }
+        if (deltaRafRef.current === null) {
+          deltaRafRef.current = window.requestAnimationFrame(() => {
+            deltaRafRef.current = null
+            const batch = pendingDeltasRef.current
+            pendingDeltasRef.current = {}
+            const entries = Object.entries(batch)
+            if (entries.length === 0) return
+            setStreams((prev) => {
+              const next = { ...prev }
+              for (const [k, chunk] of entries) {
+                const s = Number(k)
+                const cur = next[s] ?? {}
+                next[s] = {
+                  content: chunk.content ? (cur.content ?? '') + chunk.content : cur.content,
+                  reasoning: chunk.reasoning
+                    ? (cur.reasoning ?? '') + chunk.reasoning
+                    : cur.reasoning,
+                }
+              }
+              return next
+            })
+          })
+        }
         break
       }
       case 'stream_snapshot': {
@@ -482,12 +520,13 @@ export function RunDetailPage() {
     }
   }, [])
 
+  const socketEnabled = Boolean(runId && (!run || !TERMINAL_STATUSES.has(run.status)))
   const {
     connected,
     status: socketStatus,
     retryCount,
     reconnect,
-  } = useRunSocket(runId, onEvent, !!runId)
+  } = useRunSocket(runId, onEvent, socketEnabled)
 
   const wasConnected = useRef(connected)
   useEffect(() => {
@@ -538,6 +577,8 @@ export function RunDetailPage() {
     try {
       await api.cancelRun(runId)
       setRun((prev) => (prev ? { ...prev, status: 'cancelled' } : prev))
+      void qc.invalidateQueries({ queryKey: ['runs'] })
+      void qc.invalidateQueries({ queryKey: ['requests'] })
       toast.success('已取消该运行')
     } catch (e) {
       setActionError(extractError(e))
@@ -552,7 +593,13 @@ export function RunDetailPage() {
     setActing('retry')
     try {
       await api.retryRun(runId)
+      pendingDeltasRef.current = {}
+      setStreams({})
+      setSelectedSeq(null)
       setRun((prev) => (prev ? { ...prev, status: 'queued', error: null } : prev))
+      reconnect()
+      void qc.invalidateQueries({ queryKey: ['runs'] })
+      void qc.invalidateQueries({ queryKey: ['requests'] })
       toast.success('已重新入队')
     } catch (e) {
       setActionError(extractError(e))
@@ -570,6 +617,8 @@ export function RunDetailPage() {
       setRun((prev) => (prev ? { ...prev, status: 'running' } : prev))
       setReplyMessage('')
       setNeedsInputPrompt(null)
+      void qc.invalidateQueries({ queryKey: ['runs'] })
+      void qc.invalidateQueries({ queryKey: ['requests'] })
       toast.success('已提交补充信息，继续执行')
     } catch (e) {
       setActionError(extractError(e))
@@ -659,8 +708,7 @@ export function RunDetailPage() {
     .filter((s) => s.kind !== 'final')
     .map((step) => {
       const buf = streams[step.seq]
-      const persistedContent =
-        typeof step.output?.content === 'string' ? step.output.content : ''
+      const persistedContent = typeof step.output?.content === 'string' ? step.output.content : ''
       const persistedReasoning =
         typeof step.output?.reasoning === 'string' ? step.output.reasoning : ''
       const content =
@@ -696,6 +744,7 @@ export function RunDetailPage() {
         run_id: string
         status: string
         cost_cents: number
+        cost_micros?: number
       }[])
     : null
 
@@ -780,9 +829,7 @@ export function RunDetailPage() {
             </Button>
           )}
 
-          {(run.status === 'failed' ||
-            run.status === 'timeout' ||
-            run.status === 'cancelled') && (
+          {(run.status === 'failed' || run.status === 'timeout' || run.status === 'cancelled') && (
             <Button
               size="xs"
               variant="primary"
@@ -973,9 +1020,7 @@ export function RunDetailPage() {
           {/* 左栏：紧凑执行轨迹（超长步骤也在固定窗口内独立滚动） */}
           <aside className="max-h-[240px] min-h-0 overflow-y-auto bg-surface-muted/40 p-3 md:h-full md:max-h-none">
             <div className="mb-2 flex items-center justify-between px-2">
-              <span className="text-xs font-semibold tracking-tight text-ink-soft">
-                执行轨迹
-              </span>
+              <span className="text-xs font-semibold tracking-tight text-ink-soft">执行轨迹</span>
               {selectedSeq !== null ? (
                 <button
                   type="button"
@@ -1015,7 +1060,9 @@ export function RunDetailPage() {
                     >
                       <div className="flex items-center justify-between font-mono text-[10px] text-ink-faint">
                         <span>第 {entry.attempt} 次</span>
-                        <span>{new Date(entry.at).toLocaleTimeString('zh-CN', { hour12: false })}</span>
+                        <span>
+                          {new Date(entry.at).toLocaleTimeString('zh-CN', { hour12: false })}
+                        </span>
                       </div>
                       <p className="mt-0.5 line-clamp-2 text-ink-soft">{entry.error}</p>
                     </li>
@@ -1395,7 +1442,7 @@ export function RunDetailPage() {
                                 </td>
                                 <td className="px-3 py-2">{stage.status}</td>
                                 <td className="px-3 py-2 text-right font-mono tabular-nums">
-                                  ¥{(stage.cost_cents / 100).toFixed(2)}
+                                  ¥{formatCostYuan(stage.cost_cents, stage.cost_micros)}
                                 </td>
                               </tr>
                             ))}
@@ -1477,7 +1524,10 @@ export function RunDetailPage() {
                   )}
 
                   {(run.external_tool_invocations ?? []).length > 0 && (
-                    <div className="space-y-2 border-t border-line-subtle pt-4" aria-label="外部工具调用">
+                    <div
+                      className="space-y-2 border-t border-line-subtle pt-4"
+                      aria-label="外部工具调用"
+                    >
                       {(run.external_tool_invocations ?? []).map((invocation) => (
                         <ExternalToolInvocationCard key={invocation.id} invocation={invocation} />
                       ))}

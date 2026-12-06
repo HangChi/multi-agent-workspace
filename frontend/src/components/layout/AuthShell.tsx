@@ -13,7 +13,13 @@ import { ThemeToggle } from '../ui/ThemeToggle'
 
 /** 登录页演示：三条「派发中」的运行，用步进轨展示 Agent 如何一步步执行。
  *  数据是静态示意，不是实时数据。 */
-const DEMO_RUNS: { title: string; agent: string; cost: string; steps: StepTrackStep[]; cap: number }[] = [
+const DEMO_RUNS: {
+  title: string
+  agent: string
+  cost: string
+  steps: StepTrackStep[]
+  cap: number
+}[] = [
   {
     title: '整理上周客诉并归类',
     agent: '客服分析 Agent',
