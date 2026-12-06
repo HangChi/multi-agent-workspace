@@ -94,6 +94,19 @@ def _step_input(message: Any) -> Any:
         sanitized.get("tool_calls"), list
     ):
         sanitized["tool_calls"] = _redact_tool_calls(sanitized["tool_calls"])
+    if sanitized.get("role") == "user" and isinstance(sanitized.get("content"), list):
+        redacted_parts: list[Any] = []
+        for part in sanitized["content"]:
+            if isinstance(part, dict) and part.get("type") == "image_url":
+                redacted_parts.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": "[inline image attachment omitted]"},
+                    }
+                )
+            else:
+                redacted_parts.append(part)
+        sanitized["content"] = redacted_parts
     return sanitized
 
 
@@ -124,6 +137,12 @@ def _message_chars(message: dict[str, Any]) -> int:
     content = message.get("content")
     if isinstance(content, str):
         total += len(content)
+    elif isinstance(content, list):
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "image_url":
+                total += 4_000
+            else:
+                total += len(json.dumps(part, ensure_ascii=False))
     elif content is not None:
         total += len(json.dumps(content, ensure_ascii=False))
     tool_calls = message.get("tool_calls")
@@ -246,6 +265,7 @@ class ReActRunner:
         extra_user_messages: list[str] | None = None,
         should_abort: Callable[[], Awaitable[bool]] | None = None,
         initial_seq: int = 0,
+        user_content: str | list[dict[str, Any]] | None = None,
     ) -> str:
         """执行一次 ReAct 循环，返回最终状态字符串。
 
@@ -306,7 +326,10 @@ class ReActRunner:
 
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.system_prompt},
-            {"role": "user", "content": request_text},
+            {
+                "role": "user",
+                "content": user_content if user_content is not None else request_text,
+            },
         ]
         # FR-021：needs_input 恢复时注入用户回复（追加到初始需求之后）
         for reply in extra_user_messages or []:

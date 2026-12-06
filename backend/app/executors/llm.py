@@ -212,6 +212,53 @@ def _parse_tool_arguments(raw_args: Any) -> dict[str, Any]:
     return {}
 
 
+def _has_multimodal_images(messages: list[dict[str, Any]]) -> bool:
+    """判断消息列表中是否携带 OpenAI 视觉格式的 `image_url` 内容块。"""
+    for msg in messages:
+        content = msg.get("content")
+        if isinstance(content, list) and any(
+            isinstance(part, dict) and part.get("type") == "image_url"
+            for part in content
+        ):
+            return True
+    return False
+
+
+def _strip_image_parts(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """将多模态消息中的 `image_url` 块剥离，收敛回纯字符串 `content`（供纯文本网关回退）。"""
+    stripped: list[dict[str, Any]] = []
+    for msg in messages:
+        content = msg.get("content")
+        if not isinstance(content, list):
+            stripped.append(msg)
+            continue
+        texts = [
+            str(part.get("text") or "")
+            for part in content
+            if isinstance(part, dict) and part.get("type") == "text"
+        ]
+        stripped.append({**msg, "content": "\n".join(t for t in texts if t)})
+    return stripped
+
+
+def _estimate_message_chars_for_usage(message: dict[str, Any]) -> int:
+    """估算单条消息折合的文本字符数；base64 图片按固定视觉预算折算，避免把数 MB 编码误算成百万 token。"""
+    content = message.get("content")
+    if isinstance(content, list):
+        chars = 0
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "image_url":
+                chars += 4_000
+            else:
+                chars += len(json.dumps(part, ensure_ascii=False, default=str))
+    else:
+        chars = len(json.dumps(content or "", ensure_ascii=False, default=str))
+    tool_calls = message.get("tool_calls")
+    if tool_calls:
+        chars += len(json.dumps(tool_calls, ensure_ascii=False, default=str))
+    return chars
+
+
 def _estimate_fallback_usage(
     messages: list[dict[str, Any]],
     content: str,
@@ -219,9 +266,7 @@ def _estimate_fallback_usage(
     tool_calls: list[ToolCall],
 ) -> dict[str, int]:
     """流式网关未返回 usage 时的保守 token 估算（~4 字符/token），避免成本与熔断归零。"""
-    prompt_chars = sum(
-        len(json.dumps(m, ensure_ascii=False, default=str)) for m in messages
-    )
+    prompt_chars = sum(_estimate_message_chars_for_usage(m) for m in messages)
     completion_chars = (
         len(content)
         + len(reasoning)
@@ -305,46 +350,119 @@ class LiteLLMClient:
 
         started = time.perf_counter()
         deadline = self.timeout_seconds + 15
-        try:
+        has_images = _has_multimodal_images(messages)
+        effective_messages = messages
+
+        async def _invoke(call_messages: list[dict[str, Any]]) -> Any:
+            call_kwargs = {**kwargs, "messages": call_messages}
             if want_stream:
                 stream_kwargs = {
-                    **kwargs,
+                    **call_kwargs,
                     "stream": True,
                     "stream_options": {"include_usage": True},
                 }
                 try:
-                    response = await asyncio.wait_for(
+                    return await asyncio.wait_for(
                         litellm.acompletion(**stream_kwargs),
                         timeout=deadline,
                     )
                 except Exception as stream_opt_exc:
                     # 部分兼容网关不支持 stream_options，降级为纯 stream=True 重试一次
                     if "stream_options" in str(stream_opt_exc).lower():
-                        fallback_kwargs = {**kwargs, "stream": True}
-                        response = await asyncio.wait_for(
+                        fallback_kwargs = {**call_kwargs, "stream": True}
+                        return await asyncio.wait_for(
                             litellm.acompletion(**fallback_kwargs),
                             timeout=deadline,
                         )
-                    else:
-                        raise
-            else:
-                # 硬上限：SDK 的分阶段超时偶尔会有偏差，这里再兜一层
-                response = await asyncio.wait_for(
-                    litellm.acompletion(**kwargs),
-                    timeout=deadline,
+                    raise
+            # 硬上限：SDK 的分阶段超时偶尔会有偏差，这里再兜一层
+            return await asyncio.wait_for(
+                litellm.acompletion(**call_kwargs),
+                timeout=deadline,
+            )
+
+        def _is_multimodal_rejection(exc: BaseException) -> bool:
+            if isinstance(
+                exc,
+                (ConnectionError, TimeoutError, OSError, *TRANSIENT_LITELLM_ERRORS),
+            ):
+                return False
+            text = str(exc).lower()
+            return any(
+                marker in text
+                for marker in (
+                    "image_url",
+                    "multimodal",
+                    "vision",
+                    "image",
+                    "content",
+                    "badrequesterror",
+                    "400",
+                    "invalid",
+                    "unsupported",
                 )
+            )
+
+        try:
+            try:
+                response = await _invoke(effective_messages)
+            except Exception as first_exc:
+                if has_images and _is_multimodal_rejection(first_exc):
+                    effective_messages = _strip_image_parts(messages)
+                    response = await _invoke(effective_messages)
+                else:
+                    raise
 
             usage: dict[str, Any] | None
             if hasattr(response, "__aiter__"):
-                content, reasoning, tool_calls, usage = await asyncio.wait_for(
-                    self._consume_stream(
-                        response,
-                        messages=messages,
-                        on_chunk=on_chunk,
-                        on_reasoning_chunk=on_reasoning_chunk,
-                    ),
-                    timeout=max(1.0, deadline - (time.perf_counter() - started)),
-                )
+                try:
+                    content, reasoning, tool_calls, usage = await asyncio.wait_for(
+                        self._consume_stream(
+                            response,
+                            messages=effective_messages,
+                            on_chunk=on_chunk,
+                            on_reasoning_chunk=on_reasoning_chunk,
+                        ),
+                        timeout=max(1.0, deadline - (time.perf_counter() - started)),
+                    )
+                except Exception as stream_exc:
+                    if (
+                        has_images
+                        and effective_messages is messages
+                        and _is_multimodal_rejection(stream_exc)
+                    ):
+                        effective_messages = _strip_image_parts(messages)
+                        retry_resp = await _invoke(effective_messages)
+                        if hasattr(retry_resp, "__aiter__"):
+                            (
+                                content,
+                                reasoning,
+                                tool_calls,
+                                usage,
+                            ) = await asyncio.wait_for(
+                                self._consume_stream(
+                                    retry_resp,
+                                    messages=effective_messages,
+                                    on_chunk=on_chunk,
+                                    on_reasoning_chunk=on_reasoning_chunk,
+                                ),
+                                timeout=max(
+                                    1.0, deadline - (time.perf_counter() - started)
+                                ),
+                            )
+                        else:
+                            (
+                                content,
+                                reasoning,
+                                tool_calls,
+                                usage,
+                            ) = self._parse_sync_response(retry_resp)
+                            if reasoning and on_reasoning_chunk is not None:
+                                await on_reasoning_chunk(reasoning)
+                            if content and on_chunk is not None:
+                                await on_chunk(content)
+                    else:
+                        raise
             else:
                 content, reasoning, tool_calls, usage = self._parse_sync_response(
                     response

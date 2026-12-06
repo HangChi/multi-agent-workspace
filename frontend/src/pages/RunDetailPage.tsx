@@ -646,6 +646,16 @@ export function RunDetailPage() {
     }
   }
 
+  const downloadInputAttachment = async (key: string) => {
+    if (!requestMeta) return
+    try {
+      const { url } = await api.resolveAttachmentDownloadUrl(requestMeta.id, key)
+      api.openDownloadUrl(url)
+    } catch (e) {
+      toast.error('下载失败', extractError(e))
+    }
+  }
+
   if (loading) {
     return (
       <Page width="wide" className="space-y-3">
@@ -994,6 +1004,40 @@ export function RunDetailPage() {
           {run.steps.length > 0 && (
             <div className="mt-3">
               <StepTrack steps={run.steps} capacity={trackCapacity} />
+            </div>
+          )}
+
+          {(requestMeta?.attachments?.length ?? 0) > 0 && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-line-subtle bg-surface-muted/45 px-3 py-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-soft">
+                <Icon name="file" className="h-3.5 w-3.5 text-accent" />
+                输入附件
+              </span>
+              <span className="font-mono text-[11px] text-ink-faint">
+                只读挂载于 /workspace/inputs/
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(requestMeta?.attachments ?? []).map((att) => (
+                  <span
+                    key={att.key}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-2 py-0.5 text-xs text-ink-soft"
+                  >
+                    <span className="max-w-[180px] truncate">{att.name}</span>
+                    <span className="font-mono text-[11px] tabular-nums text-ink-faint">
+                      {formatBytes(att.size)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void downloadInputAttachment(att.key)}
+                      aria-label={`下载输入附件 ${att.name}`}
+                      className="inline-flex items-center rounded p-0.5 text-accent transition-colors hover:bg-surface-muted"
+                      title={`下载 ${att.name}`}
+                    >
+                      <Icon name="download" className="h-3.5 w-3.5" />
+                    </button>
+                  </span>
+                ))}
+              </div>
             </div>
           )}
 

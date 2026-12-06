@@ -15,10 +15,13 @@
 import asyncio
 import hashlib
 import io
+import os
 import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
-from typing import BinaryIO, cast
+from typing import Any, BinaryIO, cast
 from urllib.parse import unquote
 
 from minio import Minio
@@ -325,3 +328,159 @@ def put_bytes(
 def artifact_get_url(key: str) -> str:
     """制品的预签名下载 URL。与附件走同一套 `presign_get`。"""
     return presign_get(key)
+
+
+# ---------------------------------------------------------------------------
+# 需求附件输入提取（029：供 Agent 提示词预览、多模态直读与沙箱只读挂载）
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LoadedAttachment:
+    """Worker 从对象存储提取后的单条需求附件快照。"""
+
+    key: str
+    original_name: str
+    resolved_name: str
+    mime: str
+    size: int
+    available: bool
+    data: bytes | None = None
+    error: str | None = None
+
+
+def sanitize_input_filename(raw_name: str) -> str:
+    """剥离路径穿越与控制字符，空名或纯点号统一归一化为 `attachment`。"""
+    cleaned = raw_name.replace("\\", "/")
+    parts = [seg.strip() for seg in cleaned.split("/") if seg.strip()]
+    leaf = parts[-1] if parts else ""
+    leaf = "".join(
+        ch for ch in leaf if ch.isprintable() and ch not in {"\r", "\n", "\t"}
+    )
+    if not leaf or leaf.strip(".") == "":
+        return "attachment"
+    return leaf
+
+
+def deduplicate_input_filenames(names: Sequence[str]) -> list[str]:
+    """对输入附件名净化并确定性去重（同名依次追加 `_2`、`_3`，保留扩展名）。"""
+    seen: set[str] = set()
+    counters: dict[str, int] = {}
+    resolved: list[str] = []
+    for raw in names:
+        base = sanitize_input_filename(raw)
+        if base not in seen:
+            seen.add(base)
+            counters[base] = 1
+            resolved.append(base)
+            continue
+        stem, ext = os.path.splitext(base)
+        idx = counters.get(base, 1) + 1
+        while True:
+            candidate = f"{stem}_{idx}{ext}"
+            if candidate not in seen:
+                seen.add(candidate)
+                counters[base] = idx
+                resolved.append(candidate)
+                break
+            idx += 1
+    return resolved
+
+
+def load_request_attachments(
+    attachments: Sequence[dict[str, Any]],
+) -> list[LoadedAttachment]:
+    """从对象存储批量读取需求附件；单个对象缺失（如未完成直传）时优雅降级。"""
+    if not attachments:
+        return []
+
+    max_bytes = settings.max_attachment_size_mb * 1024 * 1024
+    resolved_names = deduplicate_input_filenames(
+        [str(item.get("name") or "") for item in attachments]
+    )
+    client = _minio_client()
+    results: list[LoadedAttachment] = []
+
+    for item, resolved_name in zip(attachments, resolved_names, strict=True):
+        key = str(item.get("key") or "").strip()
+        original_name = str(item.get("name") or resolved_name)
+        mime = str(item.get("mime") or "application/octet-stream")
+        declared_size = int(item.get("size") or 0)
+
+        if not key:
+            results.append(
+                LoadedAttachment(
+                    key="",
+                    original_name=original_name,
+                    resolved_name=resolved_name,
+                    mime=mime,
+                    size=declared_size,
+                    available=False,
+                    data=None,
+                    error="缺少对象键",
+                )
+            )
+            continue
+
+        resp: Any = None
+        try:
+            resp = client.get_object(settings.minio_bucket, key)
+            payload = resp.read(max_bytes + 1)
+            if len(payload) > max_bytes:
+                results.append(
+                    LoadedAttachment(
+                        key=key,
+                        original_name=original_name,
+                        resolved_name=resolved_name,
+                        mime=mime,
+                        size=declared_size,
+                        available=False,
+                        data=None,
+                        error=f"附件大小超过 {settings.max_attachment_size_mb}MB 上限",
+                    )
+                )
+            else:
+                results.append(
+                    LoadedAttachment(
+                        key=key,
+                        original_name=original_name,
+                        resolved_name=resolved_name,
+                        mime=mime,
+                        size=len(payload) or declared_size,
+                        available=True,
+                        data=payload,
+                        error=None,
+                    )
+                )
+        except (S3Error, OSError, ValueError) as exc:
+            err_code = getattr(exc, "code", None)
+            err_msg = f"{err_code}: {exc}" if err_code else str(exc)
+            results.append(
+                LoadedAttachment(
+                    key=key,
+                    original_name=original_name,
+                    resolved_name=resolved_name,
+                    mime=mime,
+                    size=declared_size,
+                    available=False,
+                    data=None,
+                    error=err_msg,
+                )
+            )
+        finally:
+            if resp is not None:
+                try:
+                    resp.close()
+                finally:
+                    resp.release_conn()
+
+    return results
+
+
+async def load_request_attachments_async(
+    attachments: Sequence[dict[str, Any]],
+) -> list[LoadedAttachment]:
+    """异步包装：在线程池中拉取需求附件，不阻塞事件循环。"""
+    if not attachments:
+        return []
+    return await asyncio.to_thread(load_request_attachments, list(attachments))

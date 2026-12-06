@@ -12,7 +12,9 @@
 """
 
 import asyncio
+import base64
 import os
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -27,6 +29,7 @@ from app.core.db import SessionLocal
 from app.executors.catalog import CATALOG
 from app.executors.llm import LiteLLMClient, LLMClientError
 from app.executors.sandbox import build_executors
+from app.executors.sandbox_client import INPUT_DIR, InputFile
 from app.models.agent import Agent
 from app.models.request import Request
 from app.models.run import Run
@@ -46,6 +49,8 @@ from app.orchestrator.runner import (
     ReActRunner,
 )
 from app.orchestrator.state_machine import RunStatus, transition
+from app.services import artifact_service
+from app.services.artifact_service import LoadedAttachment
 from app.services.external_invocation_service import (
     build_external_executors,
     ensure_external_snapshots,
@@ -373,7 +378,49 @@ async def _advance_pipeline(db, run: Run) -> None:
     await _finalize_parent(db, parent_id, failed=False, error=None, stages=siblings)
 
 
-def _request_text(request: Request) -> str:
+_INLINE_FILE_CHAR_CAP = 8_000
+_INLINE_TOTAL_CHAR_CAP = 24_000
+_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+_IMAGE_MAX_COUNT = 4
+_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+_TEXT_MIMES = frozenset(
+    {
+        "application/json",
+        "application/xml",
+        "application/javascript",
+        "application/x-yaml",
+        "application/yaml",
+        "application/sql",
+    }
+)
+_TEXT_EXTS = frozenset(
+    {
+        ".txt",
+        ".md",
+        ".markdown",
+        ".csv",
+        ".tsv",
+        ".json",
+        ".yaml",
+        ".yml",
+        ".xml",
+        ".html",
+        ".css",
+        ".js",
+        ".ts",
+        ".tsx",
+        ".py",
+        ".sh",
+        ".sql",
+        ".log",
+        ".ini",
+        ".toml",
+        ".cfg",
+    }
+)
+
+
+def _request_text(request: Any) -> str:
     """拼需求文本（标题 + 描述 + 期望产出）。"""
     parts = [request.title]
     if request.description:
@@ -381,6 +428,94 @@ def _request_text(request: Request) -> str:
     if request.expected_output:
         parts.append(f"期望产出：{request.expected_output}")
     return "\n".join(parts)
+
+
+def _is_inline_text_attachment(filename: str, mime: str) -> bool:
+    lowered_mime = mime.lower().split(";", 1)[0].strip()
+    if lowered_mime.startswith("text/") or lowered_mime in _TEXT_MIMES:
+        return True
+    _, ext = os.path.splitext(filename.lower())
+    return ext in _TEXT_EXTS
+
+
+def _build_request_prompt_and_parts(
+    request: Any,
+    loaded_attachments: Sequence[LoadedAttachment] = (),
+    *,
+    has_sandbox: bool = False,
+) -> tuple[str, list[dict[str, Any]] | None]:
+    """拼接带需求附件清单、受界文本预览的提示词，并在存在图片附件时构造多模态消息块。"""
+    base_text = _request_text(request)
+    if not loaded_attachments:
+        return base_text, None
+
+    manifest_lines = ["## 需求附件"]
+    if has_sandbox:
+        manifest_lines.append(
+            f"以下附件已只读挂载至沙箱 `{INPUT_DIR}/` 目录（导出新产物请写入 `/workspace/output/`）："
+        )
+    for att in loaded_attachments:
+        if att.available:
+            loc = (
+                f"，沙箱路径：`{INPUT_DIR}/{att.resolved_name}`" if has_sandbox else ""
+            )
+            manifest_lines.append(
+                f"- `{att.resolved_name}`（类型：{att.mime}，大小：{att.size} B，状态：可用{loc}）"
+            )
+        else:
+            reason = f"：{att.error}" if att.error else ""
+            manifest_lines.append(
+                f"- `{att.resolved_name}`（类型：{att.mime}，大小：{att.size} B，状态：不可用{reason}）"
+            )
+
+    preview_blocks: list[str] = []
+    remaining_budget = _INLINE_TOTAL_CHAR_CAP
+    for att in loaded_attachments:
+        if not att.available or att.data is None or remaining_budget <= 0:
+            continue
+        if not _is_inline_text_attachment(att.resolved_name, att.mime):
+            continue
+        if b"\x00" in att.data[:4096]:
+            continue
+        decoded = att.data.decode("utf-8", errors="replace")
+        cap = min(_INLINE_FILE_CHAR_CAP, remaining_budget)
+        truncated = len(decoded) > cap
+        snippet = decoded[:cap]
+        remaining_budget -= len(snippet)
+        trunc_note = ""
+        if truncated:
+            loc_hint = (
+                f"，完整文件位于 {INPUT_DIR}/{att.resolved_name}" if has_sandbox else ""
+            )
+            trunc_note = f"\n（内容较长已截断预览{loc_hint}）"
+        preview_blocks.append(
+            f"### 附件预览：`{att.resolved_name}`\n```\n{snippet}\n```{trunc_note}"
+        )
+
+    prompt = "\n\n".join([base_text, "\n".join(manifest_lines), *preview_blocks])
+
+    image_parts: list[dict[str, Any]] = []
+    for att in loaded_attachments:
+        if len(image_parts) >= _IMAGE_MAX_COUNT:
+            break
+        lowered_mime = att.mime.lower().split(";", 1)[0].strip()
+        if (
+            att.available
+            and att.data is not None
+            and lowered_mime in _IMAGE_MIMES
+            and len(att.data) <= _IMAGE_MAX_BYTES
+        ):
+            encoded = base64.b64encode(att.data).decode("ascii")
+            image_parts.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{lowered_mime};base64,{encoded}"},
+                }
+            )
+
+    if image_parts:
+        return prompt, [{"type": "text", "text": prompt}, *image_parts]
+    return prompt, None
 
 
 def _run_id_for_log(run: Run) -> str:
@@ -577,10 +712,20 @@ async def _execute(
     # - fan_out：占位完成（子 Run 各自并发执行）
     # - pipeline：父 Run 不入队（由最后一阶段收敛）；若被误入队则跳过不改状态
     routing: dict | None = None
+    raw_attachments = list(getattr(request, "attachments", None) or [])
+    loaded_attachments: list[LoadedAttachment] = []
+    if raw_attachments and (run.assignee_type != "group" or run.strategy == "router"):
+        loaded_attachments = await artifact_service.load_request_attachments_async(
+            raw_attachments
+        )
+
     if run.assignee_type == "group":
         if run.strategy == "router":
+            router_prompt, _ = _build_request_prompt_and_parts(
+                request, loaded_attachments, has_sandbox=False
+            )
             decision = await route(
-                db, group_id=run.assignee_id, request_text=_request_text(request)
+                db, group_id=run.assignee_id, request_text=router_prompt
             )
             if decision is None:
                 # 状态机要求 queued → running → failed，先迁移再终结
@@ -759,21 +904,42 @@ async def _execute(
     runner.on_sandbox_started = on_sandbox_started
     runner.on_sandbox_result = on_sandbox_result
 
+    input_files = [
+        InputFile(name=att.resolved_name, data=att.data)
+        for att in loaded_attachments
+        if att.available and att.data is not None
+    ]
+    if input_files:
+        for executor in runner.executors.values():
+            set_inputs = getattr(executor, "set_input_files", None)
+            if callable(set_inputs):
+                set_inputs(input_files)
+
+    has_sandbox = any(name in runner.executors for name in ("run_python", "run_shell"))
+    request_text, user_content = _build_request_prompt_and_parts(
+        request, loaded_attachments, has_sandbox=has_sandbox
+    )
+
     # pipeline：非首阶段的输入 = 原始需求 + 上一阶段产出
-    request_text = _request_text(request)
     if run.strategy == "pipeline" and run.sequence > 1 and run.parent_run_id:
         previous = await _previous_stage_output(db, run)
         if previous:
-            request_text = (
-                f"{request_text}\n\n"
-                "## 上一阶段产出（请在此基础上继续加工，不要重复已完成的工作）\n"
+            stage_suffix = (
+                "\n\n## 上一阶段产出（请在此基础上继续加工，不要重复已完成的工作）\n"
                 f"{previous}"
             )
+            request_text = f"{request_text}{stage_suffix}"
+            if user_content is not None and user_content:
+                user_content = [
+                    {"type": "text", "text": request_text},
+                    *user_content[1:],
+                ]
 
     try:
         final_status = await runner.run(
             run=run,
             request_text=request_text,
+            user_content=user_content,
             save_step=save_step,
             publish_event=publish_event,
             set_status=set_status,

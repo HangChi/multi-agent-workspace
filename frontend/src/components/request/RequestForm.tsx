@@ -6,15 +6,18 @@
  * 不该逼每个人建需求前先建项目。
  */
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
 import { fetchProjects, RequestPriority } from '../../api/endpoints'
+import { MAX_ATTACHMENT_SIZE } from './attachmentUpload'
 import { Button } from '../ui/Button'
+import { ErrorBanner } from '../ui/ErrorBanner'
 import { Icon } from '../ui/Icons'
 import { Input, Select, Textarea } from '../ui/Field'
 import { SegmentedControl } from '../ui/Segmented'
 import { cn } from '../ui/cn'
+import { formatBytes } from '../../utils/formatBytes'
 import { hasFinePointer } from '../../utils/platform'
 
 export interface RequestFormValues {
@@ -24,6 +27,8 @@ export interface RequestFormValues {
   priority: RequestPriority
   /** 008：项目归属。null = 不归类。 */
   project_id: string | null
+  /** 029：随单上传的输入附件（创建成功后自动直传对象存储）。 */
+  files?: File[]
 }
 
 interface Props {
@@ -53,6 +58,9 @@ export function RequestForm({ onSubmit, onCancel, submitting }: Props) {
     project_id: null,
   })
   const [touched, setTouched] = useState(false)
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([])
+  const [fileError, setFileError] = useState<string | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   // 项目下拉数据（本人 active 项目）。失败静默——选不了项目不影响建需求
   // 主流程， degrade 成「没有项目可选」而不是弹错误横幅。
@@ -71,6 +79,42 @@ export function RequestForm({ onSubmit, onCancel, submitting }: Props) {
 
   const titleError = touched && !values.title.trim() ? '请填写需求标题' : null
 
+  const handleFilesSelected = (incoming: FileList | null) => {
+    const picked = Array.from(incoming ?? []).filter(Boolean)
+    if (picked.length === 0) return
+    setFileError(null)
+    const oversized = picked.find((f) => f.size > MAX_ATTACHMENT_SIZE)
+    if (oversized) {
+      setFileError(
+        `「${oversized.name}」超过 20MB 限制（${(oversized.size / 1024 / 1024).toFixed(1)}MB）`
+      )
+    }
+    const valid = picked.filter((f) => f.size > 0 && f.size <= MAX_ATTACHMENT_SIZE)
+    if (valid.length > 0) {
+      setSelectedFiles((prev) => {
+        const next = [...prev]
+        for (const f of valid) {
+          if (
+            !next.some(
+              (existing) =>
+                existing.name === f.name &&
+                existing.size === f.size &&
+                existing.lastModified === f.lastModified
+            )
+          ) {
+            next.push(f)
+          }
+        }
+        return next
+      })
+    }
+    if (fileInputRef.current) fileInputRef.current.value = ''
+  }
+
+  const removeFile = (target: File) => {
+    setSelectedFiles((prev) => prev.filter((f) => f !== target))
+  }
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     setTouched(true)
@@ -84,6 +128,7 @@ export function RequestForm({ onSubmit, onCancel, submitting }: Props) {
       title: values.title.trim(),
       description: values.description.trim() || '',
       expected_output: values.expected_output.trim() || '',
+      ...(selectedFiles.length > 0 ? { files: selectedFiles } : {}),
     })
   }
 
@@ -175,6 +220,56 @@ export function RequestForm({ onSubmit, onCancel, submitting }: Props) {
             </option>
           ))}
         </Select>
+
+        <div>
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-ui font-medium text-ink-soft">输入附件（可选）</span>
+            <span className="text-xs text-ink-faint">
+              单个 ≤ 20MB，分配后自动挂载至沙箱 /workspace/inputs/
+            </span>
+          </div>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-dashed border-line-strong bg-surface-muted/60 px-3 py-2 text-xs font-medium text-ink-soft transition-colors hover:border-brand-300 hover:bg-brand-50/40">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              disabled={submitting}
+              onChange={(e) => handleFilesSelected(e.target.files)}
+              className="sr-only"
+              aria-label="选择随单上传的附件"
+            />
+            <Icon name="upload" className="h-3.5 w-3.5 text-accent" />
+            <span>添加附件（支持 CSV / JSON / 文本 / 截图 / PDF 等）</span>
+          </label>
+
+          {selectedFiles.length > 0 && (
+            <ul className="mt-2 flex flex-wrap gap-1.5">
+              {selectedFiles.map((file) => (
+                <li
+                  key={`${file.name}-${file.size}-${file.lastModified}`}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-line bg-surface-muted/70 px-2.5 py-1 text-xs text-ink-soft"
+                >
+                  <Icon name="file" className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
+                  <span className="max-w-[200px] truncate">{file.name}</span>
+                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-ink-faint">
+                    {formatBytes(file.size)}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => removeFile(file)}
+                    aria-label={`移除附件 ${file.name}`}
+                    className="rounded p-0.5 text-ink-faint transition-colors hover:bg-surface-subtle hover:text-rose-600"
+                  >
+                    <Icon name="x" className="h-3 w-3" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {fileError && <ErrorBanner error={fileError} variant="inline" className="mt-2" />}
+        </div>
 
         <div>
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">

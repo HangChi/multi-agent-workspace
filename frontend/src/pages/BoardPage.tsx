@@ -39,6 +39,7 @@ const WorkflowCanvas = lazy(() =>
 import { DependencySection } from '../components/request/DependencySection'
 import { RejectModal } from '../components/board/RejectModal'
 import { AttachmentUploader } from '../components/request/AttachmentUploader'
+import { uploadAttachmentFile } from '../components/request/attachmentUpload'
 import { RequestForm, RequestFormValues } from '../components/request/RequestForm'
 import { RETRY_STATUS_META } from '../components/run/RetryStatus'
 import { Badge } from '../components/ui/Badge'
@@ -254,12 +255,39 @@ export function BoardPage() {
   }, [runsData, qc])
 
   const createMut = useMutation({
-    mutationFn: createRequest,
-    onSuccess: () => {
+    mutationFn: async (values: RequestFormValues) => {
+      const created = await createRequest({
+        title: values.title,
+        description: values.description || null,
+        expected_output: values.expected_output || null,
+        priority: values.priority,
+        project_id: values.project_id,
+      })
+      const files = values.files ?? []
+      const failedFiles: string[] = []
+      for (const file of files) {
+        try {
+          await uploadAttachmentFile(created.id, file)
+        } catch (err) {
+          failedFiles.push(`${file.name}（${extractError(err)}）`)
+        }
+      }
+      return { created, uploadedCount: files.length - failedFiles.length, failedFiles }
+    },
+    onSuccess: ({ uploadedCount, failedFiles }) => {
       void qc.invalidateQueries({ queryKey: ['requests'] })
       setShowForm(false)
       setError(null)
-      toast.success('需求已创建', '拖拽卡片到右侧 Agent 或组即可开始执行')
+      if (failedFiles.length > 0) {
+        toast.error('需求已创建，但部分附件上传失败', failedFiles.join('；'))
+      } else if (uploadedCount > 0) {
+        toast.success(
+          `需求及 ${uploadedCount} 个附件已就绪`,
+          '拖拽卡片到右侧 Agent 或组即可直接读取附件执行'
+        )
+      } else {
+        toast.success('需求已创建', '拖拽卡片到右侧 Agent 或组即可开始执行')
+      }
     },
     onError: (err) => setError(extractError(err)),
   })
@@ -729,15 +757,7 @@ export function BoardPage() {
 
       {showForm && (
         <RequestForm
-          onSubmit={(values: RequestFormValues) =>
-            createMut.mutate({
-              title: values.title,
-              description: values.description || null,
-              expected_output: values.expected_output || null,
-              priority: values.priority,
-              project_id: values.project_id,
-            })
-          }
+          onSubmit={(values: RequestFormValues) => createMut.mutate(values)}
           onCancel={() => setShowForm(false)}
           submitting={createMut.isPending}
         />

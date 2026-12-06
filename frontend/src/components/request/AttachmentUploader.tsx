@@ -13,12 +13,11 @@ import { useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 
 import { extractError } from '../../api/client'
-import { AttachmentMeta, requestAttachmentUpload } from '../../api/endpoints'
+import { AttachmentMeta } from '../../api/endpoints'
 import { ErrorBanner } from '../ui/ErrorBanner'
 import { Icon } from '../ui/Icons'
 import { cn } from '../ui/cn'
-
-const MAX_SIZE = 20 * 1024 * 1024 // 20MB
+import { uploadAttachmentFile } from './attachmentUpload'
 
 interface Props {
   requestId: string
@@ -39,53 +38,8 @@ export function AttachmentUploader({ requestId, onUploaded }: Props) {
     mutationFn: async (files: File[]) => {
       for (let i = 0; i < files.length; i++) {
         const file = files[i]
-        // 1. 本地预校验（服务端仍会在对象存储层强制同一上限，这里只是少跑一趟）
-        if (file.size > MAX_SIZE) {
-          throw new Error(
-            `「${file.name}」超过 20MB 限制（${(file.size / 1024 / 1024).toFixed(1)}MB）`
-          )
-        }
-        // 2. 申请 POST Policy 上传凭据
-        const put = await requestAttachmentUpload(requestId, {
-          filename: file.name,
-          size: file.size,
-          mime_type: file.type || 'application/octet-stream',
-        })
-        // 3. 表单直传对象存储。
-        //    用 POST + FormData 而不是 PUT：只有 policy 的 content-length-range
-        //    能让存储端自己拒绝超限上传，服务端不必信任客户端声明的大小。
-        const form = new FormData()
-        for (const [k, v] of Object.entries(put.upload_fields)) {
-          form.append(k, v)
-        }
-        // 文件字段名必须是 file，且放在最后（S3/MinIO 表单约定）
-        form.append('file', file)
-
-        // XHR 换取真实上传进度（fetch 拿不到 upload 事件）
-        await new Promise<void>((resolve, reject) => {
-          const xhr = new XMLHttpRequest()
-          xhr.open('POST', put.upload_url)
-          xhr.upload.onprogress = (e) => {
-            if (e.lengthComputable) {
-              setProgress({
-                done: i,
-                total: files.length,
-                pct: Math.round((e.loaded / e.total) * 100),
-              })
-            }
-          }
-          xhr.onload = () =>
-            xhr.status >= 200 && xhr.status < 300
-              ? resolve()
-              : reject(
-                  new Error(
-                    xhr.status === 400
-                      ? `「${file.name}」超过大小限制或类型不符，上传被对象存储拒绝`
-                      : `「${file.name}」上传失败（对象存储返回 ${xhr.status}）`
-                  )
-                )
-          xhr.onerror = () => reject(new Error(`「${file.name}」上传时网络中断`))
-          xhr.send(form)
+        await uploadAttachmentFile(requestId, file, (pct) => {
+          setProgress({ done: i, total: files.length, pct })
         })
         setProgress({ done: i + 1, total: files.length, pct: 100 })
       }

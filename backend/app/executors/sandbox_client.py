@@ -50,7 +50,7 @@ import tarfile
 import threading
 import time
 import types
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Self
 
@@ -72,6 +72,7 @@ Language = Literal["python", "shell"]
 # 容器内固定路径。**这些是常量，不来自调用方**。
 CODE_DIR = "/code"
 WORKSPACE_DIR = "/workspace"
+INPUT_DIR = "/workspace/inputs"
 OUTPUT_DIR = "/workspace/output"
 TMP_DIR = "/tmp"
 
@@ -137,6 +138,14 @@ class SandboxLimits:
             "disk_mb": self.disk_mb,
             "pids": self.pids,
         }
+
+
+@dataclass(frozen=True)
+class InputFile:
+    """注入 `/workspace/inputs/` 供沙箱只读访问的需求附件。"""
+
+    name: str
+    data: bytes
 
 
 @dataclass(frozen=True)
@@ -223,6 +232,26 @@ def _script_tar(filename: str, content: bytes) -> io.BytesIO:
         info.mode = 0o755
         info.mtime = int(time.time())
         tar.addfile(info, io.BytesIO(content))
+    buf.seek(0)
+    return buf
+
+
+def _input_files_tar(files: Sequence[InputFile]) -> io.BytesIO:
+    """把需求输入附件打包为扁平只读 tar（供存储容器 `put_archive` 到 `/workspace/inputs`）。"""
+    buf = io.BytesIO()
+    now = int(time.time())
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for item in files:
+            safe_name = item.name.replace("\\", "/").split("/")[-1].strip()
+            if not safe_name or safe_name.strip(".") == "":
+                continue
+            info = tarfile.TarInfo(name=safe_name)
+            info.size = len(item.data)
+            info.mode = 0o444
+            info.uid = 10001
+            info.gid = 10001
+            info.mtime = now
+            tar.addfile(info, io.BytesIO(item.data))
     buf.seek(0)
     return buf
 
@@ -428,6 +457,7 @@ class SandboxRun:
         egress_snapshot: dict[str, Any] | None = None,
         client: docker.DockerClient | None = None,
         output_callback: Callable[[str, str], None] | None = None,
+        input_files: Sequence[InputFile] = (),
     ) -> None:
         if language not in _LANG_SPEC:
             # 白名单式校验：新增语言必须显式加进 _LANG_SPEC，不接受任意字符串
@@ -438,6 +468,7 @@ class SandboxRun:
         self.execution_id = execution_id
         self.language = language
         self.code = code
+        self.input_files: tuple[InputFile, ...] = tuple(input_files)
         self.limits = SandboxLimits(
             timeout_s=clamp_timeout(timeout_s),
             cpu=settings.sbx_cpu,
@@ -477,6 +508,10 @@ class SandboxRun:
     @property
     def output_volume_name(self) -> str:
         return f"{settings.sbx_network_prefix}-{self.execution_id}-out"
+
+    @property
+    def inputs_volume_name(self) -> str:
+        return f"{settings.sbx_network_prefix}-{self.execution_id}-in"
 
     @property
     def container_name(self) -> str:
@@ -520,6 +555,8 @@ class SandboxRun:
             self._create_volumes(client)
             self._start_storage(client)
             self._put_script(self._storage)
+            if self.input_files:
+                self._put_inputs(self._storage)
             container = self._create_container(client)
             self._container = container
             self._egress.start_capture(container)
@@ -801,10 +838,16 @@ class SandboxRun:
     def _create_volumes(self, client: docker.DockerClient) -> None:
         """Create bounded, execution-private tmpfs volumes; never fall back to disk."""
         code_bytes = settings.sbx_code_max_bytes + 1024 * 1024
-        for name, size in (
+        volume_specs: list[tuple[str, str]] = [
             (self.code_volume_name, str(code_bytes)),
             (self.output_volume_name, f"{self.limits.disk_mb}m"),
-        ):
+        ]
+        if self.input_files:
+            inputs_bytes = sum(len(item.data) for item in self.input_files) + (
+                4 * 1024 * 1024
+            )
+            volume_specs.append((self.inputs_volume_name, str(inputs_bytes)))
+        for name, size in volume_specs:
             try:
                 self._volumes.append(
                     client.volumes.create(
@@ -823,6 +866,15 @@ class SandboxRun:
 
     def _start_storage(self, client: docker.DockerClient) -> None:
         """Hold tmpfs mounts without granting the keeper network or user code."""
+        storage_volumes: dict[str, dict[str, str]] = {
+            self.code_volume_name: {"bind": CODE_DIR, "mode": "rw"},
+            self.output_volume_name: {"bind": WORKSPACE_DIR, "mode": "rw"},
+        }
+        if self.input_files:
+            storage_volumes[self.inputs_volume_name] = {
+                "bind": INPUT_DIR,
+                "mode": "rw",
+            }
         try:
             self._storage = client.containers.create(
                 image=settings.sbx_image,
@@ -842,10 +894,7 @@ class SandboxRun:
                 log_config=docker.types.LogConfig(
                     type="json-file", config={"max-size": "16k", "max-file": "1"}
                 ),
-                volumes={
-                    self.code_volume_name: {"bind": CODE_DIR, "mode": "rw"},
-                    self.output_volume_name: {"bind": WORKSPACE_DIR, "mode": "rw"},
-                },
+                volumes=storage_volumes,
             )
             self._storage.start()
             deadline = time.monotonic() + 5
@@ -886,6 +935,11 @@ class SandboxRun:
             "volumes": [
                 f"{self.code_volume_name}:{CODE_DIR}:ro",
                 f"{self.output_volume_name}:{WORKSPACE_DIR}:rw",
+                *(
+                    [f"{self.inputs_volume_name}:{INPUT_DIR}:ro"]
+                    if self.input_files
+                    else []
+                ),
                 f"{self.output_volume_name}:{TMP_DIR}:rw",
                 # Docker otherwise provides an independent writable 64 MiB
                 # /dev/shm, outside the execution's aggregate filesystem budget.
@@ -935,6 +989,13 @@ class SandboxRun:
             )
         except (APIError, DockerException) as exc:
             raise SandboxInfraError(f"写入脚本失败：{exc}") from exc
+
+    def _put_inputs(self, container: Any) -> None:
+        """把本次需求附件写入 `/workspace/inputs`（用户容器侧以 `:ro` 挂载）。"""
+        try:
+            container.put_archive(INPUT_DIR, _input_files_tar(self.input_files))
+        except (APIError, DockerException) as exc:
+            raise SandboxInfraError(f"写入输入附件失败：{exc}") from exc
 
     def _assert_egress_healthy(self) -> None:
         if self._egress is None:

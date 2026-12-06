@@ -118,7 +118,8 @@ CATALOG: dict[str, ToolSpec] = {
         display_name="运行 Python",
         description=(
             "在隔离环境中运行 Python 代码并返回输出。适合数据处理、绘图、"
-            "需要真实计算的场景。无网络限制时可直接访问公网。"
+            "需要真实计算的场景。需求附件只读挂载在 /workspace/inputs/，"
+            "需要交付给用户下载的图表或文件请写入 /workspace/output/。"
         ),
         kind="sandbox",
         param_schema={
@@ -140,7 +141,8 @@ CATALOG: dict[str, ToolSpec] = {
         display_name="运行命令",
         description=(
             "在隔离环境中运行 shell 命令并返回输出。适合文件操作、"
-            "调用命令行工具的场景。"
+            "调用命令行工具的场景。需求附件位于只读目录 /workspace/inputs/，"
+            "导出产物请写入 /workspace/output/。"
         ),
         kind="sandbox",
         param_schema={
