@@ -10,7 +10,7 @@
 from fastapi import APIRouter, Query, status
 from sqlalchemy import select
 
-from app.api.deps import DB, CurrentUser, MemberUser
+from app.api.deps import DB, CurrentUser, MemberUser, ResourceId
 from app.core.audit import NOTIFICATION_CHANNEL_CREATE, write_audit
 from app.models.notification_channel import NotificationChannel
 from app.schemas.notification_channel import (
@@ -117,7 +117,7 @@ async def create_channel(
 
 @router.patch("/{channel_id}", response_model=NotificationChannelOut)
 async def update_channel(
-    channel_id: str,
+    channel_id: ResourceId,
     payload: NotificationChannelUpdate,
     user: CurrentUser,
     _m: MemberUser,
@@ -136,7 +136,9 @@ async def update_channel(
 
 
 @router.delete("/{channel_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_channel(channel_id: str, user: CurrentUser, _m: MemberUser, db: DB):
+async def delete_channel(
+    channel_id: ResourceId, user: CurrentUser, _m: MemberUser, db: DB
+):
     await notification_channel_service.delete_channel(
         db, user_id=user.id, channel_id=channel_id
     )
@@ -144,7 +146,9 @@ async def delete_channel(channel_id: str, user: CurrentUser, _m: MemberUser, db:
 
 
 @router.post("/{channel_id}/test", response_model=ChannelTestResult)
-async def test_channel(channel_id: str, user: CurrentUser, _m: MemberUser, db: DB):
+async def test_channel(
+    channel_id: ResourceId, user: CurrentUser, _m: MemberUser, db: DB
+):
     """同步发一条测试事件（最多等 8 秒）。"""
     result = await notification_channel_service.send_test(
         db, user_id=user.id, channel_id=channel_id
@@ -153,7 +157,9 @@ async def test_channel(channel_id: str, user: CurrentUser, _m: MemberUser, db: D
 
 
 @router.post("/{channel_id}/reset-secret", response_model=NotificationChannelOut)
-async def reset_secret(channel_id: str, user: CurrentUser, _m: MemberUser, db: DB):
+async def reset_secret(
+    channel_id: ResourceId, user: CurrentUser, _m: MemberUser, db: DB
+):
     channel = await notification_channel_service.reset_secret(
         db, user_id=user.id, channel_id=channel_id
     )
@@ -163,7 +169,7 @@ async def reset_secret(channel_id: str, user: CurrentUser, _m: MemberUser, db: D
 
 @router.get("/{channel_id}/deliveries", response_model=NotificationDeliveryList)
 async def list_deliveries(
-    channel_id: str,
+    channel_id: ResourceId,
     user: CurrentUser,
     _m: MemberUser,
     db: DB,

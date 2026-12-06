@@ -15,6 +15,7 @@ from app.core.secrets import CredentialCipher, EncryptedCredential
 from app.executors.external_tool import ExternalToolExecutor
 from app.executors.mcp_client import MCPClient
 from app.executors.mcp_security import validate_endpoint
+from app.executors.stdio_mcp_client import is_allowed_command
 from app.executors.stdio_pool import build_stdio_client_factory, spec_for
 from app.models.external_credential import ExternalCredential
 from app.models.external_invocation import ExternalToolInvocation
@@ -207,8 +208,16 @@ def _transport_and_endpoint(
     返回 `(client_factory, endpoint, policy_error)`。
     """
     if server.transport == "stdio":
+        if not is_allowed_command(server.command or ""):
+            return (
+                build_stdio_client_factory(
+                    spec_for(server.command or "", server.args, server.env_keys)
+                ),
+                server.normalized_endpoint_url,
+                "endpoint_unavailable",
+            )
         spec = spec_for(server.command or "", server.args, server.env_keys)
-        return build_stdio_client_factory(spec), server.endpoint_url, None
+        return build_stdio_client_factory(spec), server.normalized_endpoint_url, None
     try:
         return MCPClient, validate_endpoint(server.normalized_endpoint_url).url, None
     except ValueError:
@@ -275,6 +284,8 @@ async def _authorize_current(
         await db.execute(
             select(
                 ExternalToolServer.status,
+                ExternalToolServer.transport,
+                ExternalToolServer.command,
                 ExternalToolServer.normalized_endpoint_url,
                 ExternalToolVersion.availability,
                 ExternalToolGrant.status,
@@ -315,6 +326,8 @@ async def _authorize_current(
         return False
     (
         server_status,
+        server_transport,
+        server_command,
         current_endpoint,
         availability,
         grant_status,
@@ -324,10 +337,18 @@ async def _authorize_current(
         installation_owner,
         credential_status,
     ) = state
-    try:
-        endpoint_is_safe = validate_endpoint(current_endpoint).url == expected_endpoint
-    except ValueError:
-        endpoint_is_safe = False
+    if server_transport == "stdio":
+        endpoint_is_safe = (
+            is_allowed_command(server_command or "")
+            and current_endpoint == expected_endpoint
+        )
+    else:
+        try:
+            endpoint_is_safe = (
+                validate_endpoint(current_endpoint).url == expected_endpoint
+            )
+        except ValueError:
+            endpoint_is_safe = False
     return (
         endpoint_is_safe
         and owner_id == installation_owner

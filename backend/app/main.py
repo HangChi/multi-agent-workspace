@@ -3,7 +3,9 @@
 注册：CORS、统一错误处理、/api/v1 健康检查（存活 + 就绪）、业务路由。
 """
 
-from collections.abc import AsyncIterator
+import hmac
+import os
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 import structlog
@@ -45,7 +47,7 @@ from app.api.v1.users import router as users_router
 from app.api.v1.ws import router as ws_router
 from app.core import metrics
 from app.core.config import settings
-from app.core.db import SessionLocal
+from app.core.db import SessionLocal, engine
 from app.core.events import redis_ping
 from app.core.log_setup import configure_logging
 from app.core.redis import close_redis, get_broker_redis, get_redis
@@ -62,11 +64,17 @@ logger = structlog.get_logger(__name__)
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """关停时释放进程级 Redis 连接池（单例，不释放会留到进程被 kill）。"""
+    """启动跨 worker 指标同步，关停时释放进程级 Redis 与数据库连接池。"""
+    stop_metrics: Callable[[], None] | None = None
+    if settings.metrics_enabled and os.getenv("TESTING") != "1":
+        stop_metrics = metrics.start_background_publisher_managed()
     try:
         yield
     finally:
+        if stop_metrics is not None:
+            stop_metrics()
         await close_redis()
+        await engine.dispose()
 
 
 def create_app() -> FastAPI:
@@ -167,10 +175,15 @@ def create_app() -> FastAPI:
         """
         if not settings.metrics_enabled:
             raise HTTPException(status_code=404, detail="指标未启用")
-        if settings.metrics_token and (
-            request.headers.get("x-metrics-token") != settings.metrics_token
-        ):
-            raise HTTPException(status_code=401, detail="指标凭据无效")
+        if settings.metrics_token:
+            bearer = request.headers.get("authorization", "")
+            candidate = request.headers.get("x-metrics-token") or (
+                bearer[7:].strip() if bearer.lower().startswith("bearer ") else ""
+            )
+            if not candidate or not hmac.compare_digest(
+                candidate, settings.metrics_token
+            ):
+                raise HTTPException(status_code=401, detail="指标凭据无效")
 
         # 队列深度是"抓取时才知道"的量（不是应用计数），失败不能影响抓取
         try:

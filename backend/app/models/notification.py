@@ -80,6 +80,7 @@ class Notification(Base):
     # 与迁移 0011 一致——测试库走 create_all，声明必须在模型侧。
     __table_args__ = (
         Index("ix_notifications_user_id", "user_id"),
+        Index("ix_notifications_user_created", "user_id", text("created_at DESC")),
         Index(
             "ix_notifications_user_unread",
             "user_id",

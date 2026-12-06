@@ -9,7 +9,7 @@
 from fastapi import APIRouter
 from sqlalchemy import select
 
-from app.api.deps import DB, AdminUser, CurrentUser
+from app.api.deps import DB, AdminUser, CurrentUser, ResourceId
 from app.core.audit import write_audit
 from app.schemas.invite_code import (
     InviteCodeBatchCreate,
@@ -22,18 +22,24 @@ from app.services import invite_code_service
 router = APIRouter(prefix="/admin/invite-codes", tags=["admin-invite-codes"])
 
 
-async def _department_names(db) -> dict[str, str]:
-    """部门 id → 名称（列表/统计展示用，一次查询）。"""
+async def _department_names(db, dept_ids: set[str] | None = None) -> dict[str, str]:
+    """部门 id → 名称（按需过滤，空集合直接跳过数据库查询）。"""
+    if dept_ids is not None and not dept_ids:
+        return {}
     from app.models.department import Department
 
-    rows = (await db.execute(select(Department.id, Department.name))).all()
+    stmt = select(Department.id, Department.name)
+    if dept_ids is not None:
+        stmt = stmt.where(Department.id.in_(dept_ids))
+    rows = (await db.execute(stmt)).all()
     return {dept_id: name for dept_id, name in rows}
 
 
 @router.get("", response_model=InviteCodeList)
 async def list_invite_codes(_user: CurrentUser, _admin: AdminUser, db: DB):
     rows = await invite_code_service.list_invite_codes(db)
-    names = await _department_names(db)
+    dept_ids = {r.department_id for r in rows if r.department_id}
+    names = await _department_names(db, dept_ids)
     return {
         "items": [
             invite_code_service.to_out(
@@ -78,7 +84,9 @@ async def create_invite_code(
     )
     await db.commit()
     await db.refresh(row)
-    names = await _department_names(db)
+    names = await _department_names(
+        db, {row.department_id} if row.department_id else set()
+    )
     return invite_code_service.to_out(
         row, names.get(row.department_id) if row.department_id else None
     )
@@ -114,7 +122,8 @@ async def create_invite_codes_batch(
     await db.commit()
     for row in rows:
         await db.refresh(row)
-    names = await _department_names(db)
+    dept_ids = {r.department_id for r in rows if r.department_id}
+    names = await _department_names(db, dept_ids)
     return {
         "items": [
             invite_code_service.to_out(
@@ -128,7 +137,7 @@ async def create_invite_codes_batch(
 
 @router.post("/{code_id}/revoke", response_model=InviteCodeOut)
 async def revoke_invite_code(
-    code_id: str, user: CurrentUser, _admin: AdminUser, db: DB
+    code_id: ResourceId, user: CurrentUser, _admin: AdminUser, db: DB
 ):
     row = await invite_code_service.revoke_invite_code(db, code_id)
     await write_audit(
@@ -140,7 +149,9 @@ async def revoke_invite_code(
     )
     await db.commit()
     await db.refresh(row)
-    names = await _department_names(db)
+    names = await _department_names(
+        db, {row.department_id} if row.department_id else set()
+    )
     return invite_code_service.to_out(
         row, names.get(row.department_id) if row.department_id else None
     )

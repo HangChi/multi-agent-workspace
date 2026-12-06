@@ -3,7 +3,15 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, UniqueConstraint, Uuid, func
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    UniqueConstraint,
+    Uuid,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
@@ -16,6 +24,7 @@ class GroupMember(Base):
     __table_args__ = (
         UniqueConstraint("group_id", "agent_id", name="uq_group_agent"),
         UniqueConstraint("group_id", "position", name="uq_group_position"),
+        Index("ix_group_members_agent_id", "agent_id"),
     )
 
     id: Mapped[str] = mapped_column(

@@ -26,6 +26,7 @@ TTL 30s），`/metrics` 把本进程快照与其余进程快照按「指标名 +
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket
@@ -362,14 +363,23 @@ def publish(redis_client: Any) -> bool:
         return False
 
 
-def _publisher_loop(client_factory: Any) -> None:
+def _publisher_loop(
+    client_factory: Any, stop_event: threading.Event | None = None
+) -> None:
     failures = 0
-    while True:
+    client: Any = None
+    while stop_event is None or not stop_event.is_set():
         try:
-            ok = publish(client_factory())
+            if client is None:
+                client = client_factory()
+            ok = publish(client)
         except Exception as exc:  # noqa: BLE001 - 建连失败也算一次
             ok = False
             error = type(exc).__name__
+            if client is not None and hasattr(client, "close"):
+                with contextlib.suppress(Exception):
+                    client.close()
+            client = None
         else:
             error = "publish_false"
         if ok:
@@ -379,7 +389,14 @@ def _publisher_loop(client_factory: Any) -> None:
             # 每 12 次（约 1 分钟）提示一次：Redis 长时间不可用时既不刷屏也不静默
             if failures % 12 == 1:
                 logger.warning("metrics_publish_failed", attempts=failures, error=error)
-        time.sleep(FLUSH_INTERVAL_SECONDS)
+        if stop_event is not None:
+            if stop_event.wait(FLUSH_INTERVAL_SECONDS):
+                break
+        else:
+            time.sleep(FLUSH_INTERVAL_SECONDS)
+    if client is not None and hasattr(client, "close"):
+        with contextlib.suppress(Exception):
+            client.close()
 
 
 def start_background_publisher(client_factory: Any) -> threading.Thread:
@@ -395,6 +412,36 @@ def start_background_publisher(client_factory: Any) -> threading.Thread:
     )
     thread.start()
     return thread
+
+
+def start_background_publisher_managed() -> Any:
+    """在 Uvicorn API worker 进程内启动可优雅停止的后台指标发布线程。"""
+    import redis
+
+    from app.core.config import settings
+
+    stop_event = threading.Event()
+    thread = threading.Thread(
+        target=_publisher_loop,
+        args=(
+            lambda: redis.from_url(
+                settings.redis_url,
+                decode_responses=True,
+                socket_timeout=2.0,
+                socket_connect_timeout=2.0,
+            ),
+            stop_event,
+        ),
+        name="api-metrics-publisher",
+        daemon=True,
+    )
+    thread.start()
+
+    def _stop() -> None:
+        stop_event.set()
+        thread.join(timeout=1.0)
+
+    return _stop
 
 
 async def load_remote_snapshots(redis_client: Any) -> list[dict[str, Any]]:

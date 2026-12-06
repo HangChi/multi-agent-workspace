@@ -130,18 +130,12 @@ async def _adjacency_for(db: AsyncSession, request_id: str) -> dict[str, set[str
 
 
 async def _load_editable_request(
-    db: AsyncSession, request_id: str, user_id: str
+    db: AsyncSession, request_id: str, user_id: str, *, require_write: bool = True
 ) -> Request:
-    """被依赖方（request_id 侧）的编辑权校验：owner-or-assignee 或项目成员，
-    否则 404。
+    """被依赖方（request_id 侧）的权限校验：owner-or-assignee 或项目成员，否则 404。
 
-    R1：谓词走 `request_service.is_participant`（单一判定点），这里只补
-    「项目成员」这一肢并翻译成 404。原注释说「刻意不借 get_request，因为
-    它对非属主抛 403」——那条理由在 016 之后已不成立（`_check_owner` 早已
-    改成 404），但本函数保留独立实现仍有价值：它要的是**可编辑**语义，
-    而 `get_request` 的 `allow_member` 默认关闭，直接调用会漏掉成员分支。
-
-    010：谓词加一肢「项目成员」——成员管理共享项目里的依赖边。
+    019：项目只读成员（viewer）允许读取依赖（require_write=False），
+    但增删依赖边（require_write=True）返回 403。
     """
     request = await db.get(Request, request_id)
     if request is None:
@@ -151,8 +145,23 @@ async def _load_editable_request(
     if request.project_id and await project_member_service.is_participant(
         db, request.project_id, user_id
     ):
+        if require_write and not await project_member_service.can_write_in_project(
+            db, request.project_id, user_id
+        ):
+            raise AppError("FORBIDDEN", "你在该项目是只读成员，不能修改依赖关系")
         return request
     raise_for_missing("request")
+
+
+async def _can_read_dependency_target(
+    db: AsyncSession, target: Request, user_id: str
+) -> bool:
+    if request_service.is_participant(target, user_id):
+        return True
+    return bool(
+        target.project_id
+        and await project_member_service.is_participant(db, target.project_id, user_id)
+    )
 
 
 async def add_dependency(
@@ -162,9 +171,9 @@ async def add_dependency(
     → 成环 409。"""
     if request_id == dependency_id:
         raise AppError("INVALID_INPUT", "需求不能依赖自己")
-    await _load_editable_request(db, request_id, user_id)
+    await _load_editable_request(db, request_id, user_id, require_write=True)
     target = await db.get(Request, dependency_id)
-    if target is None:
+    if target is None or not await _can_read_dependency_target(db, target, user_id):
         raise AppError("NOT_FOUND", "前置需求不存在")
 
     existing = (

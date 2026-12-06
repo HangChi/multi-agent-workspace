@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.errors import AppError
 from app.api.messages import raise_for_missing
 from app.models.project import Project
+from app.models.project_member import ProjectMember
 from app.models.request import Request
 from app.models.user import User
 from app.schemas.project import ProjectCreate, ProjectUpdate
@@ -105,25 +106,32 @@ async def assert_name_available(
 async def _visible_request_counts(
     db: AsyncSession, owner_ids: list[str], project_ids: list[str]
 ) -> dict[str, int]:
-    """按当前用户可见范围（我创建的 + 分派给我的）聚合各项目需求数。
+    """按当前用户可见范围（我创建的 + 分派给我的 + 我参与的共享项目）聚合各项目需求数。
 
     一次 GROUP BY，与列表同一次往返——不物化计数表（FR-010）。
     """
     if not project_ids:
         return {}
+    participating: set[str] = set()
+    for uid in owner_ids:
+        participating.update(
+            await project_member_service.participating_project_ids(db, uid)
+        )
+    visibility_clauses = [
+        Request.owner_id.in_(owner_ids),
+        Request.assignee_id.in_(owner_ids),
+    ]
+    shared_in_page = [pid for pid in project_ids if pid in participating]
+    if shared_in_page:
+        visibility_clauses.append(Request.project_id.in_(shared_in_page))
     stmt = (
         select(Request.project_id, func.count())
         .where(
-            or_(
-                Request.owner_id.in_(owner_ids),
-                Request.assignee_id.in_(owner_ids),
-            ),
+            or_(*visibility_clauses),
             Request.project_id.in_(project_ids),
         )
         .group_by(Request.project_id)
     )
-    # where 已过滤 project_id IN (...)（非空集合），mypy 推断不出列的可空性，
-    # 显式 filter 既是类型收窄也是自文档。
     return {
         project_id: int(count)
         for project_id, count in (await db.execute(stmt)).all()
@@ -139,87 +147,37 @@ async def list_projects(
     limit: int | None = None,
     offset: int = 0,
 ) -> tuple[list[tuple[Project, int]], int]:
-    """项目列表 + 每个项目的可见需求数；返回 (当页行, 全量总数)。
-
-    limit=None 表示不分页（看板/表单的项目下拉需要全量选项——少一个项目，
-    用户就没法把需求归到那个项目里，且下拉本身是「选一个」的场景，
-    分页反而变难用）。管理页传 limit/offset 分页。
-
-    scope=mine（管理页默认）：仅我创建的项目。
-    scope=relevant（看板筛选下拉）：我创建的 ∪ **我是成员的** ∪
-    派给我需求所属的项目——接收人的下拉里必须能看到「派给你那件活
-    属于哪个项目」，否则他的看板按项目筛选时该项目不可见
-    （007 scope=relevant 的同款理由；010 再加成员一肢）。
-    """
+    """项目列表 + 每个项目的可见需求数；返回 (当页行, 全量总数)。"""
     if scope == "relevant":
-        # 可见需求所属的项目 id（我创建的 + 分派给我的）
-        visible_project_ids = list(
-            (
-                await db.execute(
-                    select(Request.project_id).where(
-                        or_(
-                            Request.owner_id == user_id,
-                            Request.assignee_id == user_id,
-                        ),
-                        Request.project_id.is_not(None),
-                    )
+        cond = or_(
+            Project.owner_id == user_id,
+            Project.id.in_(
+                select(ProjectMember.project_id).where(ProjectMember.user_id == user_id)
+            ),
+            Project.id.in_(
+                select(Request.project_id)
+                .distinct()
+                .where(
+                    or_(
+                        Request.owner_id == user_id,
+                        Request.assignee_id == user_id,
+                    ),
+                    Request.project_id.is_not(None),
                 )
-            )
-            .scalars()
-            .all()
+            ),
         )
-        # 010：我是成员的项目（共享的一肢）
-        member_project_ids = await project_member_service.member_project_ids(
-            db, user_id
-        )
-        owned = list(
-            (
-                await db.execute(
-                    select(Project).where(
-                        or_(
-                            Project.owner_id == user_id,
-                            Project.id.in_(member_project_ids),
-                        )
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        referenced = list(
-            (
-                await db.execute(
-                    select(Project).where(Project.id.in_(visible_project_ids))
-                )
-            )
-            .scalars()
-            .all()
-        )
-        merged = {p.id: p for p in owned}
-        merged.update({p.id: p for p in referenced})
-        ordered = sorted(merged.values(), key=lambda p: p.created_at, reverse=True)
-        total = len(ordered)
-        # relevant 三肢合并只能内存排；分页在内存切片（下拉场景 limit=None 不切）
-        if limit is not None:
-            ordered = ordered[offset : offset + limit]
     else:
-        total = int(
-            (
-                await db.execute(
-                    select(func.count())
-                    .select_from(Project)
-                    .where(Project.owner_id == user_id)
-                )
-            ).scalar_one()
-        )
-        stmt = (
-            select(Project)
-            .where(Project.owner_id == user_id)
-            .order_by(Project.created_at.desc())
-        )
-        if limit is not None:
-            stmt = stmt.offset(offset).limit(limit)
-        ordered = list((await db.execute(stmt)).scalars().all())
+        cond = Project.owner_id == user_id
+
+    total = int(
+        (
+            await db.execute(select(func.count()).select_from(Project).where(cond))
+        ).scalar_one()
+    )
+    stmt = select(Project).where(cond).order_by(Project.created_at.desc())
+    if limit is not None:
+        stmt = stmt.offset(offset).limit(limit)
+    ordered = list((await db.execute(stmt)).scalars().all())
 
     counts = await _visible_request_counts(db, [user_id], [p.id for p in ordered])
     return [(p, counts.get(p.id, 0)) for p in ordered], total
@@ -325,10 +283,13 @@ async def load_active_owned_project(
     project = await db.get(Project, project_id)
     if project is None:
         raise_for_missing("project")
-    if project.owner_id != user_id and not await project_member_service.is_member(
-        db, project_id, user_id
-    ):
-        raise_for_missing("project")
+    if project.owner_id != user_id:
+        if not await project_member_service.is_member(db, project_id, user_id):
+            raise_for_missing("project")
+        if not await project_member_service.can_write_in_project(
+            db, project_id, user_id
+        ):
+            raise AppError("FORBIDDEN", "你在该项目是只读成员，不能新建或归属需求")
     if project.status != "active":
         raise AppError("INVALID_INPUT", "项目已归档，不能作为新需求归属")
     return project

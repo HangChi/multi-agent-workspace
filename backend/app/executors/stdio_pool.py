@@ -69,15 +69,44 @@ class StdioSpec:
         )
 
 
+# 禁止通过 stdio 子进程 env_keys 透传的宿主平台核心敏感变量名/前缀，
+# 防止恶意或误配的 MCP Server 读取数据库、签名或主密钥。
+FORBIDDEN_STDIO_ENV_KEYS = frozenset(
+    {
+        "DATABASE_URL",
+        "REDIS_URL",
+        "CELERY_BROKER_URL",
+        "CELERY_RESULT_BACKEND",
+        "JWT_SECRET",
+        "MCP_CREDENTIAL_KEY",
+        "MINIO_ACCESS_KEY",
+        "MINIO_SECRET_KEY",
+        "INVITE_CODE",
+        "LLM_API_KEY",
+        "SENTRY_DSN",
+        "METRICS_TOKEN",
+    }
+)
+
+
+def is_forbidden_env_key(key: str) -> bool:
+    upper = key.strip().upper()
+    return upper in FORBIDDEN_STDIO_ENV_KEYS or upper.startswith(
+        ("POSTGRES_", "MINIO_ROOT_")
+    )
+
+
 def resolve_env_keys(keys: list[str] | None) -> tuple[tuple[str, str], ...]:
     """把「变量名清单」解析成当前环境里的值。
 
     值在**运行时**从 worker 进程环境取，不落库：库里存了值等于多一份密钥副本，
     而且要处理轮换。取不到的名字直接跳过（server 自己会因为缺配置报错，比我们
-    凭空造一个空值更容易诊断）。
+    凭空造一个空值更容易诊断）。平台自身主密钥一律拦截。
     """
     resolved: list[tuple[str, str]] = []
     for key in keys or []:
+        if is_forbidden_env_key(key):
+            continue
         value = os.environ.get(key)
         if value is not None:
             resolved.append((key, value))

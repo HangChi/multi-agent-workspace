@@ -213,7 +213,7 @@ async def update_template(
 
 
 async def delete_template(db: AsyncSession, template_id: str, *, user_id: str) -> None:
-    """删除自己的模板（内置 403）。
+    """删除自己的模板（内置或他人共享模板 403）。
 
     已由它创建的 Agent 不受影响：外键 `ON DELETE SET NULL` 会把
     `agents.source_template_id` 置空（FR-021）。
@@ -221,6 +221,8 @@ async def delete_template(db: AsyncSession, template_id: str, *, user_id: str) -
     template = await get_template(db, template_id, user_id=user_id)
     if _is_builtin(template):
         raise AppError("FORBIDDEN", "内置模板不可删除")
+    if template.owner_id != user_id:
+        raise AppError("FORBIDDEN", "只能删除自己的模板")
     await db.delete(template)
     await db.flush()
 
@@ -484,18 +486,26 @@ async def import_template(
 
 
 async def _unique_copy_name(db: AsyncSession, owner_id: str, base: str) -> str:
-    """给自己复制一份时的名字：原名 + 「副本」；再冲突就加序号。
-
-    这里**自动加后缀**是合理的（与 023 导入的 409 相反）：复制是显式的「我要
-    再来一份」，系统拒绝它没有任何好处；而导入是「这份我是不是已经有了」的
-    疑问，需要用户自己判断。
-    """
+    """给自己复制一份时的名字：原名 + 「副本」；再冲突就加序号（单次查询判定）。"""
+    prefix = f"{base}（副本"
+    existing = set(
+        (
+            await db.execute(
+                select(AgentTemplate.name).where(
+                    AgentTemplate.owner_id == owner_id,
+                    AgentTemplate.name.like(f"{prefix}%"),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
     candidate = f"{base}（副本）"
-    if await _find_by_name(db, owner_id=owner_id, name=candidate) is None:
+    if candidate not in existing:
         return candidate
     for index in range(2, 100):
         numbered = f"{base}（副本 {index}）"
-        if await _find_by_name(db, owner_id=owner_id, name=numbered) is None:
+        if numbered not in existing:
             return numbered
     raise AppError("CONFLICT", "同名副本过多，请先清理")
 

@@ -37,24 +37,53 @@ BLOCKED_NETS = tuple(
         "198.18.0.0/15",
         "224.0.0.0/4",  # 组播
         "240.0.0.0/4",
+        "::/128",  # IPv6 未指定地址（Linux 下可直通本机监听端口）
         "::1/128",
+        "64:ff9b::/96",  # NAT64 转换段（可映射内网 IPv4）
         "fc00::/7",
         "fe80::/10",
+        "ff00::/8",  # IPv6 组播
     )
 )
+
+_NAT64_NET = ipaddress.ip_network("64:ff9b::/96")
 
 
 class NetGuardError(RuntimeError):
     """目标地址不允许（内网/保留段）或无法解析。"""
 
 
+def _unwrap_embedded_ipv4(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """展开 IPv6 中内嵌的 IPv4（v4-mapped / 6to4 / Teredo / NAT64）。"""
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return ip.ipv4_mapped
+        if ip.sixtofour is not None:
+            return ip.sixtofour
+        if ip.teredo is not None:
+            return ip.teredo[1]
+        if ip in _NAT64_NET:
+            return ipaddress.IPv4Address(ip.packed[-4:])
+    return ip
+
+
 def is_blocked_ip(raw: str) -> bool:
     try:
-        ip = ipaddress.ip_address(raw)
+        ip = _unwrap_embedded_ipv4(ipaddress.ip_address(raw.split("%", 1)[0]))
     except ValueError:
         return True  # 解析不出 IP 一律视为不安全
-    if ip.version == 6 and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    if (
+        ip.is_unspecified
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_private
+        or ip.is_multicast
+        or ip.is_reserved
+        or not ip.is_global
+    ):
+        return True
     return any(ip in net for net in BLOCKED_NETS)
 
 
@@ -66,11 +95,9 @@ METADATA_NETS = tuple(
 
 def is_metadata_address(raw: str) -> bool:
     try:
-        ip = ipaddress.ip_address(raw)
+        ip = _unwrap_embedded_ipv4(ipaddress.ip_address(raw.split("%", 1)[0]))
     except ValueError:
         return False
-    if ip.version == 6 and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
     return any(ip in net for net in METADATA_NETS)
 
 

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
 from app.core.config import settings
+from app.core.net_guard import is_blocked_ip
 
 Resolver = Callable[..., Sequence[tuple]]
 
@@ -22,10 +23,11 @@ class ValidatedEndpoint:
 
 
 def _validate_address(value: str) -> str:
-    address = ipaddress.ip_address(value.split("%", 1)[0])
+    cleaned = value.split("%", 1)[0]
+    address = ipaddress.ip_address(cleaned)
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
         address = address.ipv4_mapped
-    if address.is_multicast or address.is_reserved or not address.is_global:
+    if is_blocked_ip(cleaned):
         raise ValueError("endpoint resolves to a prohibited network address")
     return str(address)
 

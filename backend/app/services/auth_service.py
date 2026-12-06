@@ -97,6 +97,9 @@ async def register(
     if existing is not None:
         raise AppError("CONFLICT", "邮箱已被注册")
 
+    # 先在行锁外计算 bcrypt 哈希（~170ms），避免长时间阻塞同一邀请码上的并发注册
+    password_hash = await hash_password_async(password)
+
     # 消耗邀请码必须是单条原子语句：先读 used_count 再写回，两个并发注册会都读到
     # 旧值、各自 +1，最终只记一次，一次性邀请码因此能被用两次。条件更新同时把
     # 「是否用尽」的判断交给数据库。
@@ -110,18 +113,19 @@ async def register(
                 InviteCode.revoked_at.is_(None),
             )
             .values(used_count=InviteCode.used_count + 1)
-            .returning(InviteCode.role)
+            .returning(InviteCode.role, InviteCode.department_id)
         )
     ).first()
     if consumed is None:
         raise AppError("INVALID_INPUT", "邀请码已用尽")
-    role = consumed[0]
+    role, department_id = consumed[0], consumed[1]
 
     user = User(
         email=email,
-        password_hash=await hash_password_async(password),
+        password_hash=password_hash,
         role=role,
         invite_code_id=invite.id,
+        department_id=department_id,
     )
     db.add(user)
     await db.flush()

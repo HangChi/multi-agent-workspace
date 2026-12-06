@@ -78,8 +78,6 @@ observability = ExternalObservability()
 
 def observe_invocation(status: str) -> None:
     observability.increment(status)
-    if status in {"auth_error", "policy_denied", "result_truncated"}:
-        observability.increment(status)
 
 
 def observe_validation(*, drift: bool = False, audit_gap: bool = False) -> None:

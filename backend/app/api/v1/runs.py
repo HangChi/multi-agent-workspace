@@ -10,6 +10,7 @@
 T074：run_cancel / run_retry / run_reply 审计挂接（detail 含 from_status）。
 """
 
+import uuid
 from collections import Counter
 from typing import Annotated
 
@@ -32,7 +33,7 @@ from app.models.step import Step
 from app.orchestrator.state_machine import RunStatus, transition
 from app.schemas.run import RunOut, RunReplyIn, RunSummaryList, RunSummaryOut
 from app.schemas.sandbox import EgressAccessList, ExecutionDetail, ExecutionSummary
-from app.services import artifact_service, request_service
+from app.services import artifact_service, project_member_service, request_service
 from app.services.assignment_service import _enqueue
 from app.services.external_invocation_service import list_run_invocations
 from app.services.request_service import settle_request_status
@@ -41,27 +42,48 @@ from app.services.sandbox_service import execution_artifact_truncation
 router = APIRouter(prefix="/runs", tags=["runs"])
 
 
-async def _get_owned_run(db: DB, run_id: str, user: CurrentUser) -> Run:
-    """归属校验（007 扩展）：Run 的 owner（需求创建者）**或需求的当前接收人**
-    可访问，否则 404（信息隐藏，不暴露存在性）。
+def _validate_uuid_param(raw: str, label: str) -> str:
+    try:
+        return str(uuid.UUID(raw))
+    except (ValueError, TypeError) as exc:
+        raise AppError("INVALID_INPUT", f"非法的 {label} 标识格式") from exc
 
-    为什么扩展：分派后执行人（接收人）≠ Run.owner_id（恒记需求创建者，
-    research R-03），员工把自己接收的需求拖给 Agent 后，必须能查看进度、
-    回复 needs_input、取消/重试——否则「实时可见」（US3）对经手人失效。
 
-    R1：谓词走 `request_service.is_participant`。这里刻意**不放行 admin**——
-    与 `request_service._check_owner` 一致。WS 订阅（`api/v1/ws.py`）那两处
-    额外放行 admin 是既有产品决策，016 spec 明确「本特性不改」，
-    因此不在通用谓词里统一（那会替产品做决定，见 `is_participant` 注释）。
+async def _get_owned_run(
+    db: DB,
+    run_id: str,
+    user: CurrentUser,
+    *,
+    require_write: bool = False,
+    for_update: bool = False,
+) -> Run:
+    """归属校验（007/010/019）：Run 的 owner、需求当前接收人或所属项目成员可访问，否则 404。
+
+    项目只读成员（viewer）允许读取，但在取消/重试/回复等写操作上返回 403。
     """
-    run = await db.get(Run, run_id)
+    if for_update:
+        stmt = select(Run).where(Run.id == run_id).with_for_update()
+        run = (await db.execute(stmt)).scalars().first()
+    else:
+        run = await db.get(Run, run_id)
     if run is None:
         raise_for_missing("run")
-    if run.owner_id != user.id:
-        request = await db.get(Request, run.request_id)
-        if request is None or not request_service.is_participant(request, user.id):
-            raise_for_missing("run")
-    return run
+    if run.owner_id == user.id:
+        return run
+    request = await db.get(Request, run.request_id)
+    if request is None:
+        raise_for_missing("run")
+    if request_service.is_participant(request, user.id):
+        return run
+    if request.project_id and await project_member_service.is_participant(
+        db, request.project_id, user.id
+    ):
+        if require_write and not await project_member_service.can_write_in_project(
+            db, request.project_id, user.id
+        ):
+            raise AppError("FORBIDDEN", "你在该项目是只读成员，不能操作运行")
+        return run
+    raise_for_missing("run")
 
 
 def _conflict(detail: str) -> AppError:
@@ -77,17 +99,24 @@ async def list_runs(
     project_id: Annotated[str | None, Query(description="按项目过滤")] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
 ):
-    """列出当前用户可见的运行摘要（创建者本人或需求当前接收人），供工作流节点画布聚合。"""
-    visibility = or_(Run.owner_id == user.id, Request.assignee_id == user.id)
-    filters = [visibility]
+    """列出当前用户可见的运行摘要（创建者本人、需求当前接收人或项目成员），供工作流节点画布聚合。"""
+    participating = await project_member_service.participating_project_ids(db, user.id)
+    visibility_clauses = [Run.owner_id == user.id, Request.assignee_id == user.id]
+    if participating:
+        visibility_clauses.append(Request.project_id.in_(participating))
+    filters = [or_(*visibility_clauses)]
     if assignee_id:
-        filters.append(Run.assignee_id == assignee_id)
+        filters.append(
+            Run.assignee_id == _validate_uuid_param(assignee_id, "assignee_id")
+        )
     if status:
         filters.append(Run.status == status)
     if project_id == "none":
         filters.append(Request.project_id.is_(None))
     elif project_id:
-        filters.append(Request.project_id == project_id)
+        filters.append(
+            Request.project_id == _validate_uuid_param(project_id, "project_id")
+        )
 
     total = int(
         (
@@ -300,8 +329,8 @@ async def get_execution_egress(
     return {"items": rows}
 
 
-# 可取消的非终态：取消一个 Run 时，它的后代只要能停就一起停。
-_CANCELLABLE = frozenset({"queued", "running", "needs_input"})
+# 可取消的非终态：取消一个 Run 时，它的后代只要能停就一起停（含重试等待中的 Run）。
+_CANCELLABLE = frozenset({"queued", "running", "needs_input", "retrying"})
 
 
 # 递归 CTE 一次取完整棵子树。用 UNION（不是 UNION ALL）去重：
@@ -356,7 +385,7 @@ async def cancel_run(run_id: ResourceId, _m: MemberUser, user: CurrentUser, db: 
     编排父 Run（fan_out 的父 Run 建好即 completed）：此时父 Run 自己的状态改不动，
     但调用仍然成功并把子 Run 停下——否则前端只能拿到父 Run id，永远停不下这棵树。
     """
-    run = await _get_owned_run(db, run_id, user)
+    run = await _get_owned_run(db, run_id, user, require_write=True, for_update=True)
     from_status = run.status
     cancellable = from_status in _CANCELLABLE
     cancelled_children = await _cancel_descendants(db, run.id)
@@ -396,7 +425,7 @@ async def retry_run(run_id: ResourceId, _m: MemberUser, user: CurrentUser, db: D
     成本系统性低于网关账单，且熔断可被「每次各花 490 分、上限 500 分」绕过
     （research R-04）。`attempt` 递增，与自动重试同一口径。
     """
-    run = await _get_owned_run(db, run_id, user)
+    run = await _get_owned_run(db, run_id, user, require_write=True, for_update=True)
     from_status = run.status
     # 显式前置校验：failed / timeout / cancelled（人工中断）均可重试
     if run.status not in {"failed", "timeout", "cancelled"}:
@@ -431,12 +460,14 @@ async def retry_run(run_id: ResourceId, _m: MemberUser, user: CurrentUser, db: D
 
 
 @router.post("/{run_id}/reply")
-async def reply_run(run_id: ResourceId, payload: RunReplyIn, user: CurrentUser, db: DB):
+async def reply_run(
+    run_id: ResourceId, payload: RunReplyIn, _m: MemberUser, user: CurrentUser, db: DB
+):
     """回复运行（FR-021）：needs_input → running（继续执行）；其余 409。
 
     用户回复内容保存到 run.user_reply，恢复执行时注入对话上下文（缺陷 A 修复）。
     """
-    run = await _get_owned_run(db, run_id, user)
+    run = await _get_owned_run(db, run_id, user, require_write=True, for_update=True)
     from_status = run.status
     # 幂等分支会吞掉 running→running，必须显式校验前置状态（FR-021）
     if run.status != "needs_input":

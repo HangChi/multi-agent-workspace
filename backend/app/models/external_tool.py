@@ -143,7 +143,10 @@ class ExternalToolVersion(Base):
 
 class MarketplaceListing(Base):
     __tablename__ = "marketplace_listings"
-    __table_args__ = (Index("ix_marketplace_status", "status"),)
+    __table_args__ = (
+        Index("ix_marketplace_status", "status"),
+        Index("ix_marketplace_listings_tool_version_id", "tool_version_id"),
+    )
 
     id: Mapped[str] = mapped_column(
         Uuid(as_uuid=False), primary_key=True, default=_uuid
@@ -186,7 +189,10 @@ class MarketplaceListing(Base):
 
 class ToolInstallation(Base):
     __tablename__ = "external_tool_installations"
-    __table_args__ = (Index("ix_external_install_owner", "owner_id", "status"),)
+    __table_args__ = (
+        Index("ix_external_install_owner", "owner_id", "status"),
+        Index("ix_external_tool_installations_listing_id", "listing_id"),
+    )
 
     id: Mapped[str] = mapped_column(
         Uuid(as_uuid=False), primary_key=True, default=_uuid
@@ -224,7 +230,11 @@ class ToolInstallation(Base):
 
 class ExternalToolGrant(Base):
     __tablename__ = "external_tool_grants"
-    __table_args__ = (Index("ix_external_grant_agent_status", "agent_id", "status"),)
+    __table_args__ = (
+        Index("ix_external_grant_agent_status", "agent_id", "status"),
+        Index("ix_external_tool_grants_installation_id", "installation_id"),
+        Index("ix_external_tool_grants_tool_version_id", "tool_version_id"),
+    )
 
     id: Mapped[str] = mapped_column(
         Uuid(as_uuid=False), primary_key=True, default=_uuid

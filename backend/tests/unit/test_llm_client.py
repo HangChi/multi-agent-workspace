@@ -182,13 +182,19 @@ def _async_stream(chunks):
     return _inner
 
 
-async def test_chat_streams_content_reasoning_and_tool_call_fragments(monkeypatch, client):
+async def test_chat_streams_content_reasoning_and_tool_call_fragments(
+    monkeypatch, client
+):
     """开启流式回调时：实时吐出 reasoning/content 增量，并拼合分片的 tool_calls 参数。"""
     chunks = [
         SimpleNamespace(
             choices=[
                 SimpleNamespace(
-                    delta={"reasoning_content": "先查一下", "content": None, "tool_calls": None}
+                    delta={
+                        "reasoning_content": "先查一下",
+                        "content": None,
+                        "tool_calls": None,
+                    }
                 )
             ],
             usage=None,
@@ -196,7 +202,11 @@ async def test_chat_streams_content_reasoning_and_tool_call_fragments(monkeypatc
         SimpleNamespace(
             choices=[
                 SimpleNamespace(
-                    delta={"reasoning_content": "年报数据。", "content": "正在检索", "tool_calls": None}
+                    delta={
+                        "reasoning_content": "年报数据。",
+                        "content": "正在检索",
+                        "tool_calls": None,
+                    }
                 )
             ],
             usage=None,
@@ -225,7 +235,10 @@ async def test_chat_streams_content_reasoning_and_tool_call_fragments(monkeypatc
                         "tool_calls": [
                             {
                                 "index": 0,
-                                "function": {"name": "search", "arguments": 'ery":"2026"}'},
+                                "function": {
+                                    "name": "search",
+                                    "arguments": 'ery":"2026"}',
+                                },
                             }
                         ],
                     }

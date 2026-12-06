@@ -81,7 +81,15 @@ async def settle_request_status(db: AsyncSession, request_id: str) -> str | None
     execute_run 各完成分支：settle 是终态唯一汇聚点，且 running 门禁
     天然保证幂等（R-02）。
     """
-    request = await db.get(Request, request_id)
+    request = (
+        (
+            await db.execute(
+                select(Request).where(Request.id == request_id).with_for_update()
+            )
+        )
+        .scalars()
+        .first()
+    )
     # 只收口**执行中**的需求：created/pending/accepted 不该被 settle 提前推进
     # （它们要么还没有 Run，要么还在分派链路里），assigned 是遗留中间态、
     # 保留旧口径不动。这里刻意不用 `not in TERMINAL_STATUSES`——那会把

@@ -780,7 +780,9 @@ async def test_step_new_and_llm_delta_emit_before_completion():
         def __init__(self):
             self.turn = 0
 
-        async def chat(self, messages, *, on_chunk=None, on_reasoning_chunk=None, **kwargs):
+        async def chat(
+            self, messages, *, on_chunk=None, on_reasoning_chunk=None, **kwargs
+        ):
             self.turn += 1
             timeline.append(f"llm_enter_{self.turn}")
             if self.turn == 1:

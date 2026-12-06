@@ -17,6 +17,7 @@ import hashlib
 import io
 import uuid
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from typing import BinaryIO, cast
 from urllib.parse import unquote
 
@@ -34,8 +35,9 @@ _PUT_EXPIRY = timedelta(minutes=15)
 _GET_EXPIRY = timedelta(hours=1)
 
 
+@lru_cache(maxsize=1)
 def _minio_client() -> Minio:
-    """懒创建 MinIO 客户端（避免模块加载时连接）。"""
+    """懒创建并复用进程级 MinIO 客户端（避免每次调用重建 urllib3 连接池）。"""
     return Minio(
         settings.minio_endpoint,
         access_key=settings.minio_access_key,
@@ -61,9 +63,11 @@ def _ensure_bucket() -> None:
 
 
 def reset_bucket_probe() -> None:
-    """重置 bucket 探测标记（测试用：换掉 MinIO 假客户端后需要重新探测）。"""
+    """重置 bucket 探测标记与客户端缓存（测试用：换掉配置或假客户端后重新探测）。"""
     global _bucket_ready
     _bucket_ready = False
+    if hasattr(_minio_client, "cache_clear"):
+        _minio_client.cache_clear()
 
 
 def validate_attachment(*, filename: str, size: int, mime_type: str) -> None:

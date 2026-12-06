@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from app.executors.stdio_mcp_client import DEFAULT_ALLOWED_COMMANDS, is_allowed_command
+from app.executors.stdio_pool import is_forbidden_env_key
 
 
 class CredentialWrite(BaseModel):
@@ -81,6 +82,9 @@ class ExternalServerCreate(BaseModel):
             if not self.endpoint_url:
                 raise ValueError("http 传输必须提供 endpoint_url")
             HttpUrl(self.endpoint_url)
+        for env_key in self.env_keys:
+            if is_forbidden_env_key(env_key):
+                raise ValueError(f"禁止透传平台敏感环境变量: {env_key}")
         return self
 
     @field_validator("credential")

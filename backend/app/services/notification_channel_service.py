@@ -434,6 +434,9 @@ async def send_test(
     不落投递记录：这是「试一下」，不是业务事件；失败原因直接回给前端。
     """
     channel = await _load_owned_channel(db, user_id, channel_id)
+    target_err = await _target_error(channel.url)
+    if target_err is not None:
+        return {"ok": False, "status_code": None, "error": target_err}
     now = datetime.now(UTC).isoformat()
     # 先取成局部变量：直接写 body_payload["delivery_id"] 会让 dict 的值类型变成
     # `str | None | dict`，headers 就不符合 httpx 的 Mapping[str, str]

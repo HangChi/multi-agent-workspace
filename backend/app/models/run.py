@@ -13,6 +13,7 @@ from sqlalchemy import (
     Text,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -26,6 +27,7 @@ class Run(Base):
     __tablename__ = "runs"
     __table_args__ = (
         Index("ix_runs_status_created", "status", "created_at"),
+        Index("ix_runs_owner_created", "owner_id", text("created_at DESC")),
         Index("ix_runs_request", "request_id"),
         Index("ix_runs_parent", "parent_run_id"),
         Index("ix_runs_parent_sequence", "parent_run_id", "sequence"),

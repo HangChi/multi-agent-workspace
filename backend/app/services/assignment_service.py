@@ -308,8 +308,17 @@ async def assign(
     agent_runs = [run for run in runs if run.assignee_type == "agent"]
     if agent_runs:
         enabled = [spec.name for spec in await enabled_tool_specs(db, lock=True)]
+        unique_agent_ids = list({run.assignee_id for run in agent_runs})
+        agents_by_id = {
+            a.id: a
+            for a in (
+                await db.execute(select(Agent).where(Agent.id.in_(unique_agent_ids)))
+            )
+            .scalars()
+            .all()
+        }
         for run in agent_runs:
-            agent = await db.get(Agent, run.assignee_id)
+            agent = agents_by_id.get(run.assignee_id)
             if agent is None:
                 raise_for_missing("agent")
             run.tool_grants_snapshot = list(reconcile_agent_grants(agent, enabled))
@@ -320,16 +329,12 @@ async def assign(
                 agent_id=agent.id,
             )
 
-    await db.flush()
-
     # 6. 需求入队 → running（FR-013）
     request.status = "running"
 
     # 7. 只 flush：提交由调用方（assign 端点 / 调度器）统一执行一次，
     #    审计与业务因此落在同一事务里（docs/code-audit #9）
     await db.flush()
-    for run in runs:
-        await db.refresh(run)
 
     return parent_run_id or runs[0].id, runs, strategy
 

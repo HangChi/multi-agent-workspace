@@ -79,7 +79,9 @@ async def list_dependencies(
     request_id: ResourceId, user: CurrentUser, _m: MemberUser, db: DB
 ):
     """我依赖谁（前置列表，带标题与状态）。"""
-    await dependency_service._load_editable_request(db, request_id, user.id)
+    await dependency_service._load_editable_request(
+        db, request_id, user.id, require_write=False
+    )
     pairs = await dependency_service.list_dependency_edges(db, request_id)
     items = [_to_out(edge, target) for edge, target in pairs]
     return {"items": items, "total": len(items)}

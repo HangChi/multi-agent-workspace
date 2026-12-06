@@ -125,18 +125,32 @@ TestSession = async_sessionmaker(
 )
 
 
+_db_init_error: Exception | None = None
+
+
 @pytest_asyncio.fixture(scope="session", autouse=True)
 async def _setup_test_db() -> AsyncGenerator[None, None]:
-    """会话级：重建测试库表结构（create_all + 清理）。"""
-    async with engine.begin() as conn:
-        await conn.execute(text("DROP SCHEMA public CASCADE"))
-        await conn.execute(text("CREATE SCHEMA public"))
-        await conn.run_sync(Base.metadata.create_all)
-        # Match the production migration's explicit enabled catalog. Missing rows
-        # now correctly fail closed instead of silently granting code defaults.
-        await conn.execute(
-            Tool.__table__.insert(),
-            [{**asdict(spec), "enabled": True} for spec in CATALOG.values()],
+    """会话级：重建测试库表结构（create_all + 清理）。
+
+    无 PostgreSQL 时（仅跑纯单测 `tests/unit`）记录异常并跳过，不让整个会话雪崩；
+    一旦真正请求 `db_session` / `client` 的集成用例执行，再立即抛出原始连接错误。
+    """
+    global _db_init_error
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text("DROP SCHEMA public CASCADE"))
+            await conn.execute(text("CREATE SCHEMA public"))
+            await conn.run_sync(Base.metadata.create_all)
+            # Match the production migration's explicit enabled catalog. Missing rows
+            # now correctly fail closed instead of silently granting code defaults.
+            await conn.execute(
+                Tool.__table__.insert(),
+                [{**asdict(spec), "enabled": True} for spec in CATALOG.values()],
+            )
+    except Exception as exc:  # noqa: BLE001
+        _db_init_error = exc
+        print(
+            f"[conftest] 跳过测试库初始化（纯单测可忽略）：{type(exc).__name__}: {exc}"
         )
     yield
     await engine.dispose()
@@ -184,6 +198,8 @@ async def _reset_login_throttle() -> AsyncGenerator[None, None]:
 @pytest_asyncio.fixture
 async def db_session() -> AsyncGenerator[AsyncSession, None]:
     """每个测试一个 session，测试后回滚。"""
+    if _db_init_error is not None:
+        raise RuntimeError(f"测试数据库未就绪: {_db_init_error}") from _db_init_error
     async with TestSession() as session:
         yield session
         await session.rollback()
@@ -192,6 +208,8 @@ async def db_session() -> AsyncGenerator[AsyncSession, None]:
 @pytest_asyncio.fixture
 async def client() -> AsyncGenerator[httpx.AsyncClient, None]:
     """真实 FastAPI 应用 + httpx AsyncClient（走测试库）。"""
+    if _db_init_error is not None:
+        raise RuntimeError(f"测试数据库未就绪: {_db_init_error}") from _db_init_error
     from app.main import app  # 延迟导入，避免循环依赖
 
     transport = httpx.ASGITransport(app=app)

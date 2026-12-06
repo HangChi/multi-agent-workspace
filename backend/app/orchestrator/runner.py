@@ -184,8 +184,7 @@ def _supports_stream_callbacks(llm: Any) -> tuple[bool, bool]:
     except (TypeError, ValueError, AttributeError):
         return False, False
     has_varkw = any(
-        param.kind == inspect.Parameter.VAR_KEYWORD
-        for param in sig.parameters.values()
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
     )
     return (
         has_varkw or "on_chunk" in sig.parameters,
@@ -605,6 +604,9 @@ class ReActRunner:
         调用方和本方法持有的是同一个对象。回传反而制造「两份历史」的错觉。
         """
 
+        assistant_tool_calls: list[dict[str, Any]] = []
+        tool_messages: list[dict[str, Any]] = []
+
         for tc in resp.tool_calls:
             seq += 1
             tool_started = time.monotonic()
@@ -928,33 +930,37 @@ class ReActRunner:
                 )
                 return run.status, seq, denied_count
 
-            # 回填给 LLM（assistant tool_call + tool 结果）
-            messages.append(
+            # 收集本轮全部 tool_call 与对应结果：并行多工具调用必须合成单条 assistant 消息，
+            # 否则既违反严格 OpenAI/Anthropic/DeepSeek 消息结构，也会把 resp.content 重复计费 K 次。
+            call_id = f"call_{seq}"
+            assistant_tool_calls.append(
                 {
-                    "role": "assistant",
-                    "content": resp.content or "",
-                    "tool_calls": [
-                        {
-                            "id": f"call_{seq}",
-                            "type": "function",
-                            "function": {
-                                "name": tc.name,
-                                "arguments": json.dumps(
-                                    tc.arguments, ensure_ascii=False
-                                ),
-                            },
-                        }
-                    ],
+                    "id": call_id,
+                    "type": "function",
+                    "function": {
+                        "name": tc.name,
+                        "arguments": json.dumps(tc.arguments, ensure_ascii=False),
+                    },
                 }
             )
-            messages.append(
+            tool_messages.append(
                 {
                     "role": "tool",
-                    "tool_call_id": f"call_{seq}",
+                    "tool_call_id": call_id,
                     "name": tc.name,
                     "content": json.dumps(output, ensure_ascii=False),
                 }
             )
+
+        if assistant_tool_calls:
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": resp.content or "",
+                    "tool_calls": assistant_tool_calls,
+                }
+            )
+            messages.extend(tool_messages)
         # 正常跑完：没有终结，交给调用方 continue 进下一轮 LLM。
         # seq / denied_count 必须带回去——它们是跨轮次的累积量，留在这里
         # 就等于每轮重新开始计数。

@@ -27,6 +27,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -79,8 +80,20 @@ class Department(Base):
             "assign_scope IN ('all', 'subtree', 'self')",
             name="ck_departments_assign_scope",
         ),
-        # 子树查询（path LIKE '/x/%'）与树形渲染（按 path 排序）都走它
+        # 子树查询（path LIKE '/x/%'）与树形渲染（按 path 排序）都走它；
+        # 非 C 排序规则下 LIKE 前缀查询必须依赖 varchar_pattern_ops 操作符类。
         Index("ix_departments_path", "path"),
+        Index(
+            "ix_departments_path_pattern",
+            "path",
+            postgresql_ops={"path": "varchar_pattern_ops"},
+        ),
+        Index(
+            "uq_departments_root_name",
+            "name",
+            unique=True,
+            postgresql_where=text("parent_id IS NULL"),
+        ),
     )
 
     # 刻意不声明 ORM 关系：

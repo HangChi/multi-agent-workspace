@@ -223,22 +223,45 @@ def _truncate_step_payload(value: Any, max_chars: int = 4096) -> Any:
         compact: dict[str, Any] = {}
         for k, v in value.items():
             if isinstance(v, str):
-                compact[k] = v[: max_chars // 2] + ("…" if len(v) > max_chars // 2 else "")
+                compact[k] = v[: max_chars // 2] + (
+                    "…" if len(v) > max_chars // 2 else ""
+                )
             else:
                 compact[k] = v
         return compact
     return serialized[:max_chars] + "…"
 
 
+# 进程内流式增量缓冲（按 run_id -> {field_name: text}），避免每次 40ms 流式 flush
+# 都向 Redis 执行 HGET 拉回 24 KiB 字符串导致 O(N²) 网络往返；容量受界防止异常残留。
+_MAX_TRACKED_RUNS = 256
+_stream_buffers: dict[str, dict[str, str]] = {}
+_TERMINAL_EVENT_TYPES = frozenset({"run_completed", "run_failed", "run_cancelled"})
+
+
+def _get_run_buffer(run_id: str) -> dict[str, str]:
+    buf = _stream_buffers.get(run_id)
+    if buf is not None:
+        return buf
+    if len(_stream_buffers) >= _MAX_TRACKED_RUNS:
+        oldest = next(iter(_stream_buffers))
+        _stream_buffers.pop(oldest, None)
+    buf = {}
+    _stream_buffers[run_id] = buf
+    return buf
+
+
 def _record_live_state(client: Any, run_id: str, payload: dict[str, Any]) -> None:
     """把进行中的步骤与流式增量顺带写入短期 Hash（兼容只实现 publish 的单测假对象）。"""
-    if not (
-        hasattr(client, "hset")
-        and hasattr(client, "hget")
-        and hasattr(client, "expire")
-    ):
-        return
     event_type = payload.get("type")
+    if event_type in _TERMINAL_EVENT_TYPES:
+        _stream_buffers.pop(run_id, None)
+        if hasattr(client, "delete"):
+            client.delete(live_key_for_run(run_id))
+        return
+
+    if not (hasattr(client, "hset") and hasattr(client, "expire")):
+        return
     key = live_key_for_run(run_id)
     if event_type == "llm_delta":
         seq = payload.get("seq")
@@ -247,9 +270,12 @@ def _record_live_state(client: Any, run_id: str, payload: dict[str, Any]) -> Non
         if seq is None or not isinstance(delta, str) or not delta:
             return
         field_name = f"stream:{seq}:{channel}"
-        current = client.hget(key, field_name) or ""
+        run_buf = _get_run_buffer(run_id)
+        current = run_buf.get(field_name, "")
         if len(current) < _LIVE_STREAM_MAX_CHARS:
-            client.hset(key, field_name, (current + delta)[:_LIVE_STREAM_MAX_CHARS])
+            updated = (current + delta)[:_LIVE_STREAM_MAX_CHARS]
+            run_buf[field_name] = updated
+            client.hset(key, field_name, updated)
             client.expire(key, _LIVE_TTL_SECONDS)
         return
 
@@ -277,13 +303,18 @@ def _record_live_state(client: Any, run_id: str, payload: dict[str, Any]) -> Non
 
 
 def _publish(run_id: str, payload: dict[str, Any]) -> None:
-    """发布事件；Redis 抖动不抛出（Worker 不因事件失败中断执行）。"""
+    """发布事件；支持 pipeline 时合并为单次 TCP 往返，Redis 抖动不抛出。"""
     try:
         client = _redis_client()
-        _record_live_state(client, run_id, payload)
-        client.publish(
-            channel_for_run(run_id), json.dumps(payload, ensure_ascii=False)
-        )
+        encoded = json.dumps(payload, ensure_ascii=False)
+        if hasattr(client, "pipeline"):
+            pipe = client.pipeline(transaction=False)
+            _record_live_state(pipe, run_id, payload)
+            pipe.publish(channel_for_run(run_id), encoded)
+            pipe.execute()
+        else:
+            _record_live_state(client, run_id, payload)
+            client.publish(channel_for_run(run_id), encoded)
     except (redis.RedisError, OSError, ValueError) as exc:
         # 注意：redis.exceptions.ConnectionError **不继承** 内建 ConnectionError，
         # 必须显式捕获 redis.RedisError，否则 Redis 抖动会把 Worker 的整次执行打断。

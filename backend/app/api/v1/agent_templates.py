@@ -112,6 +112,7 @@ async def update_template(
     template_id: ResourceId,
     payload: AgentTemplateUpdate,
     user: CurrentUser,
+    _m: MemberUser,
     db: DB,
 ):
     """编辑自己的模板（内置 403；重名 409）。"""
@@ -208,6 +209,7 @@ async def export_template(
 async def delete_template(
     template_id: ResourceId,
     user: CurrentUser,
+    _m: MemberUser,
     db: DB,
 ):
     """删除自己的模板（内置 403）。

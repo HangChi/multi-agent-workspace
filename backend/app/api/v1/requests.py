@@ -406,8 +406,15 @@ async def upload_attachment(
     size: int = Query(ge=1),
     mime_type: str = Query(min_length=1, max_length=100),
 ):
-    """附件上传：校验 + POST Policy 上传凭据 + 元数据回填（归属校验）。"""
-    request = await request_service.get_request(db, request_id, user.id)
+    """附件上传：校验 + POST Policy 上传凭据 + 元数据回填（归属校验 + 行锁防并发覆盖）。"""
+    request = await request_service.get_request(
+        db,
+        request_id,
+        user.id,
+        for_update=True,
+        allow_member=True,
+        require_write=True,
+    )
 
     put = await artifact_service.presign_upload_async(
         request_id, filename=filename, size=size, mime_type=mime_type

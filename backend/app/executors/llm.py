@@ -6,10 +6,14 @@
 
 import asyncio
 import json
+import os
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
+
+# 默认使用内置模型单价表，避免冷启动或无外网环境向 GitHub 重试拉取阻塞 ~8s
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 import litellm
 
@@ -209,13 +213,23 @@ def _parse_tool_arguments(raw_args: Any) -> dict[str, Any]:
 
 
 def _estimate_fallback_usage(
-    messages: list[dict[str, Any]], content: str, reasoning: str, tool_calls: list[ToolCall]
+    messages: list[dict[str, Any]],
+    content: str,
+    reasoning: str,
+    tool_calls: list[ToolCall],
 ) -> dict[str, int]:
     """流式网关未返回 usage 时的保守 token 估算（~4 字符/token），避免成本与熔断归零。"""
-    prompt_chars = sum(len(json.dumps(m, ensure_ascii=False, default=str)) for m in messages)
-    completion_chars = len(content) + len(reasoning) + sum(
-        len(tc.name) + len(json.dumps(tc.arguments, ensure_ascii=False, default=str))
-        for tc in tool_calls
+    prompt_chars = sum(
+        len(json.dumps(m, ensure_ascii=False, default=str)) for m in messages
+    )
+    completion_chars = (
+        len(content)
+        + len(reasoning)
+        + sum(
+            len(tc.name)
+            + len(json.dumps(tc.arguments, ensure_ascii=False, default=str))
+            for tc in tool_calls
+        )
     )
     prompt_tokens = max(1, prompt_chars // 4)
     completion_tokens = max(1, completion_chars // 4) if completion_chars > 0 else 0
@@ -320,6 +334,7 @@ class LiteLLMClient:
                     timeout=deadline,
                 )
 
+            usage: dict[str, Any] | None
             if hasattr(response, "__aiter__"):
                 content, reasoning, tool_calls, usage = await asyncio.wait_for(
                     self._consume_stream(
@@ -331,7 +346,9 @@ class LiteLLMClient:
                     timeout=max(1.0, deadline - (time.perf_counter() - started)),
                 )
             else:
-                content, reasoning, tool_calls, usage = self._parse_sync_response(response)
+                content, reasoning, tool_calls, usage = self._parse_sync_response(
+                    response
+                )
                 if reasoning and on_reasoning_chunk is not None:
                     await on_reasoning_chunk(reasoning)
                 if content and on_chunk is not None:
@@ -379,16 +396,16 @@ class LiteLLMClient:
         usage = getattr(response, "usage", None)
         content = _field(message, "content") or ""
         reasoning = (
-            _field(message, "reasoning_content")
-            or _field(message, "reasoning")
-            or ""
+            _field(message, "reasoning_content") or _field(message, "reasoning") or ""
         )
         tool_calls: list[ToolCall] = []
         for tc in _field(message, "tool_calls") or []:
             fn = _field(tc, "function") or {}
             name = _field(fn, "name", "") or ""
             raw_args = _field(fn, "arguments")
-            tool_calls.append(ToolCall(name=name, arguments=_parse_tool_arguments(raw_args)))
+            tool_calls.append(
+                ToolCall(name=name, arguments=_parse_tool_arguments(raw_args))
+            )
         return content, reasoning, tool_calls, usage
 
     @staticmethod
@@ -464,7 +481,9 @@ class LiteLLMClient:
             for pos, tc in enumerate(_field(delta, "tool_calls") or []):
                 idx_raw = _field(tc, "index")
                 idx = int(idx_raw) if isinstance(idx_raw, int) else pos
-                slot = tool_accum.setdefault(idx, {"name": "", "args_parts": [], "dict_args": None})
+                slot = tool_accum.setdefault(
+                    idx, {"name": "", "args_parts": [], "dict_args": None}
+                )
                 fn = _field(tc, "function") or {}
                 fn_name = _field(fn, "name")
                 if isinstance(fn_name, str) and fn_name:

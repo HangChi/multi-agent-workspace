@@ -17,7 +17,7 @@ from __future__ import annotations
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import AppError
@@ -100,7 +100,7 @@ async def _assert_department_quota(
         )
 
 
-async def create_invite_code(
+async def _insert_invite_code(
     db: AsyncSession,
     *,
     role: str,
@@ -109,7 +109,6 @@ async def create_invite_code(
     created_by: str,
     department_id: str | None = None,
 ) -> InviteCode:
-    """发一张新码。码值随机生成，撞库时重试（32^12 空间，实际不会撞）。"""
     expires_at = (
         datetime.now(UTC) + timedelta(days=expires_in_days)
         if expires_in_days is not None
@@ -125,7 +124,6 @@ async def create_invite_code(
     else:  # pragma: no cover - 32^12 空间下不可能走到
         raise AppError("INTERNAL_ERROR", "邀请码生成冲突，请重试")
 
-    await _assert_department_quota(db, department_id, max_uses)
     row = InviteCode(
         code=code,
         role=role,
@@ -139,6 +137,27 @@ async def create_invite_code(
     await db.flush()
     await db.refresh(row)
     return row
+
+
+async def create_invite_code(
+    db: AsyncSession,
+    *,
+    role: str,
+    max_uses: int,
+    expires_in_days: int | None,
+    created_by: str,
+    department_id: str | None = None,
+) -> InviteCode:
+    """发一张新码。码值随机生成，撞库时重试（32^12 空间，实际不会撞）。"""
+    await _assert_department_quota(db, department_id, max_uses)
+    return await _insert_invite_code(
+        db,
+        role=role,
+        max_uses=max_uses,
+        expires_in_days=expires_in_days,
+        created_by=created_by,
+        department_id=department_id,
+    )
 
 
 async def create_invite_codes(
@@ -161,12 +180,13 @@ async def create_invite_codes(
     """
     await _assert_department_quota(db, department_id, count * max_uses)
     return [
-        await create_invite_code(
+        await _insert_invite_code(
             db,
             role=role,
             max_uses=max_uses,
             expires_in_days=expires_in_days,
             created_by=created_by,
+            department_id=department_id,
         )
         for _ in range(count)
     ]
@@ -229,10 +249,12 @@ async def invite_stats(db: AsyncSession) -> dict:
                 func.coalesce(func.sum(InviteCode.max_uses), 0),
                 func.coalesce(func.sum(InviteCode.used_count), 0),
             )
-            .join(InviteCode, InviteCode.department_id == Department.id, isouter=True)
-            .where(
-                (InviteCode.department_id.is_(None))
-                | (InviteCode.created_at >= month_start)
+            .outerjoin(
+                InviteCode,
+                and_(
+                    InviteCode.department_id == Department.id,
+                    InviteCode.created_at >= month_start,
+                ),
             )
             .group_by(Department.id, Department.name, Department.invite_quota)
             .order_by(Department.path)

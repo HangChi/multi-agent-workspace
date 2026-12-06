@@ -19,10 +19,9 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.models.request import Request
 from app.models.run import Run
-from app.orchestrator.request_state_machine import RequestStatus
-from app.orchestrator.state_machine import ACTIVE_RUN_STATUSES, RunStatus, transition
+from app.orchestrator.state_machine import RunStatus, transition
+from app.services.request_service import settle_request_status
 
 logger = structlog.get_logger(__name__)
 
@@ -46,6 +45,7 @@ logger = structlog.get_logger(__name__)
 # 它从来没机会选中 retrying；真正的问题是「活跃集合漏了它」。
 _REAPABLE_QUEUED = RunStatus.QUEUED.value
 _REAPABLE_RUNNING = RunStatus.RUNNING.value
+_REAPABLE_RETRYING = RunStatus.RETRYING.value
 
 
 async def reap_stale_runs(
@@ -87,6 +87,13 @@ async def reap_stale_runs(
                 Run.status == _REAPABLE_RUNNING,
                 func.coalesce(Run.started_at, Run.created_at) < running_before,
             ),
+            # 仅当 next_retry_at 已过期超过排队超时阈值（例如 Broker 丢消息）时才兜底回收；
+            # 正常等待未来 next_retry_at 的 retrying Run 绝不回收（006 FR-012）。
+            and_(
+                Run.status == _REAPABLE_RETRYING,
+                Run.next_retry_at.is_not(None),
+                Run.next_retry_at < queued_before,
+            ),
         )
     )
     stale = list((await db.execute(stmt)).scalars().all())
@@ -95,46 +102,41 @@ async def reap_stale_runs(
 
     reaped: list[str] = []
     for run in stale:
-        from_queued = run.status == "queued"
-        # 状态机只允许 queued → running → failed，不能一步到 failed
-        if from_queued:
+        orig_status = run.status
+        # 状态机只允许 queued → running → failed，retrying/running 可直接 → failed
+        if orig_status == "queued":
             transition(run, RunStatus.RUNNING)
         transition(run, RunStatus.FAILED)
-        run.error = (
-            "排队超时：超过 "
-            f"{queued_minutes if queued_minutes is not None else settings.stale_queued_minutes} "
-            "分钟未被 Worker 消费，已自动终止（可重试）"
-            if from_queued
-            else "执行超时：Worker 无进展已超过 "
-            f"{running_minutes if running_minutes is not None else settings.stale_running_minutes} "
-            "分钟，已自动终止（可重试）"
-        )
+        if orig_status == "queued":
+            run.error = (
+                "排队超时：超过 "
+                f"{queued_minutes if queued_minutes is not None else settings.stale_queued_minutes} "
+                "分钟未被 Worker 消费，已自动终止（可重试）"
+            )
+        elif orig_status == "retrying":
+            run.error = (
+                "重试调度超时：预定重试时间已大幅逾期未被消费，已自动终止（可重试）"
+            )
+        else:
+            run.error = (
+                "执行超时：Worker 无进展已超过 "
+                f"{running_minutes if running_minutes is not None else settings.stale_running_minutes} "
+                "分钟，已自动终止（可重试）"
+            )
         reaped.append(run.id)
         logger.warning(
             "stale_run_reaped",
             run_id=run.id[:8],
-            from_status="queued" if from_queued else "running",
+            from_status=orig_status,
         )
 
     await db.flush()
 
-    # 关联需求回收：该需求下已无任何活跃 Run 时，running → failed
+    # 关联需求回收统一走 settle_request_status：无活跃 Run 时收口为 failed，
+    # 同时触发创建者通知与下游依赖解锁通知（009 FR-007）。
     for request_id in {run.request_id for run in stale}:
-        active = (
-            await db.execute(
-                select(func.count())
-                .select_from(Run)
-                .where(
-                    Run.request_id == request_id,
-                    Run.status.in_(ACTIVE_RUN_STATUSES),
-                )
-            )
-        ).scalar_one()
-        if active:
-            continue
-        request = await db.get(Request, request_id)
-        if request is not None and request.status == RequestStatus.RUNNING.value:
-            request.status = "failed"
+        settled = await settle_request_status(db, request_id)
+        if settled == "failed":
             logger.warning("stale_request_recovered", request_id=request_id[:8])
 
     return reaped

@@ -59,6 +59,30 @@ async def register_refresh_token(jti: str, user_id: str, ttl_seconds: int) -> No
         )
 
 
+# 原子消费脚本：解决多标签页并发刷新时「GETDEL 与 SET grace 之间的微秒级竞态窗口」，
+# 确保后到达的标签页要么看到主记录要么看到宽限期标记，绝不会误报 401。
+_CONSUME_LUA = """
+local main_key = KEYS[1]
+local grace_key = KEYS[2]
+local jti = ARGV[1]
+local grace_ttl = tonumber(ARGV[2])
+local user_prefix = ARGV[3]
+
+if grace_ttl > 0 and redis.call('exists', grace_key) == 1 then
+    return 1
+end
+local owner = redis.call('getdel', main_key)
+if not owner then
+    return 0
+end
+redis.call('srem', user_prefix .. owner, jti)
+if grace_ttl > 0 then
+    redis.call('set', grace_key, '1', 'EX', grace_ttl)
+end
+return 1
+"""
+
+
 async def consume_refresh_token(jti: str, *, grace_seconds: int = 0) -> bool:
     """消费 jti：True=有效，False=已使用/已撤销/不存在。
 
@@ -70,17 +94,24 @@ async def consume_refresh_token(jti: str, *, grace_seconds: int = 0) -> bool:
     """
     client = get_redis()
     try:
-        # 宽限期内：首次消费时留下的标记，允许再次使用
+        if hasattr(client, "eval"):
+            res = await client.eval(
+                _CONSUME_LUA,
+                2,
+                _key(jti),
+                _grace_key(jti),
+                jti,
+                max(0, int(grace_seconds)),
+                _USER_PREFIX,
+            )
+            return bool(int(res))
+
         if grace_seconds > 0 and await client.exists(_grace_key(jti)):
             return True
-
-        # GETDEL 原子：并发用同一 token 时只有一个能取到主记录
         owner = await client.getdel(_key(jti))
         if owner is None:
             return False
-        # 顺手从用户索引里摘掉，避免集合里堆已消费的 jti
         await client.srem(_user_key(str(owner)), jti)
-
         if grace_seconds > 0:
             await client.set(_grace_key(jti), "1", ex=grace_seconds)
         return True
@@ -95,8 +126,7 @@ async def revoke_all_refresh_tokens(user_id: str) -> int:
     """撤销某用户的全部 refresh token（改密/禁用账号时调用），返回撤销数量。
 
     主路径走用户索引集合 `refresh_user:{user_id}`：一次 SMEMBERS + 一次 DEL，
-    成本与「该用户有多少个 refresh token」成正比，与全库规模无关。
-    旧做法是全库 SCAN 再逐个 GET 比对，用户越多越慢。
+    同时清除可能处于宽限期内的 `refresh_grace:{jti}` 标记。
     """
     client = get_redis()
     revoked = 0
@@ -104,13 +134,15 @@ async def revoke_all_refresh_tokens(user_id: str) -> int:
         jtis = {str(jti) for jti in await client.smembers(_user_key(user_id))}
         if jtis:
             revoked = int(await client.delete(*[_key(jti) for jti in jtis]))
+            await client.delete(*[_grace_key(jti) for jti in jtis])
         await client.delete(_user_key(user_id))
         if jtis:
             return revoked
         # 兼容升级前签发的 token（那时还没有用户索引）：只在索引为空时回退到 SCAN
         async for key in client.scan_iter(match=f"{_KEY_PREFIX}*", count=200):
             if await client.get(key) == user_id:
-                await client.delete(key)
+                jti = str(key).removeprefix(_KEY_PREFIX)
+                await client.delete(key, _grace_key(jti))
                 revoked += 1
     except Exception as exc:  # noqa: BLE001
         logger.warning(

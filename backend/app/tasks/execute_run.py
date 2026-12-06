@@ -18,7 +18,7 @@ from typing import Any
 
 import redis
 import structlog
-from sqlalchemy import and_, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import write_audit
@@ -533,23 +533,24 @@ async def _authorize_tool_now(
     """
     if name in external_executors:
         return True
-    if agent is None:
+    if agent is None or name not in (run.tool_grants_snapshot or []):
         return False
-    current_rows = (
+    current_grants = (
+        await db.execute(select(Agent.tools).where(Agent.id == agent.id))
+    ).scalar_one_or_none() or []
+    if name not in current_grants:
+        return False
+    tool_enabled = (
         await db.execute(
-            select(Agent.tools, Tool.name)
-            .select_from(Agent)
-            .outerjoin(
-                Tool,
-                and_(Tool.enabled.is_(True), Tool.name.in_(CATALOG)),
+            select(Tool.name).where(
+                Tool.name == name,
+                Tool.enabled.is_(True),
+                Tool.name.in_(CATALOG),
             )
-            .where(Agent.id == agent.id)
         )
-    ).all()
-    current_grants = current_rows[0][0] if current_rows else []
-    current_enabled = [row[1] for row in current_rows if row[1] is not None]
-    return name in (run.tool_grants_snapshot or []) and name in filter_grants(
-        current_grants, current_enabled
+    ).scalar_one_or_none()
+    return tool_enabled is not None and name in filter_grants(
+        current_grants, [tool_enabled]
     )
 
 
@@ -733,8 +734,8 @@ async def _execute(
         await db.commit()
 
     async def publish_event(event: dict) -> None:
-        # Worker 侧发布（events.py 内部处理事件循环）
-        run_events._publish(run.id, event)
+        # 同步 Redis I/O 放进线程池，避免高频流式增量阻塞 Worker 的 asyncio 事件循环
+        await asyncio.to_thread(run_events._publish, run.id, event)
 
     async def set_status(status: str) -> None:
         await db.commit()  # 状态先落库（前端可查）
