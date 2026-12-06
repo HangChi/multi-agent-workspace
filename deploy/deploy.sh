@@ -55,16 +55,18 @@ preflight
 
 # ---------- 2. 记录当前镜像，供回滚使用 ----------
 service_image_ref() {
-  # compose 默认镜像名是 `<project>-<service>`；`compose images -q` 在某些 compose
-  # 版本下返回的是 dangling 的 sha256，直接 docker tag 会报 "No such image"。
-  local service="$1" ref
+  # worker/beat/migrate 共享 image: aw-api，因此优先读取容器真实运行的 .Config.Image，
+  # 再回退到 compose 默认命名 `<project>-<service>`，确保回滚时能准确还原真实镜像标签。
+  local service="$1" ref container
+  for container in "aw-${service}" "${PROJECT}-${service}"; do
+    ref="$(docker inspect -f '{{.Config.Image}}' "$container" 2>/dev/null || true)"
+    if [ -n "$ref" ] && docker image inspect "$ref" >/dev/null 2>&1; then
+      printf '%s' "$ref"
+      return 0
+    fi
+  done
   ref="${PROJECT}-${service}"
   if docker image inspect "$ref" >/dev/null 2>&1; then
-    printf '%s' "$ref"
-    return 0
-  fi
-  ref="$(docker inspect -f '{{.Config.Image}}' "${PROJECT}-${service}" 2>/dev/null || true)"
-  if [ -n "$ref" ] && docker image inspect "$ref" >/dev/null 2>&1; then
     printf '%s' "$ref"
     return 0
   fi
@@ -76,7 +78,7 @@ services_started=0
 for service in $SERVICES; do
   if ref="$(service_image_ref "$service")"; then
     docker tag "$ref" "${PROJECT}-${service}:previous"
-    previous+=("$service")
+    previous+=("${service}|${ref}")
     log "已保存回滚点：${PROJECT}-${service}:previous ← $ref"
   else
     log "跳过回滚点：$service 当前没有可用镜像（首次部署）"
@@ -91,10 +93,12 @@ rollback() {
     return 0
   fi
   log "开始回滚..."
-  local service
-  for service in "${previous[@]:-}"; do
-    [ -n "$service" ] || continue
-    docker tag "${PROJECT}-${service}:previous" "${PROJECT}-${service}" || true
+  local entry service ref
+  for entry in "${previous[@]:-}"; do
+    [ -n "$entry" ] || continue
+    service="${entry%%|*}"
+    ref="${entry#*|}"
+    docker tag "${PROJECT}-${service}:previous" "$ref" || true
   done
   # --no-build/--pull never：回滚只能用本地已有的镜像，绝不能在回滚路径上再连网
   compose up -d --no-build --pull never --no-deps $SERVICES || true

@@ -393,11 +393,18 @@ jobs:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
+          if [ -n "$DEPLOY_PATH" ] && [[ ! "$DEPLOY_PATH" =~ ^[A-Za-z0-9_./~-]+$ ]]; then
+            echo "::error::DEPLOY_PATH 包含非法字符"
+            exit 1
+          fi
           ssh -i ~/.ssh/deploy_key "$DEPLOY_USER@$DEPLOY_HOST" \
             "set -euo pipefail
-             cd '${DEPLOY_PATH:-~/agent-workbench}'
-             git fetch --depth=1 origin '${{ github.sha }}'
+             target_dir=\"${DEPLOY_PATH:-\$HOME/agent-workbench}\"
+             target_dir=\"\${target_dir/#\~/\$HOME}\"
+             cd \"\$target_dir\"
+             git fetch --depth=1 origin '$TARGET_SHA'
              git checkout --detach FETCH_HEAD
              bash deploy/deploy.sh"
 

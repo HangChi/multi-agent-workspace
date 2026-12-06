@@ -54,14 +54,19 @@ jobs:
           exit 1
 
       - name: 种一个 e2e 邀请码
+        env:
+          INPUT_INVITE: ${{ inputs.invite }}
         run: |
-          CODE="${{ inputs.invite }}"
-          if [ -z "$CODE" ]; then CODE="VERIFY-E2E"; fi
-          docker exec aw-postgres psql -U aw -d agent_workbench -c \
+          CODE="${INPUT_INVITE:-VERIFY-E2E}"
+          if [[ ! "$CODE" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
+            echo "::error::非法邀请码格式（仅允许字母、数字、下划线与短横线，最长 64 字符）"
+            exit 1
+          fi
+          docker exec aw-postgres psql -U aw -d agent_workbench -v code="$CODE" -c \
             "INSERT INTO invite_codes (id, code, role, max_uses, used_count) \
-             VALUES (gen_random_uuid(), '$CODE', 'member', 500, 0) \
+             VALUES (gen_random_uuid(), :'code', 'member', 500, 0) \
              ON CONFLICT (code) DO NOTHING;"
-          echo "AW_E2E_INVITE=$CODE" >> "$GITHUB_ENV"
+          printf 'AW_E2E_INVITE=%s\n' "$CODE" >> "$GITHUB_ENV"
 
       - uses: actions/setup-python@v7
         with:

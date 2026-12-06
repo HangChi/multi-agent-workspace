@@ -15,8 +15,8 @@
 version: 2
 
 updates:
-  # ---------- 后端（pip / pyproject.toml）----------
-  - package-ecosystem: pip
+  # ---------- 后端（uv / pyproject.toml + uv.lock）----------
+  - package-ecosystem: uv
     directory: /backend
     schedule:
       interval: weekly
