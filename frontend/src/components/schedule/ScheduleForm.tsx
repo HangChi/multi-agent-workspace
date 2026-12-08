@@ -91,6 +91,7 @@ const STRATEGY_OPTIONS = [
   { value: 'fan_out', label: '并行拆分', description: '组内每个 Agent 各跑一份' },
   { value: 'pipeline', label: '串行接力', description: '按顺序逐个执行' },
   { value: 'router', label: '路由分发', description: '由组决定交给谁' },
+  { value: 'map_reduce', label: '并行汇聚', description: '并行执行后由末位成员整合结论' },
 ] as const
 
 /** 常用周期预设：让不会写 cron 的人也能建出一条能跑的规则。 */

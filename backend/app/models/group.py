@@ -23,7 +23,14 @@ class AgentGroup(Base):
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     routing_strategy: Mapped[str] = mapped_column(
-        Enum("direct", "fan_out", "pipeline", "router", name="group_routing"),
+        Enum(
+            "direct",
+            "fan_out",
+            "pipeline",
+            "router",
+            "map_reduce",
+            name="group_routing",
+        ),
         nullable=False,
         default="fan_out",
     )

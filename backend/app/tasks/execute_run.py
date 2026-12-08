@@ -378,6 +378,144 @@ async def _advance_pipeline(db, run: Run) -> None:
     await _finalize_parent(db, parent_id, failed=False, error=None, stages=siblings)
 
 
+def _format_map_stage_summary(items: Sequence[tuple[str, str]]) -> str:
+    """将全部并行 Map 分支的署名产出拼装为供汇聚节点（Reducer）消费的结构化上下文。"""
+    lines = [
+        f"## 并行分支产出汇总（Map 阶段共 {len(items)} 个节点，请综合以下各分支结论进行归纳、交叉对比与整合）"
+    ]
+    for idx, (agent_name, answer) in enumerate(items, start=1):
+        lines.append(f"### 分支 {idx}：{agent_name}\n{answer}")
+    return "\n\n".join(lines)
+
+
+async def _map_stage_outputs(db, run: Run) -> str | None:
+    """map_reduce：读取同父 Run 下全部并行 Map 分支（sequence=1）的署名结果。"""
+    rows = (
+        await db.execute(
+            select(Run, Agent.name)
+            .outerjoin(Agent, Agent.id == Run.assignee_id)
+            .where(
+                Run.parent_run_id == run.parent_run_id,
+                Run.sequence == 1,
+            )
+            .order_by(Run.created_at.asc(), Run.id.asc())
+        )
+    ).all()
+    collected: list[tuple[str, str]] = []
+    for idx, (branch_run, agent_name) in enumerate(rows, start=1):
+        if not isinstance(branch_run.result, dict):
+            continue
+        answer = branch_run.result.get("answer")
+        if isinstance(answer, str) and answer.strip():
+            collected.append((str(agent_name or f"并行分支 #{idx}"), answer.strip()))
+    return _format_map_stage_summary(collected) if collected else None
+
+
+async def _advance_map_reduce(db, run: Run) -> None:
+    """map_reduce 并发屏障（031）：锁父行串行化判定，全部 Map 完成触发 Reduce，Reduce 完成收敛父 Run。"""
+    if run.status in {"needs_input", "retrying"}:
+        return
+    parent_id = run.parent_run_id
+    if not parent_id:
+        return
+
+    parent = (
+        (await db.execute(select(Run).where(Run.id == parent_id).with_for_update()))
+        .scalars()
+        .first()
+    )
+    if parent is None or parent.status in {
+        "completed",
+        "failed",
+        "cancelled",
+        "timeout",
+    }:
+        return
+
+    siblings = list(
+        (await db.execute(select(Run).where(Run.parent_run_id == parent_id)))
+        .scalars()
+        .all()
+    )
+    mappers = [r for r in siblings if r.sequence == 1]
+    reducer = next((r for r in siblings if r.sequence == 2), None)
+    active_statuses = {"queued", "running", "retrying", "needs_input"}
+
+    if run.sequence == 1:
+        if any(m.status in active_statuses for m in mappers):
+            return
+        if mappers and all(m.status == "completed" for m in mappers):
+            if (
+                parent.status == "queued"
+                and reducer is not None
+                and reducer.status == "queued"
+            ):
+                transition(parent, RunStatus.RUNNING)
+                await db.commit()
+                run_events.log_line(
+                    run.id,
+                    f"全部 {len(mappers)} 个并行分支已完成，触发汇聚节点执行",
+                )
+                _enqueue([reducer.id])
+            return
+
+        # 所有并行分支均已脱离活跃态且存在失败/超时/取消 → 级联取消未启动的汇聚节点并收敛父 Run
+        if reducer is not None and reducer.status == "queued":
+            transition(reducer, RunStatus.CANCELLED)
+        if parent.status == "queued":
+            transition(parent, RunStatus.RUNNING)
+        failed_branch = next((m for m in mappers if m.status != "completed"), run)
+        parent.error = (
+            f"Map-Reduce 并行分支未成功：{failed_branch.error or failed_branch.status}"
+        )
+        transition(parent, RunStatus.FAILED)
+        parent.result = {
+            "strategy": "map_reduce",
+            "note": "并行分支异常，已取消汇聚阶段",
+        }
+        await db.commit()
+        run_events.run_failed(parent.id, parent.error)
+        return
+
+    if run.sequence == 2:
+        if parent.status == "queued":
+            transition(parent, RunStatus.RUNNING)
+        if run.status == "completed":
+            answer = (
+                str(run.result.get("answer") or "")
+                if isinstance(run.result, dict)
+                else ""
+            )
+            transition(parent, RunStatus.COMPLETED)
+            ordered_stages = sorted(
+                siblings, key=lambda r: (r.sequence, str(getattr(r, "id", "")))
+            )
+            parent.result = {
+                "strategy": "map_reduce",
+                "answer": answer,
+                "stages": [
+                    {
+                        "sequence": stage.sequence,
+                        "role": "reduce" if stage.sequence == 2 else "map",
+                        "run_id": stage.id,
+                        "status": stage.status,
+                        "cost_cents": stage.cost_cents,
+                    }
+                    for stage in ordered_stages
+                ],
+                "note": f"Map-Reduce 完成：{len(mappers)} 个并行分支已由汇聚节点整合",
+            }
+            await db.commit()
+            run_events.run_completed(parent.id, parent.result)
+            return
+
+        parent.error = f"Map-Reduce 汇聚阶段失败：{run.error or run.status}"
+        transition(parent, RunStatus.FAILED)
+        parent.result = {"strategy": "map_reduce", "note": "汇聚节点执行失败"}
+        await db.commit()
+        run_events.run_failed(parent.id, parent.error)
+
+
 _INLINE_FILE_CHAR_CAP = 8_000
 _INLINE_TOTAL_CHAR_CAP = 24_000
 _IMAGE_MAX_BYTES = 5 * 1024 * 1024
@@ -776,9 +914,11 @@ async def _execute(
                     run_id=_run_id_for_log(run),
                     agent_id=agent.id[:8],
                 )
-        elif run.strategy == "pipeline":
+        elif run.strategy in ("pipeline", "map_reduce"):
             logger.warning(
-                "pipeline_parent_should_not_be_queued", run_id=_run_id_for_log(run)
+                "orchestrated_parent_should_not_be_queued",
+                strategy=run.strategy,
+                run_id=_run_id_for_log(run),
             )
             return
         else:
@@ -960,6 +1100,15 @@ async def _execute(
                     {"type": "text", "text": request_text},
                     *user_content[1:],
                 ]
+    elif run.strategy == "map_reduce" and run.sequence == 2 and run.parent_run_id:
+        map_summary = await _map_stage_outputs(db, run)
+        if map_summary:
+            request_text = f"{request_text}\n\n{map_summary}"
+            if user_content is not None and user_content:
+                user_content = [
+                    {"type": "text", "text": request_text},
+                    *user_content[1:],
+                ]
 
     prior_turns = (
         list(run.result.get("turns") or [])
@@ -1015,12 +1164,19 @@ async def _execute(
             return
         await _fail_run(db, run, f"执行异常: {exc}", settle=False)
     finally:
-        # pipeline：无论成功/失败/挂起，都据当前状态推进链路或收敛父 Run
+        # pipeline / map_reduce：无论成功/失败/挂起，都据当前状态推进链路或收敛父 Run
         if run.strategy == "pipeline" and run.parent_run_id:
             try:
                 await _advance_pipeline(db, run)
             except Exception:
                 logger.exception("pipeline_advance_failed", run_id=_run_id_for_log(run))
+        elif run.strategy == "map_reduce" and run.parent_run_id:
+            try:
+                await _advance_map_reduce(db, run)
+            except Exception:
+                logger.exception(
+                    "map_reduce_advance_failed", run_id=_run_id_for_log(run)
+                )
         # 需求状态收敛：分配时置为 running，终态必须由这里推出去，否则看板永远停在
         # 「执行中」。放在 finally 里，失败/取消/超时同样收口。
         try:

@@ -52,6 +52,35 @@ function MemberFlow({
     return <p className="text-micro text-ink-faint">还没有成员 —— 展开「管理成员」加入 Agent。</p>
   }
 
+  if (strategy === 'map_reduce' && members.length >= 2) {
+    const mappers = members.slice(0, -1)
+    const reducer = members[members.length - 1]
+    return (
+      <ol className="flex flex-wrap items-center gap-1.5">
+        {mappers.map((m, i) => (
+          <li key={m.agent_id} className="flex items-center gap-1.5">
+            {i > 0 && <Icon name="plus" className="h-3 w-3 shrink-0 text-ink-faint" />}
+            <span className="inline-flex h-6 max-w-[10rem] items-center gap-1.5 rounded-md border border-line bg-surface px-1.5 text-micro font-medium text-ink-soft">
+              <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[3px] bg-ink font-mono text-[10px] font-semibold text-on-ink">
+                {m.name.slice(0, 1)}
+              </span>
+              <span className="truncate">{m.name}</span>
+            </span>
+          </li>
+        ))}
+        <li>
+          <Icon name="arrow-right" className="h-3 w-3 shrink-0 text-emerald-600" />
+        </li>
+        <li>
+          <span className="inline-flex h-6 max-w-[11rem] items-center gap-1.5 rounded-md border border-emerald-300/80 bg-emerald-50/70 px-1.5 text-micro font-medium text-emerald-800 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300">
+            <span className="font-mono font-bold">⊕</span>
+            <span className="truncate">{reducer.name}</span>
+          </span>
+        </li>
+      </ol>
+    )
+  }
+
   return (
     <ol className="flex flex-wrap items-center gap-1.5">
       {members.map((m, i) => (
@@ -120,6 +149,12 @@ const STRATEGY_META: Record<
     short: '路由器',
     desc: '由模型阅读需求后挑选最合适的一个成员',
     icon: 'sparkles',
+  },
+  map_reduce: {
+    label: '并行汇聚',
+    short: '汇聚',
+    desc: '前 N-1 个成员并行执行，最后 1 个成员作为汇聚节点整合全部产出',
+    icon: 'layers',
   },
 }
 
@@ -257,7 +292,7 @@ export function GroupPage() {
     if (idx < 0 || target < 0 || target >= sorted.length) return
     const [item] = sorted.splice(idx, 1)
     sorted.splice(target, 0, item)
-    const positions = sorted.map((m, i) => ({ agent_id: m.agent_id, position: i }))
+    const positions = sorted.map((m, i) => ({ agent_id: m.agent_id, position: i + 1 }))
     reorderMut.mutate({ groupId: group.id, positions })
   }
 
@@ -536,7 +571,7 @@ export function GroupPage() {
                           const agentId = e.target.value
                           if (agentId) {
                             const nextPosition =
-                              group.members.reduce((max, m) => Math.max(max, m.position), -1) + 1
+                              group.members.reduce((max, m) => Math.max(max, m.position), 0) + 1
                             addMemberMut.mutate({
                               groupId: group.id,
                               agentId,

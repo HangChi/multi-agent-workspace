@@ -60,12 +60,19 @@ export interface PipelineMembership {
   isEntry: boolean
 }
 
+export interface ReducerMembership {
+  group: Group
+  mapCount: number
+}
+
 export interface AgentFlowNodeProps {
   agent: Agent
   /** 汇聚到该 Agent 节点的全部任务（含单跑任务与工作流阶段子任务） */
   runs: RunSummary[]
   /** 该 Agent 在串联工作流中的拓扑角色（未连线时为 null） */
   pipelineRole?: PipelineMembership | null
+  /** 该 Agent 作为 Map-Reduce 汇聚节点时的拓扑角色 */
+  reducerRole?: ReducerMembership | null
   /** 入口节点投递模式：true=启动整条串联工作流（默认），false=仅单跑本节点 */
   triggerFullChain?: boolean
   onToggleTriggerMode?: () => void
@@ -92,6 +99,7 @@ export const AgentFlowNode = memo(function AgentFlowNode({
   agent,
   runs,
   pipelineRole,
+  reducerRole,
   triggerFullChain = true,
   onToggleTriggerMode,
   acceptingDrop,
@@ -199,8 +207,8 @@ export const AgentFlowNode = memo(function AgentFlowNode({
         <span className="h-1.5 w-1.5 rounded-full bg-ink-faint transition-colors group-hover/port:bg-brand-600" />
       </button>
 
-      {/* 拓扑角色顶条（仅当节点处于某条串联工作流中时展示） */}
-      {pipelineRole && pipelineRole.totalStages > 1 && (
+      {/* 拓扑角色顶条（串联工作流阶段 或 Map-Reduce 汇聚节点） */}
+      {pipelineRole && pipelineRole.totalStages > 1 ? (
         <div
           className={cn(
             'flex items-center justify-between gap-2 rounded-t-[11px] border-b px-3 py-1 text-[11px]',
@@ -239,7 +247,14 @@ export const AgentFlowNode = memo(function AgentFlowNode({
             </button>
           )}
         </div>
-      )}
+      ) : reducerRole ? (
+        <div className="flex items-center justify-between gap-2 rounded-t-[11px] border-b border-emerald-200/70 bg-emerald-50/75 px-3 py-1 text-[11px] text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
+          <span className="inline-flex min-w-0 items-center gap-1 font-medium">
+            <span className="font-mono font-bold">⊕</span>
+            <span className="truncate">汇聚节点 · 整合 {reducerRole.mapCount} 路并行产出</span>
+          </span>
+        </div>
+      ) : null}
 
       {/* 节点头部（按住拖动节点位置） */}
       <div
@@ -352,7 +367,11 @@ export const AgentFlowNode = memo(function AgentFlowNode({
                 >
                   {run.sequence > 0 && (
                     <span className="mr-1 rounded bg-surface-brand px-1 py-px font-mono text-[10px] text-accent">
-                      S{run.sequence}
+                      {run.strategy === 'map_reduce'
+                        ? run.sequence === 2
+                          ? 'Reduce'
+                          : 'Map'
+                        : `S${run.sequence}`}
                     </span>
                   )}
                   {run.request_title}

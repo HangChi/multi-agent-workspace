@@ -25,6 +25,7 @@ const STRATEGY_LABELS: Record<RoutingStrategy, string> = {
   fan_out: '广播',
   pipeline: '流水线',
   router: '路由器',
+  map_reduce: '并行汇聚',
 }
 
 /** 每类目标默认露出的芯片数，超出折叠。 */

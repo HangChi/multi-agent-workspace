@@ -133,9 +133,11 @@ def _enqueue_ids(strategy: str, runs: list[Run]) -> list[str]:
 
     pipeline 只入队第一阶段：后续阶段由前一段完成时链式触发，
     父 Run 不入队（由最后一阶段收敛），否则会像 fan_out 一样立刻"完成"。
+    map_reduce 只入队全部 Map 分支（sequence == 1）：Reduce 汇聚节点（sequence == 2）
+    与父 Run（sequence == 0）均留待并发屏障触发与收敛。
     router 只建一个父 Run，由它自己在执行时选成员，正常入队。
     """
-    if strategy == "pipeline":
+    if strategy in ("pipeline", "map_reduce"):
         return [run.id for run in runs if run.sequence == 1]
     return [run.id for run in runs]
 
@@ -285,15 +287,22 @@ async def assign(
         await db.flush()  # 取父 Run id
         parent_run_id = parent.id
         runs.append(parent)
+        total_targets = len(targets)
         for index, target in enumerate(targets, start=1):
+            if strategy == "pipeline":
+                child_seq = index
+            elif strategy == "map_reduce":
+                # 前 N-1 个为并行 Map 分支（sequence=1），最后 1 个为汇聚节点（sequence=2）
+                child_seq = 2 if index == total_targets else 1
+            else:
+                child_seq = 0
             child = _build_run(
                 request,
                 assignee_type=target.assignee_type,
                 assignee_id=target.assignee_id,
                 strategy=strategy,
                 parent_run_id=parent.id,
-                # pipeline 记录阶段序号（1..N）；fan_out 无序
-                sequence=index if strategy == "pipeline" else 0,
+                sequence=child_seq,
             )
             db.add(child)
             runs.append(child)

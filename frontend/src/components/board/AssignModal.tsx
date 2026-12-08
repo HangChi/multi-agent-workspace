@@ -43,6 +43,12 @@ const STRATEGY_OPTIONS: {
     description: '由模型按需求内容挑选最合适的成员',
     icon: 'sparkles',
   },
+  {
+    value: 'map_reduce',
+    label: '并行汇聚',
+    description: '前 N-1 个成员并行执行，最后 1 个成员汇聚整合结论',
+    icon: 'layers',
+  },
 ]
 
 const STRATEGY_LABELS: Record<RoutingStrategy, string> = {
@@ -50,6 +56,7 @@ const STRATEGY_LABELS: Record<RoutingStrategy, string> = {
   fan_out: '广播',
   pipeline: '流水线',
   router: '路由器',
+  map_reduce: '并行汇聚',
 }
 
 const PRIORITY_LABEL: Record<string, string> = {

@@ -2,7 +2,7 @@ import { apiClient } from './client'
 
 // ---------- Agent 组（T038）----------
 
-export type RoutingStrategy = 'direct' | 'fan_out' | 'pipeline' | 'router'
+export type RoutingStrategy = 'direct' | 'fan_out' | 'pipeline' | 'router' | 'map_reduce'
 
 export interface GroupMember {
   agent_id: string

@@ -63,6 +63,7 @@ const STRATEGY_LABEL: Record<string, string> = {
   fan_out: '并行广播',
   pipeline: '串行流水线',
   router: '智能路由',
+  map_reduce: '并行汇聚 (Map-Reduce)',
 }
 
 const TERMINAL_STATUSES = new Set<api.RunStatus>(['completed', 'failed', 'cancelled', 'timeout'])
@@ -781,7 +782,10 @@ export function RunDetailPage() {
     : []
   const canFollowup =
     run.status === 'completed' &&
-    !(run.assignee_type === 'group' && (run.strategy === 'fan_out' || run.strategy === 'pipeline'))
+    !(
+      run.assignee_type === 'group' &&
+      (run.strategy === 'fan_out' || run.strategy === 'pipeline' || run.strategy === 'map_reduce')
+    )
   const lastFinalSeq = run.steps
     .filter((s) => s.kind === 'final')
     .reduce((max, s) => Math.max(max, s.seq), 0)
@@ -827,6 +831,7 @@ export function RunDetailPage() {
   const pipelineStages = Array.isArray(run.result?.stages)
     ? (run.result.stages as {
         sequence: number
+        role?: 'map' | 'reduce'
         run_id: string
         status: string
         cost_cents: number
@@ -1610,6 +1615,45 @@ export function RunDetailPage() {
                         </details>
                       )}
                       <FormattedOutput content={finalAnswer} />
+                      {pipelineStages && (
+                        <div className="overflow-hidden rounded-lg border border-line pt-1">
+                          <table className="w-full text-left text-xs">
+                            <thead className="border-b border-line bg-surface-muted/75 text-ink">
+                              <tr>
+                                <th className="px-3 py-2 font-semibold">阶段</th>
+                                <th className="px-3 py-2 font-semibold">子运行</th>
+                                <th className="px-3 py-2 font-semibold">状态</th>
+                                <th className="px-3 py-2 text-right font-semibold">成本</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-line-subtle bg-surface">
+                              {pipelineStages.map((stage) => (
+                                <tr key={stage.run_id}>
+                                  <td className="px-3 py-2 font-mono">
+                                    {stage.role === 'reduce'
+                                      ? 'Reduce · 汇聚'
+                                      : stage.role === 'map'
+                                        ? 'Map · 并行'
+                                        : `Stage #${stage.sequence}`}
+                                  </td>
+                                  <td className="px-3 py-2 font-mono">
+                                    <Link
+                                      to={`/runs/${stage.run_id}`}
+                                      className="text-accent hover:underline"
+                                    >
+                                      {stage.run_id.slice(0, 8)}
+                                    </Link>
+                                  </td>
+                                  <td className="px-3 py-2">{stage.status}</td>
+                                  <td className="px-3 py-2 text-right font-mono tabular-nums">
+                                    ¥{formatCostYuan(stage.cost_cents, stage.cost_micros)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
                     </div>
                   ) : pipelineStages ? (
                     <div className="space-y-3">
@@ -1629,7 +1673,13 @@ export function RunDetailPage() {
                           <tbody className="divide-y divide-line-subtle bg-surface">
                             {pipelineStages.map((stage) => (
                               <tr key={stage.run_id}>
-                                <td className="px-3 py-2 font-mono">Stage #{stage.sequence}</td>
+                                <td className="px-3 py-2 font-mono">
+                                  {stage.role === 'reduce'
+                                    ? 'Reduce · 汇聚'
+                                    : stage.role === 'map'
+                                      ? 'Map · 并行'
+                                      : `Stage #${stage.sequence}`}
+                                </td>
                                 <td className="px-3 py-2 font-mono">
                                   <Link
                                     to={`/runs/${stage.run_id}`}

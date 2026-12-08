@@ -13,12 +13,13 @@ from pydantic import BaseModel, Field
 
 
 class RoutingStrategy(str, Enum):
-    """路由策略：direct/fan_out 已实现；pipeline/router 保留入口（Phase 6 展开）。"""
+    """路由策略：direct / fan_out / pipeline / router / map_reduce。"""
 
     DIRECT = "direct"
     FAN_OUT = "fan_out"
     PIPELINE = "pipeline"
     ROUTER = "router"
+    MAP_REDUCE = "map_reduce"
 
 
 class GroupCreate(BaseModel):

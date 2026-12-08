@@ -28,7 +28,7 @@ class Target:
 class StrategyResolver:
     """把「策略 + 分配目标」展开为具体执行目标列表。"""
 
-    IMPLEMENTED = frozenset({"direct", "fan_out", "pipeline", "router"})
+    IMPLEMENTED = frozenset({"direct", "fan_out", "pipeline", "router", "map_reduce"})
 
     @staticmethod
     def _group_members(group: Any) -> list[Target]:
@@ -52,7 +52,7 @@ class StrategyResolver:
         """按策略展开执行目标列表。
 
         Args:
-            strategy: direct | fan_out | pipeline | router
+            strategy: direct | fan_out | pipeline | router | map_reduce
             assignee_type: agent | group
             assignee_id: 分配目标 id
             group: 当 assignee_type=group 时传入已预加载成员的组对象，否则 None
@@ -77,8 +77,12 @@ class StrategyResolver:
             # 父 Run 自己执行（运行时选成员），不需要子目标
             return [Target(assignee_type="group", assignee_id=assignee_id)]
 
-        # fan_out / pipeline：展开全部可用成员
+        # fan_out / pipeline / map_reduce：展开全部可用成员
         targets = cls._group_members(group)
         if not targets:
             raise ValueError("组内无执行目标（成员为空或全部归档）")
+        if strategy == "map_reduce" and len(targets) < 2:
+            raise ValueError(
+                "map_reduce 策略至少需要 2 个可用成员（至少 1 个并行分支 + 1 个汇聚节点）"
+            )
         return targets

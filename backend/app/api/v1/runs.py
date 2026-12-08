@@ -452,8 +452,31 @@ async def retry_run(run_id: ResourceId, _m: MemberUser, user: CurrentUser, db: D
     if run.parent_run_id:
         parent = await db.get(Run, run.parent_run_id)
         if parent is not None and parent.status in {"failed", "timeout", "cancelled"}:
-            parent.status = "running"
-            parent.finished_at = None
+            if run.strategy == "map_reduce" and run.sequence == 1:
+                # Map 分支重试：将父 Run 复位回 queued 并重装此前因级联取消的汇聚节点
+                parent.status = "queued"
+                parent.error = None
+                parent.finished_at = None
+                reducers = (
+                    (
+                        await db.execute(
+                            select(Run).where(
+                                Run.parent_run_id == run.parent_run_id,
+                                Run.sequence == 2,
+                                Run.status == "cancelled",
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                for reducer in reducers:
+                    transition(reducer, RunStatus.QUEUED)
+                    reducer.clear_execution()
+            else:
+                parent.status = "running"
+                parent.error = None
+                parent.finished_at = None
 
     await write_audit(
         db,
@@ -508,7 +531,11 @@ def prepare_followup_turns(run: Any, raw_message: str) -> dict[str, Any]:
     """校验已完成 Run 的追问前置条件，并将首轮回答与本次用户追问归档进 `result.turns`。"""
     if run.status != "completed":
         raise _conflict("仅已完成的运行可继续追问")
-    if run.assignee_type == "group" and run.strategy in {"fan_out", "pipeline"}:
+    if run.assignee_type == "group" and run.strategy in {
+        "fan_out",
+        "pipeline",
+        "map_reduce",
+    }:
         raise _conflict("编排组汇总运行不支持直接追问，请进入具体子运行追问")
     message = raw_message.strip()
     if not message:

@@ -37,7 +37,7 @@ import { Skeleton } from '../ui/Skeleton'
 import { cn } from '../ui/cn'
 import { useToast } from '../ui/useToast'
 import { AgentFlowNode } from './AgentFlowNode'
-import type { PipelineMembership } from './AgentFlowNode'
+import type { PipelineMembership, ReducerMembership } from './AgentFlowNode'
 import { ControlFlowNode } from './ControlFlowNode'
 
 const POSITION_STORAGE_KEY = 'aw.workflow.dag.positions.v2'
@@ -165,8 +165,8 @@ export interface WorkflowCanvasProps {
   ) => Promise<void>
   /** 断开某条有向边 */
   onDisconnectEdge: (groupId: string, targetAgentId: string) => Promise<void>
-  /** 在画布上新建一个并行/路由控制节点 */
-  onCreateControlNode: (strategy: 'fan_out' | 'router') => Promise<void>
+  /** 在画布上新建一个并行/路由/汇聚控制节点 */
+  onCreateControlNode: (strategy: 'fan_out' | 'router' | 'map_reduce') => Promise<void>
   /** 删除控制节点 */
   onDeleteControlNode: (groupId: string) => Promise<void>
   onCancelRun: (runId: string) => void
@@ -235,10 +235,11 @@ export function WorkflowCanvas({
   // 拆解 Group 为两类图元素：
   // 1) pipelineGroups：纯 Agent→Agent 有向串联边（无额外控制块，每个 Agent 自己就是流程块！）
   // 2) controlGroups：fan_out / router / direct（独立的轻量控制节点块 + 连向各 Agent 的出边）
-  const { pipelineGroups, controlGroups, pipelineRoleByAgent } = useMemo(() => {
+  const { pipelineGroups, controlGroups, pipelineRoleByAgent, reducerRoleByAgent } = useMemo(() => {
     const pipelineGroups = groups.filter((g) => g.routing_strategy === 'pipeline')
     const controlGroups = groups.filter((g) => g.routing_strategy !== 'pipeline')
     const pipelineRoleByAgent = new Map<string, PipelineMembership>()
+    const reducerRoleByAgent = new Map<string, ReducerMembership>()
 
     for (const pg of pipelineGroups) {
       const sorted = [...pg.members].sort((a, b) => a.position - b.position)
@@ -253,8 +254,24 @@ export function WorkflowCanvas({
         }
       })
     }
-    return { pipelineGroups, controlGroups, pipelineRoleByAgent }
-  }, [groups])
+
+    for (const cg of controlGroups) {
+      if (cg.routing_strategy !== 'map_reduce') continue
+      const sorted = [...cg.members]
+        .sort((a, b) => a.position - b.position)
+        .filter((m) => agentMap.has(m.agent_id))
+      if (sorted.length >= 2) {
+        const reducer = sorted[sorted.length - 1]
+        if (!reducerRoleByAgent.has(reducer.agent_id)) {
+          reducerRoleByAgent.set(reducer.agent_id, {
+            group: cg,
+            mapCount: sorted.length - 1,
+          })
+        }
+      }
+    }
+    return { pipelineGroups, controlGroups, pipelineRoleByAgent, reducerRoleByAgent }
+  }, [groups, agentMap])
 
   // 统一把所有 Run 汇聚到对应的唯一单 Agent 节点（单跑 + 工作流子任务全在同一个节点上，绝不分家！）
   const {
@@ -354,17 +371,69 @@ export function WorkflowCanvas({
       }
     }
 
-    // B. 控制节点分支边：ControlNode ● ──▶ ◉ Agent
+    // B. 控制节点分支边与 Map-Reduce 菱形「分发 + 汇聚」边
     for (const cg of controlGroups) {
       const sorted = [...cg.members]
         .sort((a, b) => a.position - b.position)
         .filter((m) => agentMap.has(m.agent_id))
-      for (const m of sorted) {
-        const targetRuns = (runsByAgent.get(m.agent_id) ?? []).filter(
-          (r) =>
-            r.parent_run_id != null &&
-            (!runGroupById.has(r.parent_run_id) || runGroupById.get(r.parent_run_id) === cg.id)
+      const belongsToControl = (r: RunSummary) =>
+        r.parent_run_id != null &&
+        (!runGroupById.has(r.parent_run_id) || runGroupById.get(r.parent_run_id) === cg.id)
+
+      if (cg.routing_strategy === 'map_reduce' && sorted.length >= 2) {
+        const mappers = sorted.slice(0, -1)
+        const reducer = sorted[sorted.length - 1]
+        const reducerRuns = (runsByAgent.get(reducer.agent_id) ?? []).filter(
+          (r) => belongsToControl(r) && r.sequence === 2
         )
+        const reducerActive = reducerRuns.some((r) =>
+          ['running', 'retrying', 'needs_input'].includes(r.status)
+        )
+        const reducerFailed =
+          !reducerActive && reducerRuns.some((r) => r.status === 'failed' || r.status === 'timeout')
+        const reducerDone =
+          !reducerActive && !reducerFailed && reducerRuns.some((r) => r.status === 'completed')
+
+        for (const m of mappers) {
+          const mapRuns = (runsByAgent.get(m.agent_id) ?? []).filter(
+            (r) => belongsToControl(r) && r.sequence !== 2
+          )
+          const mapActive = mapRuns.some((r) =>
+            ['queued', 'running', 'retrying', 'needs_input'].includes(r.status)
+          )
+          const mapFailed =
+            !mapActive && mapRuns.some((r) => r.status === 'failed' || r.status === 'timeout')
+          const mapDone = !mapActive && !mapFailed && mapRuns.some((r) => r.status === 'completed')
+
+          specs.push({
+            id: `mr-map:${cg.id}->${m.agent_id}`,
+            groupId: cg.id,
+            sourceKey: `group:${cg.id}`,
+            targetKey: `agent:${m.agent_id}`,
+            targetAgentId: m.agent_id,
+            label: '分发',
+            active: mapActive,
+            completed: mapDone,
+            failed: mapFailed,
+          })
+
+          specs.push({
+            id: `mr-red:${cg.id}:${m.agent_id}->${reducer.agent_id}`,
+            groupId: cg.id,
+            sourceKey: `agent:${m.agent_id}`,
+            targetKey: `agent:${reducer.agent_id}`,
+            targetAgentId: reducer.agent_id,
+            label: '汇聚',
+            active: reducerActive,
+            completed: mapDone && reducerDone,
+            failed: reducerFailed,
+          })
+        }
+        continue
+      }
+
+      for (const m of sorted) {
+        const targetRuns = (runsByAgent.get(m.agent_id) ?? []).filter(belongsToControl)
         const active =
           (activeRunsByGroup.get(cg.id)?.length ?? 0) > 0 ||
           targetRuns.some((r) =>
@@ -380,7 +449,12 @@ export function WorkflowCanvas({
           sourceKey: `group:${cg.id}`,
           targetKey: `agent:${m.agent_id}`,
           targetAgentId: m.agent_id,
-          label: cg.routing_strategy === 'router' ? '路由' : '并行',
+          label:
+            cg.routing_strategy === 'router'
+              ? '路由'
+              : cg.routing_strategy === 'map_reduce'
+                ? '分发'
+                : '并行',
           active,
           completed,
           failed,
@@ -414,12 +488,35 @@ export function WorkflowCanvas({
       if (placedAny) curY += 276
     }
 
-    // 2. 控制节点（并行/路由）在左列，其未放置的下游分支 Agent 在右列展开
+    // 2. 控制节点（并行/路由/Map-Reduce 三列菱形拓扑）
     for (const cg of controlGroups) {
-      map[`group:${cg.id}`] = { x: 32, y: curY }
-      const unplacedMembers = [...cg.members]
+      const sorted = [...cg.members]
         .sort((a, b) => a.position - b.position)
-        .filter((m) => agentMap.has(m.agent_id) && !placedAgents.has(m.agent_id))
+        .filter((m) => agentMap.has(m.agent_id))
+
+      if (cg.routing_strategy === 'map_reduce' && sorted.length >= 2) {
+        const reducer = sorted[sorted.length - 1]
+        const unplacedMappers = sorted
+          .slice(0, -1)
+          .filter((m) => !placedAgents.has(m.agent_id) && m.agent_id !== reducer.agent_id)
+        const spanCount = Math.max(1, unplacedMappers.length)
+        const midOffset = Math.max(0, Math.round(((spanCount - 1) * 248) / 2))
+
+        map[`group:${cg.id}`] = { x: 32, y: curY + midOffset }
+        unplacedMappers.forEach((m, idx) => {
+          map[`agent:${m.agent_id}`] = { x: 336, y: curY + idx * 248 }
+          placedAgents.add(m.agent_id)
+        })
+        if (!placedAgents.has(reducer.agent_id)) {
+          map[`agent:${reducer.agent_id}`] = { x: 704, y: curY + midOffset }
+          placedAgents.add(reducer.agent_id)
+        }
+        curY += spanCount * 248 + 24
+        continue
+      }
+
+      map[`group:${cg.id}`] = { x: 32, y: curY }
+      const unplacedMembers = sorted.filter((m) => !placedAgents.has(m.agent_id))
       if (unplacedMembers.length === 0) {
         curY += 188
       } else {
@@ -1011,6 +1108,18 @@ export function WorkflowCanvas({
             >
               <span className="font-mono font-bold text-accent">◇</span>+ 路由节点
             </button>
+            <button
+              type="button"
+              disabled={mutatingGraph}
+              onClick={() => {
+                setMutatingGraph(true)
+                void onCreateControlNode('map_reduce').finally(() => setMutatingGraph(false))
+              }}
+              title="在画布上添加一个并行汇聚（Map-Reduce）节点：多路 Agent 并行执行后自动交由末位汇聚 Agent 整合结论"
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface-muted px-2.5 text-xs font-medium text-ink-soft transition-colors hover:border-brand-400 hover:bg-surface-brand hover:text-accent disabled:opacity-50"
+            >
+              <span className="font-mono font-bold text-accent">⊕</span>+ 汇聚节点
+            </button>
           </div>
 
           {projects.length > 0 && (
@@ -1563,6 +1672,7 @@ export function WorkflowCanvas({
                 const nodeKey = `agent:${agent.id}`
                 const pos = getPos(nodeKey)
                 const role = pipelineRoleByAgent.get(agent.id) ?? null
+                const reducerRole = reducerRoleByAgent.get(agent.id) ?? null
                 const agentRuns = runsByAgent.get(agent.id) ?? []
                 const accepting =
                   dragWire?.mode === 'request' ||
@@ -1575,6 +1685,7 @@ export function WorkflowCanvas({
                       agent={agent}
                       runs={agentRuns}
                       pipelineRole={role}
+                      reducerRole={reducerRole}
                       triggerFullChain={!entrySingleOnly[agent.id]}
                       onToggleTriggerMode={() =>
                         setEntrySingleOnly((prev) => ({
@@ -1840,7 +1951,13 @@ function RequestPoolCard({
                 <DropdownItem
                   key={g.id}
                   icon="users"
-                  description={g.routing_strategy === 'router' ? '智能路由节点' : '并行分发节点'}
+                  description={
+                    g.routing_strategy === 'router'
+                      ? '智能路由节点'
+                      : g.routing_strategy === 'map_reduce'
+                        ? '并行汇聚 (Map-Reduce)'
+                        : '并行分发节点'
+                  }
                   onClick={() => onDispatchControl(g)}
                 >
                   {g.name}

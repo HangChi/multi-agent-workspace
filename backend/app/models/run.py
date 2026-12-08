@@ -48,7 +48,14 @@ class Run(Base):
     )
     assignee_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), nullable=False)
     strategy: Mapped[str] = mapped_column(
-        Enum("direct", "fan_out", "pipeline", "router", name="run_strategy"),
+        Enum(
+            "direct",
+            "fan_out",
+            "pipeline",
+            "router",
+            "map_reduce",
+            name="run_strategy",
+        ),
         nullable=False,
     )
     status: Mapped[str] = mapped_column(

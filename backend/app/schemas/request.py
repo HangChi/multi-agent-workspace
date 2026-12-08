@@ -221,7 +221,7 @@ class AssignRequest(BaseModel):
     assignee_type: AssigneeType
     assignee_id: str = Field(min_length=1)
     strategy: str | None = Field(
-        default=None, pattern="^(direct|fan_out|pipeline|router)$"
+        default=None, pattern="^(direct|fan_out|pipeline|router|map_reduce)$"
     )
     note: str | None = Field(default=None, max_length=2000)
 

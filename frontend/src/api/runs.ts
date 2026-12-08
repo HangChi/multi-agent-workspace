@@ -1,4 +1,5 @@
 import { apiClient } from './client'
+import type { RoutingStrategy } from './groups'
 
 // ---------- 运行（T072，US5）----------
 
@@ -257,7 +258,7 @@ export interface RunDetail {
   owner_id: string
   assignee_type: 'agent' | 'group'
   assignee_id: string
-  strategy: 'direct' | 'fan_out' | 'pipeline' | 'router'
+  strategy: RoutingStrategy
   status: RunStatus
   current_step: number
   /** 006：第几次尝试（首次为 1） */
@@ -291,7 +292,7 @@ export interface RunSummary {
   owner_id: string
   assignee_type: 'agent' | 'group'
   assignee_id: string
-  strategy: 'direct' | 'fan_out' | 'pipeline' | 'router'
+  strategy: RoutingStrategy
   sequence: number
   status: RunStatus
   current_step: number

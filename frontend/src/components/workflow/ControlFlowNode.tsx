@@ -41,6 +41,12 @@ export const ControlFlowNode = memo(function ControlFlowNode({
   onDeleteNode,
 }: ControlFlowNodeProps) {
   const isRouter = group.routing_strategy === 'router'
+  const isMapReduce = group.routing_strategy === 'map_reduce'
+  const sortedMembers = [...group.members].sort((a, b) => a.position - b.position)
+  const reducerMember =
+    isMapReduce && sortedMembers.length >= 2 ? sortedMembers[sortedMembers.length - 1] : null
+  const mapBranchCount = reducerMember ? sortedMembers.length - 1 : sortedMembers.length
+  const strategyLabel = isRouter ? '智能路由' : isMapReduce ? '并行汇聚 Map-Reduce' : '并行分发'
   const portKey = `group:${group.id}`
   const running = activeRuns.length > 0
 
@@ -60,7 +66,7 @@ export const ControlFlowNode = memo(function ControlFlowNode({
       <span
         ref={(el) => registerInputPort?.(portKey, el)}
         data-port-in={portKey}
-        title={`拖到这里分配给「${group.name}」 · ${isRouter ? '智能路由' : '并行分发'} · ${group.members.length} 个下游分支`}
+        title={`拖到这里分配给「${group.name}」 · ${strategyLabel} · ${group.members.length} 个关联节点`}
         className={cn(
           'absolute -left-2.5 top-6 z-20 flex h-5 w-5 items-center justify-center rounded-full border-2 bg-surface transition-transform duration-150',
           isSnappedTarget
@@ -101,7 +107,7 @@ export const ControlFlowNode = memo(function ControlFlowNode({
       >
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-brand-600 font-mono text-[11px] font-bold text-white">
-            {isRouter ? '◇' : '⑃'}
+            {isRouter ? '◇' : isMapReduce ? '⊕' : '⑃'}
           </span>
           <span className="truncate text-xs font-semibold text-ink">{group.name}</span>
         </div>
@@ -119,18 +125,28 @@ export const ControlFlowNode = memo(function ControlFlowNode({
       {/* 控制逻辑说明 + 状态 */}
       <div className="space-y-2 px-3 py-2.5">
         <div className="flex items-center justify-between gap-2">
-          <Badge tone="brand">{isRouter ? 'LLM 智能路由' : '并行广播分发'}</Badge>
+          <Badge tone="brand">
+            {isRouter ? 'LLM 智能路由' : isMapReduce ? '并行汇聚 Map-Reduce' : '并行广播分发'}
+          </Badge>
           <span className="font-mono text-[11px] text-ink-faint">
-            {group.members.length} 条出边
+            {isMapReduce && reducerMember
+              ? `${mapBranchCount} 分发 → 1 汇聚`
+              : `${group.members.length} 条出边`}
           </span>
         </div>
 
         <p className="text-[11px] leading-snug text-ink-muted">
           {group.members.length === 0
-            ? '从右侧 ● 拉线连向多个 Agent 节点建立分支'
-            : isRouter
-              ? '按需求内容自动择优挑选 1 个下游 Agent 执行'
-              : '同时触发全部已连线的下游 Agent 并发执行'}
+            ? isMapReduce
+              ? '先从右侧 ● 拉线添加并行分支，再从分支拉线到汇聚 Agent'
+              : '从右侧 ● 拉线连向多个 Agent 节点建立分支'
+            : isMapReduce
+              ? reducerMember
+                ? `${mapBranchCount} 路并行执行后，自动交由「${reducerMember.name}」汇聚整合`
+                : '已连接 1 个并行分支，继续从分支右侧 ● 拉线指定汇聚 Agent'
+              : isRouter
+                ? '按需求内容自动择优挑选 1 个下游 Agent 执行'
+                : '同时触发全部已连线的下游 Agent 并发执行'}
         </p>
 
         {isSnappedTarget && (
