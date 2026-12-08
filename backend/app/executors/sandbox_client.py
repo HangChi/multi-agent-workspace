@@ -73,6 +73,7 @@ Language = Literal["python", "shell"]
 CODE_DIR = "/code"
 WORKSPACE_DIR = "/workspace"
 INPUT_DIR = "/workspace/inputs"
+UPSTREAM_DIR = "/workspace/upstream"
 OUTPUT_DIR = "/workspace/output"
 TMP_DIR = "/tmp"
 
@@ -458,6 +459,7 @@ class SandboxRun:
         client: docker.DockerClient | None = None,
         output_callback: Callable[[str, str], None] | None = None,
         input_files: Sequence[InputFile] = (),
+        upstream_files: Sequence[InputFile] = (),
     ) -> None:
         if language not in _LANG_SPEC:
             # 白名单式校验：新增语言必须显式加进 _LANG_SPEC，不接受任意字符串
@@ -469,6 +471,7 @@ class SandboxRun:
         self.language = language
         self.code = code
         self.input_files: tuple[InputFile, ...] = tuple(input_files)
+        self.upstream_files: tuple[InputFile, ...] = tuple(upstream_files)
         self.limits = SandboxLimits(
             timeout_s=clamp_timeout(timeout_s),
             cpu=settings.sbx_cpu,
@@ -514,6 +517,10 @@ class SandboxRun:
         return f"{settings.sbx_network_prefix}-{self.execution_id}-in"
 
     @property
+    def upstream_volume_name(self) -> str:
+        return f"{settings.sbx_network_prefix}-{self.execution_id}-up"
+
+    @property
     def container_name(self) -> str:
         return f"{settings.sbx_network_prefix}-{self.execution_id}-c"
 
@@ -557,6 +564,8 @@ class SandboxRun:
             self._put_script(self._storage)
             if self.input_files:
                 self._put_inputs(self._storage)
+            if self.upstream_files:
+                self._put_upstream(self._storage)
             container = self._create_container(client)
             self._container = container
             self._egress.start_capture(container)
@@ -847,6 +856,11 @@ class SandboxRun:
                 4 * 1024 * 1024
             )
             volume_specs.append((self.inputs_volume_name, str(inputs_bytes)))
+        if self.upstream_files:
+            upstream_bytes = sum(len(item.data) for item in self.upstream_files) + (
+                4 * 1024 * 1024
+            )
+            volume_specs.append((self.upstream_volume_name, str(upstream_bytes)))
         for name, size in volume_specs:
             try:
                 self._volumes.append(
@@ -873,6 +887,11 @@ class SandboxRun:
         if self.input_files:
             storage_volumes[self.inputs_volume_name] = {
                 "bind": INPUT_DIR,
+                "mode": "rw",
+            }
+        if self.upstream_files:
+            storage_volumes[self.upstream_volume_name] = {
+                "bind": UPSTREAM_DIR,
                 "mode": "rw",
             }
         try:
@@ -940,6 +959,11 @@ class SandboxRun:
                     if self.input_files
                     else []
                 ),
+                *(
+                    [f"{self.upstream_volume_name}:{UPSTREAM_DIR}:ro"]
+                    if self.upstream_files
+                    else []
+                ),
                 f"{self.output_volume_name}:{TMP_DIR}:rw",
                 # Docker otherwise provides an independent writable 64 MiB
                 # /dev/shm, outside the execution's aggregate filesystem budget.
@@ -996,6 +1020,13 @@ class SandboxRun:
             container.put_archive(INPUT_DIR, _input_files_tar(self.input_files))
         except (APIError, DockerException) as exc:
             raise SandboxInfraError(f"写入输入附件失败：{exc}") from exc
+
+    def _put_upstream(self, container: Any) -> None:
+        """把上游阶段制品写入 `/workspace/upstream`（用户容器侧以 `:ro` 挂载）。"""
+        try:
+            container.put_archive(UPSTREAM_DIR, _input_files_tar(self.upstream_files))
+        except (APIError, DockerException) as exc:
+            raise SandboxInfraError(f"写入上游阶段制品失败：{exc}") from exc
 
     def _assert_egress_healthy(self) -> None:
         if self._egress is None:

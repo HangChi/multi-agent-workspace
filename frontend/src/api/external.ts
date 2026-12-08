@@ -200,6 +200,19 @@ export async function fetchExternalObservability(minutes = 60): Promise<External
   return data
 }
 
+export interface ExternalValidationSummary {
+  id: string
+  status: 'passed' | 'failed' | 'partial'
+  connection_status: string
+  auth_status: string
+  discovery_status: string
+  discovered_count: number
+  valid_count: number
+  safe_error?: string | null
+  started_at: string
+  completed_at?: string | null
+}
+
 export interface ExternalServer {
   /** 024：http（Streamable HTTP）/ stdio（本地子进程） */
   transport?: 'http' | 'stdio'
@@ -208,17 +221,59 @@ export interface ExternalServer {
   env_keys?: string[]
   id: string
   name: string
+  description?: string
   endpoint_url: string
+  source_url?: string | null
   maintainer: string
+  auth_mode?: string
   status: string
+  last_validated_at?: string | null
   current_validation_status: string | null
+  last_validation?: ExternalValidationSummary | null
   credentials?: { id: string; label: string; kind: string; status: string; key_version: string }[]
   tools: ExternalToolVersion[]
+}
+
+export interface ExternalCredentialWrite {
+  label: string
+  kind: 'bearer' | 'api_key'
+  value: string
+  header_name?: string | null
+}
+
+export interface CreateExternalServerPayload {
+  name: string
+  description: string
+  transport: 'http' | 'stdio'
+  endpoint_url?: string | null
+  command?: string | null
+  args?: string[]
+  env_keys?: string[]
+  source_url?: string | null
+  maintainer: string
+  auth_mode: 'none' | 'static_bearer' | 'static_api_key'
+  credential?: ExternalCredentialWrite | null
 }
 
 export async function fetchExternalServers(): Promise<{ items: ExternalServer[]; total: number }> {
   const { data } = await apiClient.get<{ items: ExternalServer[]; total: number }>(
     '/external-tool-servers'
+  )
+  return data
+}
+
+export async function createExternalServer(
+  payload: CreateExternalServerPayload
+): Promise<ExternalServer> {
+  const { data } = await apiClient.post<ExternalServer>('/external-tool-servers', payload)
+  return data
+}
+
+export async function validateExternalServer(
+  serverId: string
+): Promise<{ status: string; task_id: string | null }> {
+  const { data } = await apiClient.post<{ status: string; task_id: string | null }>(
+    `/external-tool-servers/${serverId}/validate`
   )
   return data
 }

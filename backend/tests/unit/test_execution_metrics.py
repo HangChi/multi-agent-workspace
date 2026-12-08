@@ -60,10 +60,10 @@ def _aggregate(**values: int) -> dict[str, int]:
         "failed_today": 0,
         "success_7d": 0,
         "fail_7d": 0,
-        "cost_today_cents": 0,
+        "cost_today_micros": 0,
         "sandbox_runs_today": 0,
         "sandbox_duration_ms": 0,
-        **{f"cost_day_{i}": 0 for i in range(7)},
+        **{f"cost_day_micros_{i}": 0 for i in range(7)},
         **values,
     }
 
@@ -136,8 +136,8 @@ async def test_overview_aggregates_sandbox_runs_and_minutes_for_owner():
                     failed_today=1,
                     success_7d=1,
                     fail_7d=1,
-                    cost_today_cents=30,
-                    cost_day_6=30,
+                    cost_today_micros=30_000_000,
+                    cost_day_micros_6=30_000_000,
                     sandbox_runs_today=2,
                     sandbox_duration_ms=120_000,
                 )

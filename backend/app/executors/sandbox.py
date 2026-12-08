@@ -107,6 +107,7 @@ class SandboxExecutor(ToolExecutor):
         timeout_cap: int | None = None,
         egress_snapshot: dict[str, Any] | None = None,
         input_files: Sequence[InputFile] = (),
+        upstream_files: Sequence[InputFile] = (),
     ) -> None:
         self.execution_id = execution_id or str(uuid.uuid4())
         self.client = client
@@ -114,6 +115,7 @@ class SandboxExecutor(ToolExecutor):
         self.timeout_cap = timeout_cap
         self.egress_snapshot = egress_snapshot
         self.input_files: tuple[InputFile, ...] = tuple(input_files)
+        self.upstream_files: tuple[InputFile, ...] = tuple(upstream_files)
         self.last_execution_id = self.execution_id
         self.last_code = ""
         self.last_limits: dict[str, Any] = {}
@@ -125,6 +127,10 @@ class SandboxExecutor(ToolExecutor):
     def set_input_files(self, files: Sequence[InputFile]) -> None:
         """注入本次 Run 的需求输入附件（沙箱内挂载于 `/workspace/inputs/` 只读）。"""
         self.input_files = tuple(files)
+
+    def set_upstream_files(self, files: Sequence[InputFile]) -> None:
+        """注入工作流上游阶段产出的制品文件（沙箱内挂载于 `/workspace/upstream/` 只读）。"""
+        self.upstream_files = tuple(files)
 
     def set_abort_check(self, abort_check: Any | None) -> None:
         """更新执行中的取消探针（由 ReAct runner 在工具调用前注入）。"""
@@ -345,6 +351,7 @@ class SandboxExecutor(ToolExecutor):
             egress_snapshot=self.egress_snapshot,
             output_callback=self.output_callback,
             input_files=self.input_files,
+            upstream_files=self.upstream_files,
         )
         try:
             with run:

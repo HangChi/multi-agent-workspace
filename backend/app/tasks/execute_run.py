@@ -29,9 +29,11 @@ from app.core.db import SessionLocal
 from app.executors.catalog import CATALOG
 from app.executors.llm import LiteLLMClient, LLMClientError
 from app.executors.sandbox import build_executors
-from app.executors.sandbox_client import INPUT_DIR, InputFile
+from app.executors.sandbox_client import INPUT_DIR, UPSTREAM_DIR, InputFile
 from app.models.agent import Agent
+from app.models.artifact import Artifact
 from app.models.request import Request
+from app.models.request_dependency import RequestDependency
 from app.models.run import Run
 from app.models.step import Step
 from app.models.tool import Tool
@@ -50,7 +52,11 @@ from app.orchestrator.runner import (
 )
 from app.orchestrator.state_machine import RunStatus, transition
 from app.services import artifact_service
-from app.services.artifact_service import LoadedAttachment
+from app.services.artifact_service import (
+    LoadedAttachment,
+    LoadedUpstreamArtifact,
+    UpstreamArtifactRef,
+)
 from app.services.external_invocation_service import (
     build_external_executors,
     ensure_external_snapshots,
@@ -656,6 +662,273 @@ def _build_request_prompt_and_parts(
     return prompt, None
 
 
+_DEP_ITEM_CHAR_CAP = 4_000
+_DEP_TOTAL_CHAR_CAP = 12_000
+_UPSTREAM_FILE_CHAR_CAP = 6_000
+_UPSTREAM_TOTAL_CHAR_CAP = 16_000
+
+
+def _format_dependency_context_summary(items: Sequence[tuple[str, str]]) -> str:
+    """将已完成前置依赖需求的产出拼装为受界上下文摘要（032）。"""
+    if not items:
+        return ""
+    lines = ["## 前置依赖需求产出摘要（请结合以下前置需求结论开展当前任务）"]
+    remaining = _DEP_TOTAL_CHAR_CAP
+    for idx, (title, raw_answer) in enumerate(items, start=1):
+        if remaining <= 0:
+            break
+        cleaned = raw_answer.strip()
+        if not cleaned:
+            continue
+        cap = min(_DEP_ITEM_CHAR_CAP, remaining)
+        truncated = len(cleaned) > cap
+        snippet = cleaned[:cap]
+        remaining -= len(snippet)
+        suffix = "…（已截断）" if truncated else ""
+        lines.append(f"### 前置需求 {idx}：{title}\n{snippet}{suffix}")
+    return "\n\n".join(lines) if len(lines) > 1 else ""
+
+
+async def _extract_request_latest_output(
+    db: AsyncSession, dep_request_id: str
+) -> str | None:
+    """提取某条已完成需求的最新有效产出文本（兼容单 Agent / router / map_reduce / pipeline / fan_out）。"""
+    root_run = (
+        (
+            await db.execute(
+                select(Run)
+                .where(
+                    Run.request_id == dep_request_id,
+                    Run.parent_run_id.is_(None),
+                    Run.status == "completed",
+                )
+                .order_by(Run.finished_at.desc(), Run.created_at.desc())
+                .limit(1)
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if root_run is None:
+        return None
+
+    if isinstance(root_run.result, dict):
+        top_answer = root_run.result.get("answer")
+        if isinstance(top_answer, str) and top_answer.strip():
+            return top_answer.strip()
+
+    # pipeline 与 fan_out 的父 Run 顶层 result 不存 answer，回退查已完成子 Run
+    child_rows = (
+        await db.execute(
+            select(Run, Agent.name)
+            .outerjoin(Agent, Agent.id == Run.assignee_id)
+            .where(
+                Run.parent_run_id == root_run.id,
+                Run.status == "completed",
+            )
+            .order_by(Run.sequence.asc(), Run.created_at.asc(), Run.id.asc())
+        )
+    ).all()
+    if not child_rows:
+        return None
+
+    if root_run.strategy == "pipeline":
+        last_child, _ = child_rows[-1]
+        if isinstance(last_child.result, dict):
+            ans = last_child.result.get("answer")
+            if isinstance(ans, str) and ans.strip():
+                return ans.strip()
+        return None
+
+    parts: list[str] = []
+    for idx, (child_run, agent_name) in enumerate(child_rows, start=1):
+        if not isinstance(child_run.result, dict):
+            continue
+        ans = child_run.result.get("answer")
+        if isinstance(ans, str) and ans.strip():
+            label = str(agent_name or f"成员 #{idx}")
+            parts.append(f"[{label}] {ans.strip()}")
+    return "\n\n".join(parts) if parts else None
+
+
+async def _load_dependency_context_summary(
+    db: AsyncSession, request_id: str
+) -> str | None:
+    """查询当前需求的全部已完成前置依赖需求并汇总其最新产出摘要（032）。"""
+    rows = (
+        (
+            await db.execute(
+                select(Request)
+                .join(
+                    RequestDependency,
+                    RequestDependency.dependency_id == Request.id,
+                )
+                .where(
+                    RequestDependency.request_id == request_id,
+                    Request.status == "completed",
+                )
+                .order_by(
+                    RequestDependency.created_at.asc(),
+                    RequestDependency.id.asc(),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not rows:
+        return None
+
+    collected: list[tuple[str, str]] = []
+    for dep_req in rows:
+        answer = await _extract_request_latest_output(db, dep_req.id)
+        if answer:
+            collected.append((dep_req.title, answer))
+    formatted = _format_dependency_context_summary(collected)
+    return formatted or None
+
+
+def _build_upstream_artifacts_section(
+    loaded_upstream: Sequence[LoadedUpstreamArtifact],
+    *,
+    has_sandbox: bool,
+) -> str:
+    """拼装工作流上游阶段产出制品清单与受界文本预览（032）。"""
+    if not loaded_upstream:
+        return ""
+
+    manifest_lines = ["## 上游阶段产出制品"]
+    if has_sandbox:
+        manifest_lines.append(
+            f"以下上游阶段文件已只读挂载至沙箱 `{UPSTREAM_DIR}/` 目录（如需生成新交付物请写入 `/workspace/output/`）："
+        )
+    for item in loaded_upstream:
+        if item.available:
+            loc = (
+                f"，沙箱路径：`{UPSTREAM_DIR}/{item.resolved_name}`"
+                if has_sandbox
+                else ""
+            )
+            manifest_lines.append(
+                f"- `{item.resolved_name}`（来源：{item.source_label}，类型：{item.mime}，大小：{item.size} B，状态：可用{loc}）"
+            )
+        else:
+            reason = f"：{item.error}" if item.error else ""
+            manifest_lines.append(
+                f"- `{item.resolved_name}`（来源：{item.source_label}，类型：{item.mime}，大小：{item.size} B，状态：不可用{reason}）"
+            )
+
+    preview_blocks: list[str] = []
+    remaining_budget = _UPSTREAM_TOTAL_CHAR_CAP
+    for item in loaded_upstream:
+        if not item.available or item.data is None or remaining_budget <= 0:
+            continue
+        if not _is_inline_text_attachment(item.resolved_name, item.mime):
+            continue
+        if b"\x00" in item.data[:4096]:
+            continue
+        decoded = item.data.decode("utf-8", errors="replace")
+        cap = min(_UPSTREAM_FILE_CHAR_CAP, remaining_budget)
+        truncated = len(decoded) > cap
+        snippet = decoded[:cap]
+        remaining_budget -= len(snippet)
+        trunc_note = ""
+        if truncated:
+            loc_hint = (
+                f"，完整文件位于 {UPSTREAM_DIR}/{item.resolved_name}"
+                if has_sandbox
+                else ""
+            )
+            trunc_note = f"\n（内容较长已截断预览{loc_hint}）"
+        preview_blocks.append(
+            f"### 上游制品预览：`{item.resolved_name}`（来源：{item.source_label}）\n"
+            f"```\n{snippet}\n```{trunc_note}"
+        )
+
+    return "\n\n".join(["\n".join(manifest_lines), *preview_blocks])
+
+
+async def _load_upstream_stage_artifacts(
+    db: AsyncSession, run: Run
+) -> list[LoadedUpstreamArtifact]:
+    """加载 pipeline 前序阶段（sequence < run.sequence）或 map_reduce 并行分支（sequence == 1）产出的制品。"""
+    if not run.parent_run_id:
+        return []
+    if run.strategy == "pipeline" and run.sequence > 1:
+        stage_rows = (
+            await db.execute(
+                select(Run, Agent.name)
+                .outerjoin(Agent, Agent.id == Run.assignee_id)
+                .where(
+                    Run.parent_run_id == run.parent_run_id,
+                    Run.sequence < run.sequence,
+                )
+                .order_by(Run.sequence.asc(), Run.created_at.asc(), Run.id.asc())
+            )
+        ).all()
+        source_by_run: dict[str, str] = {}
+        ordered_run_ids: list[str] = []
+        for stage_run, agent_name in stage_rows:
+            ordered_run_ids.append(stage_run.id)
+            label_agent = f"（{agent_name}）" if agent_name else ""
+            source_by_run[stage_run.id] = f"第 {stage_run.sequence} 阶段{label_agent}"
+    elif run.strategy == "map_reduce" and run.sequence == 2:
+        branch_rows = (
+            await db.execute(
+                select(Run, Agent.name)
+                .outerjoin(Agent, Agent.id == Run.assignee_id)
+                .where(
+                    Run.parent_run_id == run.parent_run_id,
+                    Run.sequence == 1,
+                )
+                .order_by(Run.created_at.asc(), Run.id.asc())
+            )
+        ).all()
+        source_by_run = {}
+        ordered_run_ids = []
+        for idx, (branch_run, agent_name) in enumerate(branch_rows, start=1):
+            ordered_run_ids.append(branch_run.id)
+            label_agent = f"（{agent_name}）" if agent_name else ""
+            source_by_run[branch_run.id] = f"并行分支 #{idx}{label_agent}"
+    else:
+        return []
+
+    if not ordered_run_ids:
+        return []
+
+    artifacts = (
+        (
+            await db.execute(
+                select(Artifact)
+                .where(Artifact.run_id.in_(ordered_run_ids))
+                .order_by(Artifact.created_at.asc(), Artifact.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not artifacts:
+        return []
+
+    order_index = {rid: pos for pos, rid in enumerate(ordered_run_ids)}
+    sorted_artifacts = sorted(
+        artifacts,
+        key=lambda art: (order_index.get(art.run_id, 0), art.created_at, art.id),
+    )
+    refs = [
+        UpstreamArtifactRef(
+            artifact_id=art.id,
+            object_key=art.object_key,
+            filename=art.filename,
+            mime_type=art.mime_type,
+            size_bytes=int(art.size_bytes or 0),
+            source_label=source_by_run.get(art.run_id, "上游阶段"),
+        )
+        for art in sorted_artifacts
+    ]
+    return await artifact_service.load_upstream_artifacts_async(refs)
+
+
 def _run_id_for_log(run: Run) -> str:
     return run.id[:8]
 
@@ -850,12 +1123,16 @@ async def _execute(
     # - fan_out：占位完成（子 Run 各自并发执行）
     # - pipeline：父 Run 不入队（由最后一阶段收敛）；若被误入队则跳过不改状态
     routing: dict | None = None
+    is_active_exec = run.assignee_type != "group" or run.strategy == "router"
     raw_attachments = list(getattr(request, "attachments", None) or [])
     loaded_attachments: list[LoadedAttachment] = []
-    if raw_attachments and (run.assignee_type != "group" or run.strategy == "router"):
+    if raw_attachments and is_active_exec:
         loaded_attachments = await artifact_service.load_request_attachments_async(
             raw_attachments
         )
+    dependency_summary: str | None = None
+    if is_active_exec:
+        dependency_summary = await _load_dependency_context_summary(db, request.id)
 
     if run.assignee_type == "group":
         if run.strategy == "router":
@@ -884,6 +1161,8 @@ async def _execute(
                 router_prompt, _ = _build_request_prompt_and_parts(
                     request, loaded_attachments, has_sandbox=False
                 )
+                if dependency_summary:
+                    router_prompt = f"{router_prompt}\n\n{dependency_summary}"
                 decision = await route(
                     db, group_id=run.assignee_id, request_text=router_prompt
                 )
@@ -1081,34 +1360,59 @@ async def _execute(
             if callable(set_inputs):
                 set_inputs(input_files)
 
+    upstream_artifacts: list[LoadedUpstreamArtifact] = []
+    if run.parent_run_id and (
+        (run.strategy == "pipeline" and run.sequence > 1)
+        or (run.strategy == "map_reduce" and run.sequence == 2)
+    ):
+        upstream_artifacts = await _load_upstream_stage_artifacts(db, run)
+    upstream_input_files = [
+        InputFile(name=item.resolved_name, data=item.data)
+        for item in upstream_artifacts
+        if item.available and item.data is not None
+    ]
+    if upstream_input_files:
+        for executor in runner.executors.values():
+            set_upstream = getattr(executor, "set_upstream_files", None)
+            if callable(set_upstream):
+                set_upstream(upstream_input_files)
+
     has_sandbox = any(name in runner.executors for name in ("run_python", "run_shell"))
     request_text, user_content = _build_request_prompt_and_parts(
         request, loaded_attachments, has_sandbox=has_sandbox
     )
 
-    # pipeline：非首阶段的输入 = 原始需求 + 上一阶段产出
+    extra_sections: list[str] = []
+    if dependency_summary:
+        extra_sections.append(dependency_summary)
+
+    # pipeline：非首阶段的输入 = 原始需求 +（前置依赖）+ 上一阶段产出 +（上游阶段制品）
     if run.strategy == "pipeline" and run.sequence > 1 and run.parent_run_id:
         previous = await _previous_stage_output(db, run)
         if previous:
-            stage_suffix = (
-                "\n\n## 上一阶段产出（请在此基础上继续加工，不要重复已完成的工作）\n"
+            extra_sections.append(
+                "## 上一阶段产出（请在此基础上继续加工，不要重复已完成的工作）\n"
                 f"{previous}"
             )
-            request_text = f"{request_text}{stage_suffix}"
-            if user_content is not None and user_content:
-                user_content = [
-                    {"type": "text", "text": request_text},
-                    *user_content[1:],
-                ]
     elif run.strategy == "map_reduce" and run.sequence == 2 and run.parent_run_id:
         map_summary = await _map_stage_outputs(db, run)
         if map_summary:
-            request_text = f"{request_text}\n\n{map_summary}"
-            if user_content is not None and user_content:
-                user_content = [
-                    {"type": "text", "text": request_text},
-                    *user_content[1:],
-                ]
+            extra_sections.append(map_summary)
+
+    if upstream_artifacts:
+        upstream_section = _build_upstream_artifacts_section(
+            upstream_artifacts, has_sandbox=has_sandbox
+        )
+        if upstream_section:
+            extra_sections.append(upstream_section)
+
+    if extra_sections:
+        request_text = "\n\n".join([request_text, *extra_sections])
+        if user_content is not None and user_content:
+            user_content = [
+                {"type": "text", "text": request_text},
+                *user_content[1:],
+            ]
 
     prior_turns = (
         list(run.result.get("turns") or [])

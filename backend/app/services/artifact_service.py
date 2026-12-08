@@ -488,6 +488,184 @@ async def load_request_attachments_async(
 
 
 # ---------------------------------------------------------------------------
+# 工作流上游阶段制品提取（032：供 pipeline 后续阶段与 map_reduce 汇聚节点只读挂载与预览）
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class UpstreamArtifactRef:
+    """待提取的上游阶段制品元数据引用。"""
+
+    artifact_id: str
+    object_key: str
+    filename: str
+    mime_type: str | None
+    size_bytes: int
+    source_label: str
+
+
+@dataclass(frozen=True)
+class LoadedUpstreamArtifact:
+    """Worker 从对象存储提取并去重命名后的单条上游阶段制品快照。"""
+
+    artifact_id: str
+    object_key: str
+    original_name: str
+    resolved_name: str
+    mime: str
+    size: int
+    source_label: str
+    available: bool
+    data: bytes | None = None
+    error: str | None = None
+
+
+def load_upstream_artifacts(
+    refs: Sequence[UpstreamArtifactRef],
+) -> list[LoadedUpstreamArtifact]:
+    """从对象存储受界提取上游阶段制品；多分支同名文件确定性去重，单文件异常优雅降级。"""
+    if not refs:
+        return []
+
+    max_files = settings.sbx_artifact_max_files
+    max_file_bytes = settings.sbx_artifact_max_file_mb * 1024 * 1024
+    max_total_bytes = settings.sbx_artifact_max_total_mb * 1024 * 1024
+
+    bounded_refs = list(refs[:max_files])
+    resolved_names = deduplicate_input_filenames(
+        [item.filename or "artifact" for item in bounded_refs]
+    )
+    client = _minio_client()
+    results: list[LoadedUpstreamArtifact] = []
+    consumed_bytes = 0
+
+    for item, resolved_name in zip(bounded_refs, resolved_names, strict=True):
+        key = (item.object_key or "").strip()
+        original_name = item.filename or resolved_name
+        mime = (item.mime_type or "application/octet-stream").strip()
+        declared_size = int(item.size_bytes or 0)
+
+        if not key:
+            results.append(
+                LoadedUpstreamArtifact(
+                    artifact_id=item.artifact_id,
+                    object_key="",
+                    original_name=original_name,
+                    resolved_name=resolved_name,
+                    mime=mime,
+                    size=declared_size,
+                    source_label=item.source_label,
+                    available=False,
+                    data=None,
+                    error="缺少对象键",
+                )
+            )
+            continue
+
+        if consumed_bytes >= max_total_bytes:
+            results.append(
+                LoadedUpstreamArtifact(
+                    artifact_id=item.artifact_id,
+                    object_key=key,
+                    original_name=original_name,
+                    resolved_name=resolved_name,
+                    mime=mime,
+                    size=declared_size,
+                    source_label=item.source_label,
+                    available=False,
+                    data=None,
+                    error=f"上游制品总大小超过 {settings.sbx_artifact_max_total_mb}MB 上限",
+                )
+            )
+            continue
+
+        resp: Any = None
+        try:
+            resp = client.get_object(settings.minio_bucket, key)
+            payload = resp.read(max_file_bytes + 1)
+            if len(payload) > max_file_bytes:
+                results.append(
+                    LoadedUpstreamArtifact(
+                        artifact_id=item.artifact_id,
+                        object_key=key,
+                        original_name=original_name,
+                        resolved_name=resolved_name,
+                        mime=mime,
+                        size=declared_size,
+                        source_label=item.source_label,
+                        available=False,
+                        data=None,
+                        error=f"单文件超过 {settings.sbx_artifact_max_file_mb}MB 上限",
+                    )
+                )
+            elif consumed_bytes + len(payload) > max_total_bytes:
+                results.append(
+                    LoadedUpstreamArtifact(
+                        artifact_id=item.artifact_id,
+                        object_key=key,
+                        original_name=original_name,
+                        resolved_name=resolved_name,
+                        mime=mime,
+                        size=declared_size,
+                        source_label=item.source_label,
+                        available=False,
+                        data=None,
+                        error=f"上游制品总大小超过 {settings.sbx_artifact_max_total_mb}MB 上限",
+                    )
+                )
+            else:
+                consumed_bytes += len(payload)
+                results.append(
+                    LoadedUpstreamArtifact(
+                        artifact_id=item.artifact_id,
+                        object_key=key,
+                        original_name=original_name,
+                        resolved_name=resolved_name,
+                        mime=mime,
+                        size=len(payload) or declared_size,
+                        source_label=item.source_label,
+                        available=True,
+                        data=payload,
+                        error=None,
+                    )
+                )
+        except (S3Error, OSError, ValueError) as exc:
+            err_code = getattr(exc, "code", None)
+            err_msg = f"{err_code}: {exc}" if err_code else str(exc)
+            results.append(
+                LoadedUpstreamArtifact(
+                    artifact_id=item.artifact_id,
+                    object_key=key,
+                    original_name=original_name,
+                    resolved_name=resolved_name,
+                    mime=mime,
+                    size=declared_size,
+                    source_label=item.source_label,
+                    available=False,
+                    data=None,
+                    error=err_msg,
+                )
+            )
+        finally:
+            if resp is not None:
+                try:
+                    resp.close()
+                finally:
+                    resp.release_conn()
+
+    return results
+
+
+async def load_upstream_artifacts_async(
+    refs: Sequence[UpstreamArtifactRef],
+) -> list[LoadedUpstreamArtifact]:
+    """异步包装：在线程池中提取上游阶段制品。"""
+    if not refs:
+        return []
+    return await asyncio.to_thread(load_upstream_artifacts, list(refs))
+
+
+# ---------------------------------------------------------------------------
 # 制品页内受界预览（030：避免浏览器跨源直连 MinIO CORS 与超大文件全量传输）
 # ---------------------------------------------------------------------------
 
