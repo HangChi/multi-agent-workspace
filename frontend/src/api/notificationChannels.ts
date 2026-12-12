@@ -2,7 +2,32 @@ import { apiClient } from './client'
 
 // ---------- 外部通知通道（018）----------
 
-export type ChannelKind = 'webhook'
+export type ChannelKind = 'webhook' | 'feishu' | 'wecom' | 'dingtalk' | 'slack'
+
+/** 通道类型展示名与地址占位提示（033：原生 IM 卡片）。 */
+export const CHANNEL_KINDS: { value: ChannelKind; label: string; placeholder: string }[] = [
+  { value: 'webhook', label: '通用 Webhook（签名 JSON）', placeholder: 'https://example.com/hook' },
+  {
+    value: 'feishu',
+    label: '飞书机器人（交互卡片）',
+    placeholder: 'https://open.feishu.cn/open-apis/bot/v2/hook/...',
+  },
+  {
+    value: 'wecom',
+    label: '企业微信机器人（Markdown）',
+    placeholder: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...',
+  },
+  {
+    value: 'dingtalk',
+    label: '钉钉机器人（Markdown）',
+    placeholder: 'https://oapi.dingtalk.com/robot/send?access_token=...',
+  },
+  {
+    value: 'slack',
+    label: 'Slack（Block Kit）',
+    placeholder: 'https://hooks.slack.com/services/...',
+  },
+]
 
 /** 一条外部通道。secret 永不回显，只有 secret_configured。 */
 export interface NotificationChannel {
@@ -51,6 +76,7 @@ export async function createChannel(payload: {
   url: string
   event_types: string[]
   enabled?: boolean
+  kind?: ChannelKind
 }): Promise<NotificationChannel> {
   const { data } = await apiClient.post<NotificationChannel>('/notification-channels', payload)
   return data

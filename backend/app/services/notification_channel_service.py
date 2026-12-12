@@ -46,6 +46,7 @@ from app.models.notification_channel import (
     NotificationChannel,
     NotificationDelivery,
 )
+from app.services.notification_cards import ALL_KINDS, build_card_body
 
 logger = structlog.get_logger(__name__)
 
@@ -158,10 +159,13 @@ async def create_channel(
     url: str,
     event_types: list[str],
     enabled: bool = True,
+    kind: str = "webhook",
 ) -> NotificationChannel:
+    if kind not in ALL_KINDS:
+        raise AppError("INVALID_INPUT", f"不支持的通道类型：{kind}")
     channel = NotificationChannel(
         user_id=user_id,
-        kind="webhook",
+        kind=kind,
         url=await _validate_url(url),
         secret=secrets.token_urlsafe(32)[:64],
         event_types=_validate_events(event_types),
@@ -340,6 +344,8 @@ async def attempt_delivery(
         return DeliveryOutcome.FAILED, 0
 
     body_payload = _payload(notification, delivery.id)
+    if channel.kind != "webhook":
+        body_payload = build_card_body(channel.kind, body_payload)
     body = json.dumps(body_payload, ensure_ascii=False, separators=(",", ":")).encode()
     timestamp = str(int(datetime.now(UTC).timestamp()))
 
@@ -450,6 +456,8 @@ async def send_test(
         "occurred_at": now,
         "payload": {"message": "如果你看到这条消息，说明通道配置正确。"},
     }
+    if channel.kind != "webhook":
+        body_payload = build_card_body(channel.kind, body_payload)
     body = json.dumps(body_payload, ensure_ascii=False, separators=(",", ":")).encode()
     timestamp = str(int(datetime.now(UTC).timestamp()))
     owns_client = client is None

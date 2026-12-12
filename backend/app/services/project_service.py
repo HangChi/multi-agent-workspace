@@ -227,6 +227,9 @@ async def update_project(
         )
     if "description" in data:  # 可显式置空
         project.description = data["description"]
+    if "instructions" in data:  # 033：共享指令，可显式置空
+        text = (data["instructions"] or "").strip()
+        project.instructions = text or None
     if data.get("status"):
         if data["status"] not in ("active", "archived"):
             raise AppError("INVALID_INPUT", "status 仅支持 active/archived")

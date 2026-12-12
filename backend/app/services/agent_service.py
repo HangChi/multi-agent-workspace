@@ -60,6 +60,7 @@ async def create_agent(
         max_run_seconds=payload.max_run_seconds,
         tools=payload.tools,
         egress_mode=payload.egress_mode,
+        approval_tools=payload.approval_tools,
         cost_limit_cents=payload.cost_limit_cents,
     )
     db.add(agent)

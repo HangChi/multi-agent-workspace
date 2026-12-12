@@ -28,6 +28,14 @@ def validate_tool_names(v: list[str]) -> list[str]:
     return v
 
 
+def validate_approval_tools(v: list[str]) -> list[str]:
+    """审批工具名校验：目录工具或外部 MCP 工具（`mcp_` 前缀），去重保序。"""
+    bad = [t for t in v if t not in ALLOWED_TOOLS and not t.startswith("mcp_")]
+    if bad:
+        raise ValueError(f"审批工具不在可用范围: {bad}")
+    return list(dict.fromkeys(v))
+
+
 class AgentCreate(BaseModel):
     """创建 Agent 请求。"""
 
@@ -43,6 +51,13 @@ class AgentCreate(BaseModel):
     # 出站模式：default 只受全局黑名单约束；restricted 只放行 agent 级 allow 规则。
     # 无论哪种，全局黑名单都不可放宽（FR-022）。
     egress_mode: Literal["default", "restricted"] = "default"
+    # 033：调用前需人工审批的工具
+    approval_tools: list[str] = Field(default_factory=list, max_length=50)
+
+    @field_validator("approval_tools")
+    @classmethod
+    def _check_approval_tools(cls, v: list[str]) -> list[str]:
+        return validate_approval_tools(v)
 
     @field_validator("tools")
     @classmethod
@@ -63,6 +78,12 @@ class AgentUpdate(BaseModel):
     tools: list[str] | None = None
     cost_limit_cents: int | None = Field(default=None, ge=1)
     egress_mode: Literal["default", "restricted"] | None = None
+    approval_tools: list[str] | None = Field(default=None, max_length=50)
+
+    @field_validator("approval_tools")
+    @classmethod
+    def _check_approval_tools(cls, v: list[str] | None) -> list[str] | None:
+        return None if v is None else validate_approval_tools(v)
 
     @field_validator("tools")
     @classmethod
@@ -87,6 +108,7 @@ class AgentOut(BaseModel):
     tools: list[Any]
     cost_limit_cents: int
     egress_mode: str
+    approval_tools: list[str] = Field(default_factory=list)
     status: str
     # 005：来源追溯。手工创建两者都为 NULL；删模板/删源 Agent 后被置 NULL
     # （外键 ON DELETE SET NULL），因此**不能**据此判断模板是否还存在。

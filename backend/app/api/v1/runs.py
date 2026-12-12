@@ -35,6 +35,7 @@ from app.models.step import Step
 from app.orchestrator.state_machine import RunStatus, transition
 from app.schemas.run import (
     ArtifactPreviewOut,
+    RunApprovalIn,
     RunOut,
     RunReplyIn,
     RunSummaryList,
@@ -492,6 +493,61 @@ async def retry_run(run_id: ResourceId, _m: MemberUser, user: CurrentUser, db: D
     return {"status": "queued"}
 
 
+def prepare_approval_decision(
+    result: dict[str, Any] | None, decision: str, note: str | None
+) -> tuple[dict[str, Any], str, str]:
+    """校验并生成审批后的 `(新 result, 注入的用户回复, 工具名)`。"""
+    pending = result.get("pending_approval") if isinstance(result, dict) else None
+    if not isinstance(pending, dict) or not pending.get("tool"):
+        raise _conflict("该运行没有待审批的工具调用")
+    tool = str(pending["tool"])
+    new_result = {k: v for k, v in (result or {}).items() if k != "pending_approval"}
+    suffix = f"（审批备注：{note.strip()}）" if note and note.strip() else ""
+    if decision == "approve":
+        approved = [str(t) for t in new_result.get("approved_tools") or []]
+        if tool not in approved:
+            approved.append(tool)
+        new_result["approved_tools"] = approved
+        reply = f"用户已批准使用工具 {tool}，请继续完成任务。{suffix}"
+    else:
+        reply = (
+            f"用户拒绝使用工具 {tool}。请不要再调用该工具，"
+            f"改用其他方式完成任务，或说明无法完成的原因。{suffix}"
+        )
+    return new_result, reply, tool
+
+
+@router.post("/{run_id}/approve")
+async def approve_run(
+    run_id: ResourceId,
+    payload: RunApprovalIn,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+):
+    """高风险工具审批（033）：needs_input + pending_approval → running。"""
+    run = await _get_owned_run(db, run_id, user, require_write=True, for_update=True)
+    if run.status != "needs_input":
+        raise _conflict("仅等待审批的运行可审批")
+    new_result, reply, tool = prepare_approval_decision(
+        run.result, payload.decision, payload.note
+    )
+    run.result = new_result
+    run.user_reply = reply
+    transition(run, RunStatus.RUNNING)
+    await write_audit(
+        db,
+        user_id=user.id,
+        action="run_tool_approval",
+        target_type="run",
+        target_id=run.id,
+        detail={"tool": tool, "decision": payload.decision},
+    )
+    await db.commit()
+    _enqueue([run.id])
+    return {"status": "running", "decision": payload.decision, "tool": tool}
+
+
 @router.post("/{run_id}/reply")
 async def reply_run(
     run_id: ResourceId, payload: RunReplyIn, _m: MemberUser, user: CurrentUser, db: DB
@@ -505,6 +561,8 @@ async def reply_run(
     # 幂等分支会吞掉 running→running，必须显式校验前置状态（FR-021）
     if run.status != "needs_input":
         raise _conflict("仅 needs_input 状态可回复")
+    if isinstance(run.result, dict) and run.result.get("pending_approval"):
+        raise _conflict("该运行正等待工具审批，请使用审批接口批准或拒绝")
     # schema 已挡掉空串；全空白仍需业务层判定（" " 通过 min_length）
     message = payload.message.strip()
     if not message:

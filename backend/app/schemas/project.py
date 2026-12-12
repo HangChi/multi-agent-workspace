@@ -36,6 +36,8 @@ class ProjectUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = Field(default=None, max_length=2000)
     status: str | None = Field(default=None, pattern="^(active|archived)$")
+    # 033：项目共享指令（仅 owner 可改，可显式置空）
+    instructions: str | None = Field(default=None, max_length=8000)
 
     _normalize_name = field_validator("name")(_strip_name)
 
@@ -47,6 +49,7 @@ class ProjectOut(BaseModel):
     owner_id: str
     name: str
     description: str | None = None
+    instructions: str | None = None
     status: str
     # 该项目下、当前调用人可见范围内的需求数（我创建的 + 分派给我的）
     request_count: int = 0
@@ -78,6 +81,28 @@ class ProjectOut(BaseModel):
         return cls.model_validate(project).model_copy(
             update={"request_count": request_count, "member_count": member_count}
         )
+
+
+class KnowledgeDocCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1, max_length=20000)
+
+    _normalize_title = field_validator("title")(_strip_name)
+
+
+class KnowledgeDocOut(BaseModel):
+    model_config = {"from_attributes": True}
+
+    id: str
+    project_id: str
+    title: str
+    content: str
+    created_at: datetime
+
+
+class KnowledgeDocList(BaseModel):
+    items: list[KnowledgeDocOut]
+    total: int
 
 
 class ProjectList(BaseModel):

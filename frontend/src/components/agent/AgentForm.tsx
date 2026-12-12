@@ -43,6 +43,7 @@ export function AgentForm({ initial, onSubmit, onCancel, submitting, error, erro
     tools: initial?.tools ?? [],
     cost_limit_cents: initial?.cost_limit_cents ?? 500,
     egress_mode: initial?.egress_mode ?? 'default',
+    approval_tools: initial?.approval_tools ?? [],
   })
   const [touched, setTouched] = useState(false)
   const formRef = useRef<HTMLFormElement>(null)
@@ -101,6 +102,7 @@ export function AgentForm({ initial, onSubmit, onCancel, submitting, error, erro
         errorField={errorField}
         nameLabel="名称"
         namePlaceholder="例如：代码审查 Agent"
+        showApproval
       />
 
       {initial?.id && (

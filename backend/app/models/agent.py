@@ -39,6 +39,10 @@ class Agent(Base):
     max_steps: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
     max_run_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=1800)
     tools: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    # 033：调用前需人工审批的工具名子集（高风险工具门禁）
+    approval_tools: Mapped[list] = mapped_column(
+        JSON, nullable=False, default=list, server_default="[]"
+    )
     # 出站模式（002-sandboxed-tools）：
     # - `default`    放行并记录（有全局黑名单兜底）
     # - `restricted` 仅允许 egress_rules 中该 Agent 的 allow 项

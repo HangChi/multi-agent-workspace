@@ -8,6 +8,8 @@ export interface Project {
   owner_id: string
   name: string
   description: string | null
+  /** 033：项目共享指令，执行该项目下需求时自动注入 */
+  instructions?: string | null
   status: 'active' | 'archived'
   /** 该项目下、当前用户可见范围内的需求数（我创建的 + 分派给我的） */
   request_count: number
@@ -25,7 +27,36 @@ export interface ProjectCreateRequest {
 export interface ProjectUpdateRequest {
   name?: string
   description?: string | null
+  instructions?: string | null
   status?: 'active' | 'archived'
+}
+
+export interface KnowledgeDoc {
+  id: string
+  project_id: string
+  title: string
+  content: string
+  created_at: string
+}
+
+/** 项目知识库文档列表（033）。 */
+export async function fetchKnowledgeDocs(projectId: string): Promise<KnowledgeDoc[]> {
+  const { data } = await apiClient.get<{ items: KnowledgeDoc[] }>(
+    `/projects/${projectId}/knowledge`
+  )
+  return data.items
+}
+
+export async function addKnowledgeDoc(
+  projectId: string,
+  payload: { title: string; content: string }
+): Promise<KnowledgeDoc> {
+  const { data } = await apiClient.post<KnowledgeDoc>(`/projects/${projectId}/knowledge`, payload)
+  return data
+}
+
+export async function deleteKnowledgeDoc(projectId: string, docId: string): Promise<void> {
+  await apiClient.delete(`/projects/${projectId}/knowledge/${docId}`)
 }
 
 export interface ProjectList {

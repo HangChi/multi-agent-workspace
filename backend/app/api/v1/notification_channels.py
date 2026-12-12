@@ -100,6 +100,7 @@ async def create_channel(
         url=payload.url,
         event_types=payload.event_types,
         enabled=payload.enabled,
+        kind=payload.kind,
     )
     await write_audit(
         db,

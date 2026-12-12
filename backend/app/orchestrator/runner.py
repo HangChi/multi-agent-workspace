@@ -245,6 +245,9 @@ class ReActRunner:
         self.on_sandbox_result = on_sandbox_result
         self.on_external_started = on_external_started
         self.authorize_tool = authorize_tool
+        # 033：需人工审批的工具集合与已批准集合（由调用方注入）
+        self.approval_required: set[str] = set()
+        self.approved_tools: set[str] = set()
         self._supports_chunk_cb, self._supports_reasoning_cb = (
             _supports_stream_callbacks(llm)
         )
@@ -695,6 +698,44 @@ class ReActRunner:
                 # 改成写 `self._tool_schemas`，由循环每轮重新读取。
                 self._tool_schemas = [item.schema() for item in self.executors.values()]
                 executor = None
+            if (
+                executor is not None
+                and tc.name in self.approval_required
+                and tc.name not in self.approved_tools
+            ):
+                # 033 高风险工具门禁：不执行，挂起等待人工审批
+                pending = {
+                    "tool": tc.name,
+                    "argument_keys": sorted(tc.arguments),
+                    "step_seq": seq,
+                }
+                existing_result = (
+                    dict(run.result) if isinstance(run.result, dict) else {}
+                )
+                run.result = {**existing_result, "pending_approval": pending}
+                await publish_event(
+                    {
+                        "type": "step_update",
+                        "step": {
+                            "id": f"pending-tool-{seq}",
+                            "seq": seq,
+                            "kind": "tool",
+                            "status": "failed",
+                            "tool_name": tc.name,
+                            "duration_ms": 0,
+                            "cost_cents": 0,
+                            "created_at": tool_created_at,
+                        },
+                    }
+                )
+                message = f"工具 {tc.name} 需要人工审批后才能执行"
+                await settle(
+                    RunStatus.NEEDS_INPUT,
+                    event_type="needs_input",
+                    message=message,
+                    pending_approval=pending,
+                )
+                raise NeedsInput(message)
             sandbox_payload: dict[str, Any] | None = None
             sandbox_step_id: str | None = None
             external_step_id: str | None = None

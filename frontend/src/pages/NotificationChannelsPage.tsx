@@ -24,13 +24,14 @@ import {
   testChannel,
   updateChannel,
 } from '../api/endpoints'
-import type { NotificationChannel } from '../api/endpoints'
+import type { ChannelKind, NotificationChannel } from '../api/endpoints'
+import { CHANNEL_KINDS } from '../api/endpoints'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
 import { EmptyState } from '../components/ui/EmptyState'
 import { ErrorBanner } from '../components/ui/ErrorBanner'
-import { Input } from '../components/ui/Field'
+import { Input, Select } from '../components/ui/Field'
 import { Modal } from '../components/ui/Modal'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
@@ -216,7 +217,10 @@ function ChannelCard({
             <Badge tone={channel.enabled ? 'emerald' : 'slate'} dot>
               {channel.enabled ? '已启用' : '已停用'}
             </Badge>
-            <Badge tone="sky">Webhook</Badge>
+            <Badge tone="sky">
+              {CHANNEL_KINDS.find((k) => k.value === channel.kind)?.label.split('（')[0] ??
+                channel.kind}
+            </Badge>
             <span className="truncate font-mono text-ui text-ink" title={channel.url}>
               {channel.url}
             </span>
@@ -275,6 +279,7 @@ function CreateChannelDialog({
   onCreated: () => void
 }) {
   const [url, setUrl] = useState('')
+  const [kind, setKind] = useState<ChannelKind>('webhook')
   const [selected, setSelected] = useState<string[]>([])
   const [error, setError] = useState<string | null>(null)
   const { data: eventTypes = [] } = useQuery({
@@ -284,7 +289,7 @@ function CreateChannelDialog({
   })
 
   const mut = useMutation({
-    mutationFn: () => createChannel({ url, event_types: selected }),
+    mutationFn: () => createChannel({ url, kind, event_types: selected }),
     onSuccess: onCreated,
     onError: (err) => setError(extractError(err)),
   })
@@ -322,9 +327,22 @@ function CreateChannelDialog({
       <div className="space-y-4">
         {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
 
+        <Select
+          label="通道类型"
+          value={kind}
+          onChange={(e) => setKind(e.target.value as ChannelKind)}
+          hint="飞书/企微/钉钉/Slack 会按各平台原生卡片格式推送；通用 Webhook 带 HMAC 签名的 JSON。"
+        >
+          {CHANNEL_KINDS.map((k) => (
+            <option key={k.value} value={k.value}>
+              {k.label}
+            </option>
+          ))}
+        </Select>
+
         <Input
           label="Webhook 地址"
-          placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."
+          placeholder={CHANNEL_KINDS.find((k) => k.value === kind)?.placeholder}
           value={url}
           onChange={(e) => setUrl(e.target.value)}
           hint="只支持公网 http/https；内网与保留地址（127.0.0.1、10.x、169.254.x 等）会被拒绝。"

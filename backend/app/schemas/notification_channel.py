@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 class NotificationChannelCreate(BaseModel):
     # 本期只有 webhook；写成 Literal 让传 email 的人立刻拿到 422，
     # 而不是一个「保存成功但永远不投递」的幽灵配置。
-    kind: Literal["webhook"] = "webhook"
+    kind: Literal["webhook", "feishu", "wecom", "dingtalk", "slack"] = "webhook"
     url: str = Field(min_length=8, max_length=2048)
     # 空列表 = 订阅全部事件
     event_types: list[str] = Field(default_factory=list, max_length=50)

@@ -18,13 +18,20 @@ from app.core.audit import (
 )
 from app.models.project_member import ProjectMember
 from app.schemas.project import (
+    KnowledgeDocCreate,
+    KnowledgeDocList,
+    KnowledgeDocOut,
     ProjectCreate,
     ProjectList,
     ProjectOut,
     ProjectTransferIn,
     ProjectUpdate,
 )
-from app.services import project_member_service, project_service
+from app.services import (
+    project_context_service,
+    project_member_service,
+    project_service,
+)
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -183,6 +190,69 @@ async def transfer_project(
     return ProjectOut.from_model(
         project, request_count=count, member_count=member_count
     )
+
+
+@router.get("/{project_id}/knowledge", response_model=KnowledgeDocList)
+async def list_knowledge(
+    project_id: ResourceId, user: CurrentUser, _m: MemberUser, db: DB
+):
+    """项目知识库文档列表（owner ∪ 成员可读）。"""
+    docs = await project_context_service.list_docs(db, project_id, user.id)
+    return {"items": docs, "total": len(docs)}
+
+
+@router.post(
+    "/{project_id}/knowledge",
+    response_model=KnowledgeDocOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_knowledge(
+    project_id: ResourceId,
+    payload: KnowledgeDocCreate,
+    user: CurrentUser,
+    _m: MemberUser,
+    db: DB,
+):
+    """新增知识库文档（仅 owner）。"""
+    doc = await project_context_service.add_doc(
+        db, project_id, user.id, payload.title, payload.content
+    )
+    await write_audit(
+        db,
+        user_id=user.id,
+        action=PROJECT_UPDATE,
+        target_type="project",
+        target_id=project_id,
+        detail={"knowledge_add": doc.title[:100]},
+        strict=True,
+    )
+    await db.commit()
+    await db.refresh(doc)
+    return doc
+
+
+@router.delete(
+    "/{project_id}/knowledge/{doc_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+async def delete_knowledge(
+    project_id: ResourceId,
+    doc_id: ResourceId,
+    user: CurrentUser,
+    _m: MemberUser,
+    db: DB,
+):
+    """删除知识库文档（仅 owner）。"""
+    await project_context_service.delete_doc(db, project_id, doc_id, user.id)
+    await write_audit(
+        db,
+        user_id=user.id,
+        action=PROJECT_UPDATE,
+        target_type="project",
+        target_id=project_id,
+        detail={"knowledge_delete": doc_id},
+        strict=True,
+    )
+    await db.commit()
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)

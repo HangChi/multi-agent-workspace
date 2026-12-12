@@ -51,7 +51,7 @@ from app.orchestrator.runner import (
     ReActRunner,
 )
 from app.orchestrator.state_machine import RunStatus, transition
-from app.services import artifact_service
+from app.services import artifact_service, project_context_service
 from app.services.artifact_service import (
     LoadedAttachment,
     LoadedUpstreamArtifact,
@@ -1163,6 +1163,11 @@ async def _execute(
                 )
                 if dependency_summary:
                     router_prompt = f"{router_prompt}\n\n{dependency_summary}"
+                router_project_ctx = await project_context_service.load_project_context(
+                    db, getattr(request, "project_id", None)
+                )
+                if router_project_ctx:
+                    router_prompt = f"{router_prompt}\n\n{router_project_ctx}"
                 decision = await route(
                     db, group_id=run.assignee_id, request_text=router_prompt
                 )
@@ -1277,6 +1282,15 @@ async def _execute(
 
     runner.authorize_tool = authorize_tool
 
+    # 033：高风险工具审批门禁
+    runner.approval_required = {
+        str(name) for name in (getattr(agent, "approval_tools", None) or [])
+    }
+    if isinstance(run.result, dict):
+        runner.approved_tools = {
+            str(name) for name in (run.result.get("approved_tools") or [])
+        }
+
     async def audit_denied(detail: dict) -> None:
         await write_audit(
             db,
@@ -1383,6 +1397,11 @@ async def _execute(
     )
 
     extra_sections: list[str] = []
+    project_context = await project_context_service.load_project_context(
+        db, getattr(request, "project_id", None)
+    )
+    if project_context:
+        extra_sections.append(project_context)
     if dependency_summary:
         extra_sections.append(dependency_summary)
 

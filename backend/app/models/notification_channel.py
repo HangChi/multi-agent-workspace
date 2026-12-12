@@ -70,7 +70,10 @@ class NotificationChannel(Base):
     )
 
     __table_args__ = (
-        CheckConstraint("kind IN ('webhook')", name="ck_notification_channels_kind"),
+        CheckConstraint(
+            "kind IN ('webhook', 'feishu', 'wecom', 'dingtalk', 'slack')",
+            name="ck_notification_channels_kind",
+        ),
         Index("ix_notification_channels_user_id", "user_id"),
     )
 

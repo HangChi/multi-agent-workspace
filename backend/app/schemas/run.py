@@ -6,7 +6,7 @@
 """
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -21,6 +21,13 @@ class RunReplyIn(BaseModel):
     """
 
     message: str = Field(min_length=1, max_length=4000)
+
+
+class RunApprovalIn(BaseModel):
+    """高风险工具审批决定（033）。"""
+
+    decision: Literal["approve", "reject"]
+    note: str | None = Field(default=None, max_length=500)
 
 
 class StepOut(BaseModel):

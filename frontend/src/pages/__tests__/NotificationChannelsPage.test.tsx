@@ -71,6 +71,7 @@ describe('NotificationChannelsPage', () => {
     await waitFor(() => {
       expect(createMock).toHaveBeenCalledWith({
         url: 'https://hooks.example.com/aw',
+        kind: 'webhook',
         event_types: ['run_completed'],
       })
     })

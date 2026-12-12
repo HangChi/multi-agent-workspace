@@ -44,6 +44,8 @@ class Project(Base):
     # 项目太常见（「官网改版」这种名字），全局唯一会把第二个用户直接挡住。
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 033：项目共享指令，执行该项目下需求时自动注入提示词
+    instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
     # active 可被新建需求选中；archived 只拦新建，既有归属与全部链路照常（R-03）。
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="active", server_default="active"

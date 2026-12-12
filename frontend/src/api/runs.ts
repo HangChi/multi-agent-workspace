@@ -356,6 +356,19 @@ export async function replyRun(id: string, message: string): Promise<{ status: s
   return data
 }
 
+/** 高风险工具审批（033）：批准或拒绝挂起的工具调用，运行随即继续。 */
+export async function approveRun(
+  id: string,
+  decision: 'approve' | 'reject',
+  note?: string
+): Promise<{ status: string; decision: string; tool: string }> {
+  const { data } = await apiClient.post<{ status: string; decision: string; tool: string }>(
+    `/runs/${id}/approve`,
+    { decision, note: note?.trim() || null }
+  )
+  return data
+}
+
 /** 已完成运行继续追问续跑（030：200 running，保留前序对话与步骤）。 */
 export async function followupRun(
   id: string,

@@ -17,6 +17,7 @@ import { extractError } from '../api/client'
 import { createProject, deleteProject, fetchProjects, updateProject } from '../api/endpoints'
 import type { Project } from '../api/endpoints'
 import { MemberSection } from '../components/project/MemberSection'
+import { ProjectContextDialog } from '../components/project/ProjectContextDialog'
 import { ProjectTransferDialog } from '../components/project/ProjectTransferDialog'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
@@ -52,6 +53,7 @@ export function ProjectsPage() {
   const [renameDraft, setRenameDraft] = useState('')
   // 017：待移交的项目（null = 弹层关闭）
   const [transferTarget, setTransferTarget] = useState<Project | null>(null)
+  const [contextTarget, setContextTarget] = useState<Project | null>(null)
 
   const { data, isLoading } = useQuery({
     // 010：默认 relevant（我创建的 + 共享给我的）——页面用「我的/共享的」
@@ -310,6 +312,15 @@ export function ProjectsPage() {
                   <span className="shrink-0 text-ui tabular-nums text-ink-muted">
                     {project.request_count} 条需求 · {project.member_count} 人
                   </span>
+                  {/* 033：共享上下文入口（owner 可编辑，成员只读） */}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    leftIcon="file"
+                    onClick={() => setContextTarget(project)}
+                  >
+                    共享上下文
+                  </Button>
                   {/* 操作组：改名/归档/移交/删除均为创建者（owner）特权，共享成员仅查看 */}
                   {project.owner_id === user?.id && (
                     <div className="flex shrink-0 items-center gap-0.5 border-l border-line-subtle pl-2">
@@ -386,6 +397,13 @@ export function ProjectsPage() {
           project={transferTarget}
           open
           onClose={() => setTransferTarget(null)}
+        />
+      )}
+      {contextTarget && (
+        <ProjectContextDialog
+          project={contextTarget}
+          canEdit={contextTarget.owner_id === user?.id}
+          onClose={() => setContextTarget(null)}
         />
       )}
     </Page>

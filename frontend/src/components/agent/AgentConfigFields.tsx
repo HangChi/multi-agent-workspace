@@ -39,6 +39,8 @@ interface Props {
   namePlaceholder: string
   egressHint?: string
   toolsFootnote?: ReactNode
+  /** 033：展示「需人工审批」工具选择（仅 Agent 表单） */
+  showApproval?: boolean
 }
 
 export function AgentConfigFields({
@@ -53,6 +55,7 @@ export function AgentConfigFields({
   namePlaceholder,
   egressHint,
   toolsFootnote,
+  showApproval,
 }: Props) {
   const {
     catalog,
@@ -62,9 +65,22 @@ export function AgentConfigFields({
   } = useToolsCatalog()
 
   const toggleTool = (tool: string) => {
+    const removing = values.tools.includes(tool)
+    set('tools', removing ? values.tools.filter((t) => t !== tool) : [...values.tools, tool])
+    // 取消工具时同步移除其审批标记，避免残留无意义的审批项
+    if (removing && values.approval_tools?.includes(tool)) {
+      set(
+        'approval_tools',
+        values.approval_tools.filter((t) => t !== tool)
+      )
+    }
+  }
+
+  const toggleApproval = (tool: string) => {
+    const current = values.approval_tools ?? []
     set(
-      'tools',
-      values.tools.includes(tool) ? values.tools.filter((t) => t !== tool) : [...values.tools, tool]
+      'approval_tools',
+      current.includes(tool) ? current.filter((t) => t !== tool) : [...current, tool]
     )
   }
 
@@ -260,6 +276,36 @@ export function AgentConfigFields({
           </p>
         )}
         {toolsFootnote && <div className="mt-2 text-xs text-ink-faint">{toolsFootnote}</div>}
+        {showApproval && values.tools.length > 0 && (
+          <div className="mt-3 rounded-lg border border-line bg-surface-muted/50 p-3">
+            <p className="text-ui font-medium text-ink-soft">需人工审批的工具</p>
+            <p className="mt-0.5 text-xs text-ink-faint">
+              勾选后，Agent 调用这些工具前运行会暂停，等你在运行详情页批准或拒绝。
+            </p>
+            <div role="group" aria-label="需审批工具" className="mt-2 flex flex-wrap gap-2">
+              {values.tools.map((tool) => {
+                const on = values.approval_tools?.includes(tool) ?? false
+                return (
+                  <button
+                    key={tool}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => toggleApproval(tool)}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-xs transition-colors',
+                      on
+                        ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200'
+                        : 'border-line bg-surface text-ink-muted hover:bg-surface-muted'
+                    )}
+                  >
+                    <Icon name={on ? 'lock' : 'plus'} className="h-3 w-3" />
+                    {tool}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )

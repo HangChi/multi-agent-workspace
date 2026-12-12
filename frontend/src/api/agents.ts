@@ -15,6 +15,7 @@ export interface Agent {
   tools: string[]
   cost_limit_cents: number
   egress_mode: 'default' | 'restricted'
+  approval_tools?: string[]
   status: 'active' | 'archived'
   /** 005：来源追溯。删模板/删源 Agent 后被后端置 null，不能据此判断来源是否还在。 */
   source_template_id?: string | null
@@ -34,6 +35,7 @@ export interface AgentCreateRequest {
   tools?: string[]
   cost_limit_cents?: number
   egress_mode?: 'default' | 'restricted'
+  approval_tools?: string[]
 }
 
 export type AgentUpdateRequest = Partial<Omit<AgentCreateRequest, 'name'>> & {

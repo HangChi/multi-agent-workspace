@@ -147,6 +147,8 @@ export function RunDetailPage() {
   const [replyMessage, setReplyMessage] = useState('')
   const [needsInputPrompt, setNeedsInputPrompt] = useState<string | null>(null)
   const [replying, setReplying] = useState(false)
+  const [approving, setApproving] = useState<'approve' | 'reject' | null>(null)
+  const [approvalNote, setApprovalNote] = useState('')
   const [followupMessage, setFollowupMessage] = useState('')
   const [followingUp, setFollowingUp] = useState(false)
   const [previewArtifactId, setPreviewArtifactId] = useState<string | null>(null)
@@ -495,7 +497,15 @@ export function RunDetailPage() {
         if (typeof event.message === 'string' && event.message.trim()) {
           setNeedsInputPrompt(event.message.trim())
         }
-        setRun((prev) => (prev ? { ...prev, status: 'needs_input' } : prev))
+        setRun((prev) => {
+          if (!prev) return prev
+          const pending = event.pending_approval as Record<string, unknown> | undefined
+          return {
+            ...prev,
+            status: 'needs_input',
+            result: pending ? { ...(prev.result ?? {}), pending_approval: pending } : prev.result,
+          }
+        })
         break
       case 'run_retrying':
         setRun((prev) =>
@@ -635,6 +645,31 @@ export function RunDetailPage() {
     }
   }
 
+  const handleApproval = async (decision: 'approve' | 'reject') => {
+    if (!runId) return
+    setActionError(null)
+    setApproving(decision)
+    try {
+      await api.approveRun(runId, decision, approvalNote)
+      setRun((prev) => {
+        if (!prev) return prev
+        const rest = { ...(prev.result ?? {}) }
+        delete rest.pending_approval
+        return { ...prev, status: 'running', result: rest }
+      })
+      setApprovalNote('')
+      setNeedsInputPrompt(null)
+      reconnect()
+      void qc.invalidateQueries({ queryKey: ['runs'] })
+      void qc.invalidateQueries({ queryKey: ['requests'] })
+      toast.success(decision === 'approve' ? '已批准，继续执行' : '已拒绝该工具调用，继续执行')
+    } catch (e) {
+      setActionError(extractError(e))
+    } finally {
+      setApproving(null)
+    }
+  }
+
   const handleFollowup = async () => {
     const msg = followupMessage.trim()
     if (!runId || !msg) return
@@ -769,6 +804,12 @@ export function RunDetailPage() {
   const inspectedStep =
     selectedSeq !== null ? (run.steps.find((s) => s.seq === selectedSeq) ?? null) : null
   const finalAnswer = extractResultAnswer(run.result)
+  const pendingApproval =
+    run.status === 'needs_input' &&
+    run.result?.pending_approval &&
+    typeof run.result.pending_approval === 'object'
+      ? (run.result.pending_approval as { tool?: string; argument_keys?: string[] })
+      : null
   const conversationTurns: api.RunTurn[] = Array.isArray(run.result?.turns)
     ? (run.result.turns as unknown[]).filter(
         (t): t is api.RunTurn =>
@@ -934,8 +975,60 @@ export function RunDetailPage() {
         </div>
       </div>
 
+      {/* 高风险工具审批卡（033） */}
+      {pendingApproval && (
+        <Card tone="amber">
+          <div className="flex items-start gap-2.5">
+            <IconTile tone="amber" size="sm">
+              <Icon name="lock" className="h-3.5 w-3.5" />
+            </IconTile>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold text-ink">高风险工具调用等待你的审批</p>
+              <p className="mt-1 text-ui text-ink-soft">
+                Agent 想调用工具{' '}
+                <code className="rounded bg-surface px-1 font-mono text-accent">
+                  {pendingApproval.tool}
+                </code>
+                {pendingApproval.argument_keys && pendingApproval.argument_keys.length > 0
+                  ? `（参数：${pendingApproval.argument_keys.join(', ')}）`
+                  : ''}
+                。批准后该工具在本次运行内不再重复询问；拒绝则 Agent 会改用其他方式。
+              </p>
+              <div className="mt-2.5 flex flex-col gap-2 sm:flex-row sm:items-center">
+                <Input
+                  value={approvalNote}
+                  onChange={(e) => setApprovalNote(e.target.value)}
+                  placeholder="审批备注（可选）"
+                  wrapperClassName="flex-1"
+                  aria-label="审批备注"
+                  maxLength={500}
+                />
+                <Button
+                  variant="primary"
+                  leftIcon="check"
+                  loading={approving === 'approve'}
+                  disabled={approving !== null}
+                  onClick={() => void handleApproval('approve')}
+                >
+                  批准执行
+                </Button>
+                <Button
+                  variant="secondary"
+                  tone="danger"
+                  loading={approving === 'reject'}
+                  disabled={approving !== null}
+                  onClick={() => void handleApproval('reject')}
+                >
+                  拒绝
+                </Button>
+              </div>
+            </div>
+          </div>
+        </Card>
+      )}
+
       {/* 等待补充输入交互卡 */}
-      {run.status === 'needs_input' && (
+      {run.status === 'needs_input' && !pendingApproval && (
         <Card tone="amber">
           <div className="flex items-start gap-2.5">
             <IconTile tone="amber" size="sm">

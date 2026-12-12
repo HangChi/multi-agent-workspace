@@ -24,6 +24,7 @@ from app.models.invite_request import InviteRequest
 from app.models.notification import Notification
 from app.models.notification_channel import NotificationChannel, NotificationDelivery
 from app.models.project import Project
+from app.models.project_knowledge import ProjectKnowledgeDoc
 from app.models.project_member import ProjectMember
 from app.models.request import Request
 from app.models.request_dependency import RequestDependency
@@ -58,6 +59,7 @@ __all__ = [
     "NotificationChannel",
     "NotificationDelivery",
     "Project",
+    "ProjectKnowledgeDoc",
     "ProjectMember",
     "Request",
     "RequestDependency",
