@@ -11,6 +11,7 @@ from app.orchestrator.runner import NeedsInput, ReActRunner
 from app.schemas.agent import AgentCreate, AgentUpdate
 from app.services import project_context_service as pcs
 from app.services.notification_cards import build_card_body
+from app.services.notification_channel_service import extract_im_logical_error
 from tests.unit.test_runner import (
     FakeExecutor,
     FakeLLM,
@@ -85,6 +86,30 @@ def test_slack_blocks() -> None:
 def test_unknown_card_kind_raises() -> None:
     with pytest.raises(ValueError):
         build_card_body("email", _BODY)
+
+
+def test_extract_im_logical_error_detects_http_200_business_failures() -> None:
+    assert extract_im_logical_error("feishu", b'{"code":0,"msg":"success"}') is None
+    assert extract_im_logical_error("wecom", b'{"errcode":0,"errmsg":"ok"}') is None
+    assert extract_im_logical_error("slack", b"ok") is None
+    assert (
+        extract_im_logical_error("webhook", b'{"errcode":999,"errmsg":"ignored"}')
+        is None
+    )
+
+    feishu_err = extract_im_logical_error(
+        "feishu", b'{"code":19021,"msg":"sign match fail"}'
+    )
+    assert (
+        feishu_err is not None
+        and "19021" in feishu_err
+        and "sign match fail" in feishu_err
+    )
+
+    ding_err = extract_im_logical_error(
+        "dingtalk", b'{"errcode":310000,"errmsg":"keywords not in content"}'
+    )
+    assert ding_err is not None and "310000" in ding_err and "keywords" in ding_err
 
 
 # ---------- #8 审批门禁 ----------

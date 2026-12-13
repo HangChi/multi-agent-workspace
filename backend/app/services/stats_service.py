@@ -9,7 +9,7 @@ import os
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 
-from sqlalchemy import case, func, or_, select, true
+from sqlalchemy import and_, case, func, not_, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import AppError
@@ -216,10 +216,17 @@ async def billing_report(
         (func.coalesce(Run.cost_micros, 0) > 0, Run.cost_micros),
         else_=func.coalesce(Run.cost_cents, 0) * 1_000_000,
     )
+    # 排除零成本的编排组容器父 Run（fan_out / pipeline / map_reduce 的真实开销在子 Agent Run 上；
+    # router 直接在父 Run 上推理计费，保留统计）。避免运行次数双计以及模型明细出现 ¥0 占位行。
+    is_orchestration_container = and_(
+        Run.assignee_type == "group",
+        Run.strategy.in_(("fan_out", "pipeline", "map_reduce")),
+    )
     base_filters = [
         Run.created_at >= start,
         Run.created_at < end,
         Run.status != RunStatus.CANCELLED.value,
+        not_(is_orchestration_container),
     ]
     if not is_admin:
         base_filters.append(Run.owner_id == user_id)

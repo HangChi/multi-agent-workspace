@@ -47,6 +47,7 @@ ERROR_MESSAGES: dict[str, str] = {
     "external_credential": "外部工具凭证不存在",
     "member": "成员关系不存在",
     "invite": "邀请不存在",
+    "llm_provider": "模型供应商不存在",
 }
 
 #: 「前置」这类带修饰的 404——与主实体文案刻意区分。

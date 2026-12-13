@@ -544,6 +544,12 @@ async def approve_run(
         detail={"tool": tool, "decision": payload.decision},
     )
     await db.commit()
+    try:
+        action_label = "已批准" if payload.decision == "approve" else "已拒绝"
+        run_events.status_change(run.id, "running")
+        run_events.log_line(run.id, f"人工审批{action_label}工具 {tool}，恢复执行")
+    except Exception as exc:  # noqa: BLE001 - Redis 实时通知异常不阻断入队
+        logger.warning("approve_event_publish_failed: %s", exc)
     _enqueue([run.id])
     return {"status": "running", "decision": payload.decision, "tool": tool}
 
@@ -580,6 +586,11 @@ async def reply_run(
         detail={"from_status": from_status, "message": message},
     )
     await db.commit()
+    try:
+        run_events.status_change(run.id, "running")
+        run_events.log_line(run.id, f"收到人工回复，继续执行：{message[:80]}")
+    except Exception as exc:  # noqa: BLE001 - Redis 实时通知异常不阻断入队
+        logger.warning("reply_event_publish_failed: %s", exc)
     # 回复后重新入队（FR-021）：needs_input → running 后必须让 Worker 继续执行
     _enqueue([run.id])
     return {"status": "running"}

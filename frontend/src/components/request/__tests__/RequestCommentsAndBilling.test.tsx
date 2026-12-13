@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as endpoints from '../../../api/endpoints'
+import { useAuthStore } from '../../../stores/authStore'
 import { AdminLlmProviders } from '../../admin/AdminLlmProviders'
 import { BillingReportSection } from '../../stats/BillingReportSection'
 import { ConfirmContext } from '../../ui/useConfirm'
@@ -186,5 +187,73 @@ describe('034 #9/#10/#11 UI components', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '按模型核算' }))
     expect(await screen.findByText('Deepseek-V4.1-Flash')).toBeInTheDocument()
+  })
+
+  it('refreshes comments in real time when /ws/requests/:id emits comment_added', async () => {
+    class MockRequestWS {
+      static instances: MockRequestWS[] = []
+      static OPEN = 1
+      static CLOSED = 3
+      readyState = MockRequestWS.OPEN
+      onopen: (() => void) | null = null
+      onmessage: ((e: { data: string }) => void) | null = null
+      onclose: (() => void) | null = null
+      onerror: (() => void) | null = null
+      constructor(
+        public url: string,
+        public protocols?: string | string[]
+      ) {
+        MockRequestWS.instances.push(this)
+      }
+      send() {}
+      close() {
+        this.readyState = MockRequestWS.CLOSED
+      }
+    }
+
+    vi.stubGlobal('WebSocket', MockRequestWS as unknown as typeof WebSocket)
+    useAuthStore.setState({ accessToken: 'test-jwt' })
+
+    try {
+      wrap(<RequestCommentsSection requestId="req-1" currentUserId="u-me" />)
+      expect(await screen.findByText(/初版原型已上传/)).toBeInTheDocument()
+      expect(MockRequestWS.instances.length).toBeGreaterThan(0)
+      expect(MockRequestWS.instances[0].url).toContain('/ws/requests/req-1')
+
+      vi.mocked(endpoints.fetchRequestComments).mockResolvedValueOnce({
+        total: 2,
+        items: [
+          {
+            id: 'c-1',
+            request_id: 'req-1',
+            author_id: 'u-alice',
+            author_email: 'alice@company.com',
+            body: '初版原型已上传，请 @bob@company.com 看一下交互细节',
+            mentioned_user_ids: ['u-bob'],
+            created_at: '2026-12-13T10:00:00Z',
+          },
+          {
+            id: 'c-live',
+            request_id: 'req-1',
+            author_id: 'u-bob',
+            author_email: 'bob@company.com',
+            body: '实时同步的新评论：已完成走查！',
+            mentioned_user_ids: [],
+            created_at: '2026-12-13T10:08:00Z',
+          },
+        ],
+      })
+
+      await act(async () => {
+        MockRequestWS.instances[0].onmessage?.({
+          data: JSON.stringify({ type: 'comment_added', comment_id: 'c-live' }),
+        })
+      })
+
+      expect(await screen.findByText(/实时同步的新评论：已完成走查！/)).toBeInTheDocument()
+    } finally {
+      useAuthStore.setState({ accessToken: null })
+      vi.unstubAllGlobals()
+    }
   })
 })

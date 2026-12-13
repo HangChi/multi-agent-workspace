@@ -203,7 +203,7 @@ async def update_provider(
 ) -> LlmProvider:
     provider = await db.get(LlmProvider, provider_id)
     if provider is None:
-        raise_for_missing("tool")
+        raise_for_missing("llm_provider")
     changes = payload.model_dump(exclude_unset=True)
     if changes.get("name"):
         await _ensure_name_unique(db, changes["name"], exclude_id=provider.id)
@@ -236,7 +236,7 @@ async def update_provider(
 async def delete_provider(db: AsyncSession, *, provider_id: str) -> LlmProvider:
     provider = await db.get(LlmProvider, provider_id)
     if provider is None:
-        raise_for_missing("tool")
+        raise_for_missing("llm_provider")
     await db.delete(provider)
     await db.flush()
     return provider
@@ -341,7 +341,7 @@ async def probe_provider_instance(
 async def probe_provider(db: AsyncSession, *, provider_id: str) -> dict[str, Any]:
     provider = await db.get(LlmProvider, provider_id)
     if provider is None:
-        raise_for_missing("tool")
+        raise_for_missing("llm_provider")
     result = await probe_provider_instance(provider)
     await db.flush()
     return result

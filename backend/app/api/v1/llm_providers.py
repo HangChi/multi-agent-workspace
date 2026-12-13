@@ -7,7 +7,7 @@
 from fastapi import APIRouter, status
 from sqlalchemy import select
 
-from app.api.deps import DB, AdminUser, CurrentUser
+from app.api.deps import DB, AdminUser, CurrentUser, ResourceId
 from app.core.audit import write_audit
 from app.models.llm_provider import LlmProvider
 from app.schemas.llm_provider import (
@@ -80,7 +80,7 @@ async def create_llm_provider(payload: LlmProviderCreate, admin: AdminUser, db: 
 
 @router.patch("/{provider_id}", response_model=LlmProviderOut)
 async def update_llm_provider(
-    provider_id: str, payload: LlmProviderUpdate, admin: AdminUser, db: DB
+    provider_id: ResourceId, payload: LlmProviderUpdate, admin: AdminUser, db: DB
 ):
     provider = await llm_provider_service.update_provider(
         db, provider_id=provider_id, payload=payload
@@ -104,7 +104,7 @@ async def update_llm_provider(
 
 
 @router.delete("/{provider_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_llm_provider(provider_id: str, admin: AdminUser, db: DB):
+async def delete_llm_provider(provider_id: ResourceId, admin: AdminUser, db: DB):
     removed = await llm_provider_service.delete_provider(db, provider_id=provider_id)
     await write_audit(
         db,
@@ -119,7 +119,7 @@ async def delete_llm_provider(provider_id: str, admin: AdminUser, db: DB):
 
 
 @router.post("/{provider_id}/probe", response_model=LlmProviderProbeOut)
-async def probe_llm_provider(provider_id: str, admin: AdminUser, db: DB):
+async def probe_llm_provider(provider_id: ResourceId, admin: AdminUser, db: DB):
     result = await llm_provider_service.probe_provider(db, provider_id=provider_id)
     await write_audit(
         db,

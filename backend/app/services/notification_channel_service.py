@@ -310,6 +310,41 @@ class DeliveryOutcome:
     MISSING = "missing"
 
 
+def extract_im_logical_error(kind: str, raw_body: bytes) -> str | None:
+    """解析飞书 / 企微 / 钉钉在 HTTP 200 下通过 JSON 业务码返回的投递拒绝原因。
+
+    三家企业 IM 机器人在签名不匹配、关键词未命中、token 失效时普遍返回 HTTP 200
+    并携带非零 `code` / `StatusCode` / `errcode`；若不识别会导致「测试成功但群里没收到」。
+    """
+    if kind not in {"feishu", "wecom", "dingtalk"} or not raw_body:
+        return None
+    try:
+        data = json.loads(raw_body.decode("utf-8", errors="replace"))
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    for code_key, msg_keys in (
+        ("errcode", ("errmsg", "msg", "message")),
+        ("code", ("msg", "errmsg", "message")),
+        ("StatusCode", ("StatusMessage", "msg")),
+    ):
+        raw_code = data.get(code_key)
+        if (
+            isinstance(raw_code, int)
+            and not isinstance(raw_code, bool)
+            and raw_code != 0
+        ):
+            detail = ""
+            for mk in msg_keys:
+                val = data.get(mk)
+                if isinstance(val, str) and val.strip():
+                    detail = f": {val.strip()[:120]}"
+                    break
+            return f"IM 平台拒绝 ({code_key}={raw_code}){detail}"
+    return None
+
+
 async def attempt_delivery(
     db: AsyncSession,
     delivery_id: str,
@@ -385,17 +420,21 @@ async def attempt_delivery(
         )
         status_code = resp.status_code
         if 200 <= status_code < 300:
-            delivery.status = DELIVERY_SUCCEEDED
-            delivery.last_error = None
-            logger.info(
-                "notification_delivered",
-                delivery_id=delivery.id,
-                channel_id=channel.id,
-                status_code=status_code,
-            )
-            return DeliveryOutcome.SUCCEEDED, 0
-        # 摘要不含响应体（可能含对方敏感信息），只留状态码
-        error = f"HTTP {status_code}"
+            im_error = extract_im_logical_error(channel.kind, resp.content)
+            if im_error is None:
+                delivery.status = DELIVERY_SUCCEEDED
+                delivery.last_error = None
+                logger.info(
+                    "notification_delivered",
+                    delivery_id=delivery.id,
+                    channel_id=channel.id,
+                    status_code=status_code,
+                )
+                return DeliveryOutcome.SUCCEEDED, 0
+            error = im_error
+        else:
+            # 摘要不含响应体（可能含对方敏感信息），只留状态码
+            error = f"HTTP {status_code}"
     except httpx.TimeoutException:
         error = "请求超时"
     except httpx.HTTPError as exc:
@@ -480,11 +519,16 @@ async def send_test(
                 "X-AW-Signature": sign(channel.secret, timestamp, body),
             },
         )
-        ok = 200 <= resp.status_code < 300
+        im_error = (
+            extract_im_logical_error(channel.kind, resp.content)
+            if 200 <= resp.status_code < 300
+            else None
+        )
+        ok = 200 <= resp.status_code < 300 and im_error is None
         return {
             "ok": ok,
             "status_code": resp.status_code,
-            "error": None if ok else f"HTTP {resp.status_code}",
+            "error": None if ok else (im_error or f"HTTP {resp.status_code}"),
         }
     except httpx.TimeoutException:
         return {"ok": False, "status_code": None, "error": "请求超时"}

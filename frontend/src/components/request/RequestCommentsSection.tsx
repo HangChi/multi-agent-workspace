@@ -7,7 +7,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 
 import { extractError } from '../../api/client'
 import {
@@ -16,6 +16,7 @@ import {
   fetchRequestComments,
   fetchUserOptions,
 } from '../../api/endpoints'
+import { RequestSocketEvent, useRequestSocket } from '../../hooks/useRequestSocket'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { ErrorBanner } from '../ui/ErrorBanner'
@@ -62,6 +63,16 @@ export function RequestCommentsSection({
     queryKey: ['requestComments', requestId],
     queryFn: () => fetchRequestComments(requestId),
   })
+
+  const handleSocketEvent = useCallback(
+    (evt: RequestSocketEvent) => {
+      if (evt.type === 'comment_added' || evt.type === 'comment_deleted') {
+        void qc.invalidateQueries({ queryKey: ['requestComments', requestId] })
+      }
+    },
+    [qc, requestId]
+  )
+  useRequestSocket(requestId, handleSocketEvent)
 
   const { data: userOptions } = useQuery({
     queryKey: ['userOptions'],

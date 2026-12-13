@@ -635,3 +635,11 @@ async def delete_request_comment(
         strict=True,
     )
     await db.commit()
+    await _publish_request_event(
+        request_id,
+        {
+            "type": "comment_deleted",
+            "comment_id": comment_id,
+            "actor_id": user.id,
+        },
+    )

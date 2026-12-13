@@ -198,3 +198,28 @@ def test_parse_billing_month_window_and_assemble_rows() -> None:
 
     with pytest.raises(AppError):
         stats_service.parse_billing_month("2026-13")
+
+
+@pytest.mark.asyncio
+async def test_missing_llm_provider_raises_standard_404() -> None:
+    """不存在的供应商 ID 在 update / delete / probe 时均应抛出标准 404（模型供应商不存在），而非 KeyError 500。"""
+    from app.schemas.llm_provider import LlmProviderUpdate
+
+    class _EmptyDB:
+        async def get(self, _model: Any, _pk: str) -> None:
+            return None
+
+    empty_db: Any = _EmptyDB()
+    for call in (
+        lambda: llm_provider_service.update_provider(
+            empty_db, provider_id="missing-id", payload=LlmProviderUpdate(enabled=False)
+        ),
+        lambda: llm_provider_service.delete_provider(
+            empty_db, provider_id="missing-id"
+        ),
+        lambda: llm_provider_service.probe_provider(empty_db, provider_id="missing-id"),
+    ):
+        with pytest.raises(AppError) as exc_info:
+            await call()
+        assert exc_info.value.status_code == 404
+        assert exc_info.value.message == "模型供应商不存在"
