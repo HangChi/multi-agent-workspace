@@ -28,6 +28,7 @@ from app.core.audit import (
 )
 from app.core.events import publish_request_event
 from app.models.schedule import Schedule
+from app.schemas.comment import CommentCreate, CommentList, CommentOut
 from app.schemas.dependency import DependencyEdgeList, DependencyEdgeOut
 from app.schemas.request import (
     AssignOut,
@@ -49,6 +50,7 @@ from app.services import (
     dependency_graph_service,
     dependency_service,
     dispatch_service,
+    request_comment_service,
     request_service,
 )
 
@@ -555,3 +557,81 @@ async def assign_request(
     await assignment_service.dispatch_assigned(runs, strategy=strategy)
 
     return AssignOut(run_id=parent_run_id, status="queued")
+
+
+# ---------------------------------------------------------------- 034 #9：需求评论讨论流与 @同事
+
+
+@router.get("/{request_id}/comments", response_model=CommentList)
+async def list_request_comments(
+    request_id: ResourceId, _m: MemberUser, user: CurrentUser, db: DB
+):
+    """需求评论列表（按时间正序；创建者、接收人或所属项目参与者可见）。"""
+    items = await request_comment_service.list_comments(
+        db, request_id=request_id, user_id=user.id
+    )
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/{request_id}/comments", response_model=CommentOut, status_code=201)
+async def create_request_comment(
+    request_id: ResourceId,
+    payload: CommentCreate,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+):
+    """发表需求评论，并向正文中 `@同事` 发送实时站内与外部卡片通知。"""
+    created = await request_comment_service.create_comment(
+        db,
+        request_id=request_id,
+        author=user,
+        body=payload.body,
+        explicit_mentioned_ids=payload.mentioned_user_ids,
+    )
+    await write_audit(
+        db,
+        user_id=user.id,
+        action="request_comment_create",
+        target_type="request",
+        target_id=request_id,
+        detail={
+            "comment_id": created["id"],
+            "mentions": len(created["mentioned_user_ids"]),
+        },
+        strict=True,
+    )
+    await db.commit()
+    await _publish_request_event(
+        request_id,
+        {
+            "type": "comment_added",
+            "comment_id": created["id"],
+            "author_id": user.id,
+        },
+    )
+    return created
+
+
+@router.delete("/{request_id}/comments/{comment_id}", status_code=204)
+async def delete_request_comment(
+    request_id: ResourceId,
+    comment_id: ResourceId,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+):
+    """删除评论（仅评论作者、需求创建者或管理员可删）。"""
+    await request_comment_service.delete_comment(
+        db, request_id=request_id, comment_id=comment_id, user=user
+    )
+    await write_audit(
+        db,
+        user_id=user.id,
+        action="request_comment_delete",
+        target_type="request",
+        target_id=request_id,
+        detail={"comment_id": comment_id},
+        strict=True,
+    )
+    await db.commit()

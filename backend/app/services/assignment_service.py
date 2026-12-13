@@ -38,7 +38,7 @@ from app.orchestrator.strategies import (
 )
 from app.services import agent_service, dependency_service, project_member_service
 from app.services.external_invocation_service import snapshot_external_grants
-from app.services.quota_service import assert_user_quota
+from app.services.quota_service import assert_scoped_budgets, assert_user_quota
 from app.services.request_service import get_request
 from app.services.tool_service import enabled_tool_specs, reconcile_agent_grants
 
@@ -214,6 +214,7 @@ async def assign(
     # 需求创建者（research R-03 / FR-009 / SC-005 双边断言）。
     # 前置校验：不建 Run、需求状态保持不变（可重试）
     await assert_user_quota(db, request.owner_id)
+    await assert_scoped_budgets(db, request.owner_id, request.project_id)
 
     # 2. 幂等校验（FR-012）
     if request.status not in _ASSIGNABLE_STATUSES:

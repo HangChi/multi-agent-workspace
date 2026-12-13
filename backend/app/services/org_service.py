@@ -115,6 +115,8 @@ async def update_department(
     assign_scope: str | None = None,
     invite_quota: int | None = None,
     set_invite_quota: bool = False,
+    monthly_budget_cents: int | None = None,
+    set_monthly_budget: bool = False,
 ) -> Department:
     """改名 / 改分派范围。**不支持换上级**（见模块 docstring）。"""
     dept = await db.get(Department, department_id)
@@ -138,6 +140,8 @@ async def update_department(
     # （PATCH 的语义：不传 = 不改）
     if set_invite_quota:
         dept.invite_quota = invite_quota
+    if set_monthly_budget:
+        dept.monthly_budget_cents = monthly_budget_cents
     await db.flush()
     return dept
 

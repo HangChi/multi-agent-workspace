@@ -51,7 +51,11 @@ from app.orchestrator.runner import (
     ReActRunner,
 )
 from app.orchestrator.state_machine import RunStatus, transition
-from app.services import artifact_service, project_context_service
+from app.services import (
+    artifact_service,
+    llm_provider_service,
+    project_context_service,
+)
 from app.services.artifact_service import (
     LoadedAttachment,
     LoadedUpstreamArtifact,
@@ -61,7 +65,11 @@ from app.services.external_invocation_service import (
     build_external_executors,
     ensure_external_snapshots,
 )
-from app.services.quota_service import QuotaExceeded, assert_user_quota
+from app.services.quota_service import (
+    QuotaExceeded,
+    assert_scoped_budgets,
+    assert_user_quota,
+)
 from app.services.request_service import settle_request_status
 from app.services.tool_service import (
     enabled_tool_specs,
@@ -159,13 +167,17 @@ def _build_runner(
     on_sandbox_result=None,
     on_external_started=None,
     external_executors: dict[str, Any] | None = None,
+    llm_base_url: str | None = None,
+    llm_api_key: str | None = None,
 ) -> ReActRunner:
     """按 Agent 配置构造 runner；无 Agent（组父 Run）用默认配置。"""
     if agent is not None:
         executors = build_executors(tool_names or [], abort_check=abort_check)
         executors.update(external_executors or {})
         return ReActRunner(
-            llm=LiteLLMClient(model=agent.model),
+            llm=LiteLLMClient(
+                model=agent.model, base_url=llm_base_url, api_key=llm_api_key
+            ),
             executors=executors,
             max_steps=agent.max_steps,
             timeout_seconds=agent.max_run_seconds,
@@ -1263,12 +1275,25 @@ async def _execute(
         await db.flush()
         await db.commit()
 
+    resolved_base_url: str | None = None
+    resolved_api_key: str | None = None
+    if agent is not None:
+        (
+            resolved_base_url,
+            resolved_api_key,
+        ) = await llm_provider_service.resolve_llm_credentials(db, agent.model)
+    runner_extra: dict[str, Any] = {}
+    if resolved_base_url or resolved_api_key:
+        runner_extra["llm_base_url"] = resolved_base_url
+        runner_extra["llm_api_key"] = resolved_api_key
+
     runner = _build_runner(
         run,
         agent,
         tool_names=tool_names,
         external_executors=external_executors,
         on_external_started=publish_external_started,
+        **runner_extra,
     )
 
     async def authorize_tool(name: str) -> bool:
@@ -1530,7 +1555,7 @@ def execute_run(self, run_id: str) -> str:
 
     async def _main() -> str:
         async with SessionLocal() as db:
-            run, agent, _, last_seq = await _load_context(db, run_id)
+            run, agent, req_row, last_seq = await _load_context(db, run_id)
             if run.status == "cancelled":
                 return "cancelled"
             # 006 三道防线的第二道（FR-011）：终态后延迟的重试消息到点时丢弃。
@@ -1557,11 +1582,18 @@ def execute_run(self, run_id: str) -> str:
             # 已入队任务不因配额变化回滚（软约束），但防止越过配额执行。
             try:
                 await assert_user_quota(db, run.owner_id)
-            except QuotaExceeded:
+                await assert_scoped_budgets(
+                    db, run.owner_id, getattr(req_row, "project_id", None)
+                )
+            except QuotaExceeded as quota_exc:
                 # settle=True：需求已分配给本 Run，拒绝执行也必须把它收口成 failed，
                 # 否则需求会永久停在 running 等一个永远不会完成的任务。
                 await _fail_run(
-                    db, run, "月配额已用尽，任务被拒绝执行", settle=True, emit_to=run_id
+                    db,
+                    run,
+                    quota_exc.message or "月配额已用尽，任务被拒绝执行",
+                    settle=True,
+                    emit_to=run_id,
                 )
                 return "failed"
             await _execute(db, run, agent, last_seq_hint=last_seq)

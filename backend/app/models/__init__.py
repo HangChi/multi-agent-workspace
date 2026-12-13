@@ -21,12 +21,14 @@ from app.models.group import AgentGroup
 from app.models.group_member import GroupMember
 from app.models.invite_code import InviteCode
 from app.models.invite_request import InviteRequest
+from app.models.llm_provider import LlmProvider
 from app.models.notification import Notification
 from app.models.notification_channel import NotificationChannel, NotificationDelivery
 from app.models.project import Project
 from app.models.project_knowledge import ProjectKnowledgeDoc
 from app.models.project_member import ProjectMember
 from app.models.request import Request
+from app.models.request_comment import RequestComment
 from app.models.request_dependency import RequestDependency
 from app.models.request_dispatch import RequestDispatch
 from app.models.run import Run
@@ -54,6 +56,7 @@ __all__ = [
     "GroupMember",
     "InviteCode",
     "InviteRequest",
+    "LlmProvider",
     "MarketplaceListing",
     "Notification",
     "NotificationChannel",
@@ -62,6 +65,7 @@ __all__ = [
     "ProjectKnowledgeDoc",
     "ProjectMember",
     "Request",
+    "RequestComment",
     "RequestDependency",
     "RequestDispatch",
     "Run",

@@ -21,3 +21,38 @@ export async function fetchStatsOverview(): Promise<StatsOverview> {
   const { data } = await apiClient.get<StatsOverview>('/stats/overview')
   return data
 }
+
+export interface BillingBucket {
+  id: string | null
+  name: string
+  budget_cents: number | null
+  run_count: number
+  cost_cents: number
+  cost_micros: number
+}
+
+export interface BillingModelBucket {
+  model: string
+  run_count: number
+  cost_cents: number
+  cost_micros: number
+}
+
+export interface BillingReport {
+  month: string
+  scope: 'global' | 'personal'
+  total_runs: number
+  total_cost_cents: number
+  total_cost_micros: number
+  by_project: BillingBucket[]
+  by_department: BillingBucket[]
+  by_model: BillingModelBucket[]
+}
+
+/** 月度多维成本配额与账单报表（034 #11）。 */
+export async function fetchBillingReport(month?: string): Promise<BillingReport> {
+  const { data } = await apiClient.get<BillingReport>('/stats/billing', {
+    params: month ? { month } : undefined,
+  })
+  return data
+}

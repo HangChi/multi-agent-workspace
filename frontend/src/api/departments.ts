@@ -12,6 +12,7 @@ export interface Department {
   path: string
   depth: number
   assign_scope: AssignScope
+  monthly_budget_cents?: number | null
   member_count: number
   created_at: string
 }
@@ -38,7 +39,7 @@ export async function createDepartment(payload: {
 
 export async function updateDepartment(
   id: string,
-  payload: { name?: string; assign_scope?: AssignScope }
+  payload: { name?: string; assign_scope?: AssignScope; monthly_budget_cents?: number | null }
 ): Promise<Department> {
   const { data } = await apiClient.patch<Department>(`/departments/${id}`, payload)
   return data

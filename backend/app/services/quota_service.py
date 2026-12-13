@@ -19,7 +19,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import AppError
 from app.core.config import settings
+from app.models.department import Department
+from app.models.project import Project
+from app.models.request import Request
 from app.models.run import Run
+from app.models.user import User
 
 logger = structlog.get_logger(__name__)
 
@@ -37,12 +41,30 @@ def _month_start_utc() -> datetime:
 class QuotaExceeded(AppError):
     """月配额已用尽：映射 429 RATE_LIMITED（对齐 errors.py 错误码表）。"""
 
-    def __init__(self, usage_cents: int, quota_cents: int):
+    def __init__(
+        self, usage_cents: int, quota_cents: int, *, message: str | None = None
+    ):
         self.usage_cents = usage_cents
         self.quota_cents = quota_cents
         super().__init__(
             "RATE_LIMITED",
-            f"月配额已用尽（本月已用 {usage_cents} 分 / 上限 {quota_cents} 分），请下月再试或联系管理员",
+            message
+            or f"月配额已用尽（本月已用 {usage_cents} 分 / 上限 {quota_cents} 分），请下月再试或联系管理员",
+        )
+
+
+class ScopedBudgetExceeded(QuotaExceeded):
+    """部门或项目月度预算耗尽（034 #11）：同样映射 429 RATE_LIMITED。"""
+
+    def __init__(self, *, scope_label: str, usage_cents: int, budget_cents: int):
+        self.scope_label = scope_label
+        super().__init__(
+            usage_cents,
+            budget_cents,
+            message=(
+                f"{scope_label}本月成本配额已用尽"
+                f"（已用 {usage_cents} 分 / 预算 {budget_cents} 分），请联系负责人调整预算"
+            ),
         )
 
 
@@ -96,3 +118,115 @@ async def assert_user_quota(db: AsyncSession, owner_id: str) -> None:
         quota_cents=MONTHLY_QUOTA_CENTS,
     )
     assert_quota_available(usage, MONTHLY_QUOTA_CENTS)
+
+
+def _effective_micros_expr():
+    return case(
+        (func.coalesce(Run.cost_micros, 0) > 0, Run.cost_micros),
+        else_=func.coalesce(Run.cost_cents, 0) * 1_000_000,
+    )
+
+
+async def get_department_subtree_month_usage(db: AsyncSession, dept_path: str) -> int:
+    """统计某部门及其所有下级子部门成员在当月产生的有效成本（分）。"""
+    effective_micros = _effective_micros_expr()
+    stmt = (
+        select(func.coalesce(func.sum(effective_micros), 0))
+        .select_from(Run)
+        .join(User, User.id == Run.owner_id)
+        .join(Department, Department.id == User.department_id)
+        .where(
+            Department.path.like(f"{dept_path}%"),
+            Run.created_at >= _month_start_utc(),
+            Run.status != "cancelled",
+        )
+    )
+    total_micros = int((await db.execute(stmt)).scalar_one() or 0)
+    return round(total_micros / 1_000_000)
+
+
+async def get_project_month_usage(db: AsyncSession, project_id: str) -> int:
+    """统计某项目名下需求在当月产生的有效成本（分）。"""
+    effective_micros = _effective_micros_expr()
+    stmt = (
+        select(func.coalesce(func.sum(effective_micros), 0))
+        .select_from(Run)
+        .join(Request, Request.id == Run.request_id)
+        .where(
+            Request.project_id == project_id,
+            Run.created_at >= _month_start_utc(),
+            Run.status != "cancelled",
+        )
+    )
+    total_micros = int((await db.execute(stmt)).scalar_one() or 0)
+    return round(total_micros / 1_000_000)
+
+
+async def _assert_department_budget(db: AsyncSession, owner_id: str) -> None:
+    """校验用户所属部门（及设有月度预算的上级部门）是否超支。"""
+    user = await db.get(User, owner_id)
+    if user is None or not getattr(user, "department_id", None):
+        return
+    dept = await db.get(Department, user.department_id)
+    if dept is None:
+        return
+    ancestor_ids = [seg for seg in (dept.path or "").split("/") if seg]
+    if not ancestor_ids:
+        return
+    ancestors = list(
+        (
+            await db.execute(
+                select(Department)
+                .where(
+                    Department.id.in_(ancestor_ids),
+                    Department.monthly_budget_cents.is_not(None),
+                )
+                .order_by(Department.depth.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for anc in ancestors:
+        budget = anc.monthly_budget_cents
+        if budget is None:
+            continue
+        usage = await get_department_subtree_month_usage(db, anc.path)
+        if usage >= budget:
+            raise ScopedBudgetExceeded(
+                scope_label=f"部门「{anc.name}」",
+                usage_cents=usage,
+                budget_cents=budget,
+            )
+
+
+async def _assert_project_budget(db: AsyncSession, project_id: str | None) -> None:
+    """校验需求归属项目的月度预算是否超支。"""
+    if not project_id:
+        return
+    project = await db.get(Project, project_id)
+    if project is None or project.monthly_budget_cents is None:
+        return
+    usage = await get_project_month_usage(db, project_id)
+    if usage >= project.monthly_budget_cents:
+        raise ScopedBudgetExceeded(
+            scope_label=f"项目「{project.name}」",
+            usage_cents=usage,
+            budget_cents=project.monthly_budget_cents,
+        )
+
+
+async def assert_scoped_budgets(
+    db: AsyncSession, owner_id: str, project_id: str | None = None
+) -> None:
+    """校验部门与项目维度的月度成本预算（034 #11）。"""
+    await _assert_department_budget(db, owner_id)
+    await _assert_project_budget(db, project_id)
+
+
+async def assert_execution_quotas(
+    db: AsyncSession, owner_id: str, project_id: str | None = None
+) -> None:
+    """统一校验：个人月配额 + 部门子树月预算 + 项目月预算。"""
+    await assert_user_quota(db, owner_id)
+    await assert_scoped_budgets(db, owner_id, project_id)

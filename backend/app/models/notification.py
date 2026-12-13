@@ -57,6 +57,8 @@ class Notification(Base):
             # 027：邀请码申请审批结果（只发申请人）
             "invite_request_approved",
             "invite_request_rejected",
+            # 034：需求评论中 @提及同事
+            "request_comment_mentioned",
             name="notification_type",
         ),
         nullable=False,

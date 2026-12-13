@@ -32,6 +32,9 @@ export function ProjectContextDialog({
   const qc = useQueryClient()
   const toast = useToast()
   const [instructions, setInstructions] = useState(project.instructions ?? '')
+  const [budgetYuan, setBudgetYuan] = useState(
+    project.monthly_budget_cents != null ? String(project.monthly_budget_cents / 100) : ''
+  )
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -42,10 +45,23 @@ export function ProjectContextDialog({
   })
 
   const saveInstructions = useMutation({
-    mutationFn: () => updateProject(project.id, { instructions }),
+    mutationFn: () => {
+      const trimmedBudget = budgetYuan.trim()
+      const parsedBudget =
+        trimmedBudget === '' ? null : Math.max(0, Math.round(Number(trimmedBudget) * 100))
+      const initialBudget = project.monthly_budget_cents ?? null
+      return updateProject(project.id, {
+        instructions,
+        ...(parsedBudget !== initialBudget &&
+        (parsedBudget === null || Number.isFinite(parsedBudget))
+          ? { monthly_budget_cents: parsedBudget }
+          : {}),
+      })
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['projects'] })
-      toast.success('项目指令已保存，之后的运行将自动带上')
+      void qc.invalidateQueries({ queryKey: ['stats', 'billing'] })
+      toast.success('项目指令与预算配置已保存')
     },
     onError: (err) => setError(extractError(err)),
   })
@@ -81,7 +97,17 @@ export function ProjectContextDialog({
       <div className="space-y-5">
         {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
 
-        <div>
+        <div className="space-y-3">
+          <Input
+            label="项目月度成本预算（元，留空为不限）"
+            type="number"
+            min="0"
+            step="1"
+            value={budgetYuan}
+            onChange={(e) => setBudgetYuan(e.target.value)}
+            disabled={!canEdit}
+            placeholder="如 200（即每月上限 ¥200.00，超额自动熔断）"
+          />
           <Textarea
             label="项目共享指令"
             value={instructions}

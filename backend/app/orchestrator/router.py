@@ -17,10 +17,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.config import settings
 from app.executors.llm import LiteLLMClient, LLMClientError
 from app.models.agent import Agent
 from app.models.group import AgentGroup
 from app.models.group_member import GroupMember
+from app.services import llm_provider_service
 
 logger = structlog.get_logger(__name__)
 
@@ -100,7 +102,13 @@ async def route(
     if len(members) == 1:
         return RoutingDecision(agent=members[0], reason="组内仅一个可用成员，无需路由")
 
-    client = llm or LiteLLMClient()
+    if llm is not None:
+        client = llm
+    else:
+        base_url, api_key = await llm_provider_service.resolve_llm_credentials(
+            db, settings.llm_model
+        )
+        client = LiteLLMClient(base_url=base_url, api_key=api_key)
     messages = [
         {"role": "system", "content": _ROUTER_SYSTEM_PROMPT},
         {

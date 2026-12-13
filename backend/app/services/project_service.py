@@ -202,6 +202,7 @@ async def create_project(
         owner_id=user_id,
         name=payload.name,
         description=payload.description,
+        monthly_budget_cents=payload.monthly_budget_cents,
     )
     db.add(project)
     await db.flush()
@@ -230,6 +231,8 @@ async def update_project(
     if "instructions" in data:  # 033：共享指令，可显式置空
         text = (data["instructions"] or "").strip()
         project.instructions = text or None
+    if "monthly_budget_cents" in data:  # 034：项目月度预算，显式 null = 不限
+        project.monthly_budget_cents = data["monthly_budget_cents"]
     if data.get("status"):
         if data["status"] not in ("active", "archived"):
             raise AppError("INVALID_INPUT", "status 仅支持 active/archived")

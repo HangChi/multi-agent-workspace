@@ -1,0 +1,367 @@
+"""多模型供应商管理、连通性探针与动态健康路由服务（034 #10）。"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.errors import AppError
+from app.api.messages import raise_for_missing
+from app.core.config import settings
+from app.core.net_guard import (
+    NetGuardError,
+    is_metadata_address,
+    normalize_http_url,
+    resolve_hosts,
+)
+from app.core.secrets import CredentialCipher, EncryptedCredential
+from app.models.llm_provider import LlmProvider
+from app.schemas.llm_provider import LlmProviderCreate, LlmProviderUpdate
+
+_PROBE_TIMEOUT_S = 8.0
+
+PRESET_MODELS: tuple[str, ...] = (
+    "Deepseek-V4.1-Flash",
+    "DeepSeek-V4-Pro-0813",
+    "GLM-5.3",
+    "Kimi-K3",
+    "qwen-flash",
+    "doubao-seed-2.0-pro",
+)
+
+
+def _cipher() -> CredentialCipher:
+    return CredentialCipher(settings.mcp_credential_key)
+
+
+def mask_api_key(raw: str) -> str:
+    """将 API Key 脱敏为前缀 + 末 4 位（绝不回显中间明文）。"""
+    trimmed = raw.strip()
+    if len(trimmed) <= 6:
+        return "****"
+    prefix = "sk-" if trimmed.startswith("sk-") else trimmed[:2]
+    return f"{prefix}****{trimmed[-4:]}"
+
+
+def encrypt_api_key(raw: str) -> EncryptedCredential:
+    return _cipher().encrypt(raw.strip())
+
+
+def decrypt_api_key(ciphertext: str, key_version: str = "v1") -> str:
+    return _cipher().decrypt(
+        EncryptedCredential(ciphertext=ciphertext, key_version=key_version)
+    )
+
+
+async def _target_url_error(url: str) -> str | None:
+    """拦截云元数据地址（169.254.169.254 等）；允许公网与企业自建内网推理网关。"""
+    host = urlparse(url).hostname or ""
+    if not host:
+        return "缺少有效主机名"
+    try:
+        ips = await resolve_hosts(host)
+    except NetGuardError as exc:
+        return str(exc)
+    if any(is_metadata_address(ip) for ip in ips):
+        return "禁止指向云元数据地址"
+    return None
+
+
+async def validate_provider_base_url(raw_url: str) -> str:
+    try:
+        normalized = normalize_http_url(raw_url).rstrip("/")
+    except NetGuardError as exc:
+        raise AppError("INVALID_INPUT", f"供应商地址不合法：{exc}") from exc
+    err = await _target_url_error(normalized)
+    if err:
+        raise AppError("INVALID_INPUT", f"供应商地址不允许使用：{err}")
+    return normalized
+
+
+def select_provider_from_list(
+    providers: Sequence[LlmProvider], model: str
+) -> LlmProvider | None:
+    """按模型精确/不区分大小写匹配启用供应商，健康（非 unhealthy）与 priority 数字小者优先；未命中回退默认供应商。"""
+    enabled = [p for p in providers if p.enabled]
+    if not enabled:
+        return None
+
+    clean_target = (model or "").split("/", 1)[-1].strip().lower()
+    matched: list[LlmProvider] = []
+    for p in enabled:
+        declared = {
+            str(m).split("/", 1)[-1].strip().lower()
+            for m in (p.models or [])
+            if str(m).strip()
+        }
+        if clean_target and clean_target in declared:
+            matched.append(p)
+
+    def _sort_key(p: LlmProvider) -> tuple[int, int, str]:
+        unhealthy_penalty = 1 if p.last_probe_status == "unhealthy" else 0
+        return (unhealthy_penalty, int(p.priority or 100), p.name or "")
+
+    if matched:
+        matched.sort(key=_sort_key)
+        return matched[0]
+
+    defaults = [p for p in enabled if p.is_default]
+    if defaults:
+        defaults.sort(key=_sort_key)
+        return defaults[0]
+    return None
+
+
+async def resolve_llm_credentials(
+    db: AsyncSession | Any, model: str
+) -> tuple[str | None, str | None]:
+    """为指定模型解析动态供应商 `(base_url, api_key)`；无配置或测试桩环境回退 `(None, None)` 使用全局 env。"""
+    execute_fn = getattr(db, "execute", None)
+    if not callable(execute_fn):
+        return None, None
+    try:
+        res = await execute_fn(
+            select(LlmProvider)
+            .where(LlmProvider.enabled.is_(True))
+            .order_by(LlmProvider.priority.asc(), LlmProvider.created_at.asc())
+        )
+        scalars_fn = getattr(res, "scalars", None)
+        if not callable(scalars_fn):
+            return None, None
+        rows = list(scalars_fn().all())
+    except Exception:  # noqa: BLE001 - 轻量单测假 DB 不含 llm_providers 时平滑回退全局配置
+        return None, None
+
+    chosen = select_provider_from_list(rows, model)
+    if chosen is None:
+        return None, None
+    try:
+        api_key = decrypt_api_key(chosen.api_key_ciphertext, chosen.key_version)
+    except ValueError:
+        return None, None
+    return chosen.base_url, api_key
+
+
+async def list_providers(db: AsyncSession) -> list[LlmProvider]:
+    return list(
+        (
+            await db.execute(
+                select(LlmProvider).order_by(
+                    LlmProvider.priority.asc(), LlmProvider.created_at.asc()
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+async def _ensure_name_unique(
+    db: AsyncSession, name: str, *, exclude_id: str | None = None
+) -> None:
+    stmt = select(LlmProvider.id).where(LlmProvider.name == name)
+    if exclude_id:
+        stmt = stmt.where(LlmProvider.id != exclude_id)
+    if (await db.execute(stmt)).scalar_one_or_none() is not None:
+        raise AppError("CONFLICT", f"模型供应商「{name}」已存在")
+
+
+async def create_provider(
+    db: AsyncSession, *, user_id: str, payload: LlmProviderCreate
+) -> LlmProvider:
+    await _ensure_name_unique(db, payload.name)
+    base_url = await validate_provider_base_url(payload.base_url)
+    encrypted = encrypt_api_key(payload.api_key)
+    if payload.is_default:
+        await db.execute(update(LlmProvider).values(is_default=False))
+    provider = LlmProvider(
+        name=payload.name,
+        base_url=base_url,
+        api_key_ciphertext=encrypted.ciphertext,
+        key_version=encrypted.key_version,
+        api_key_masked=mask_api_key(payload.api_key),
+        models=payload.models,
+        is_default=payload.is_default,
+        enabled=payload.enabled,
+        priority=payload.priority,
+        created_by=user_id,
+    )
+    db.add(provider)
+    await db.flush()
+    return provider
+
+
+async def update_provider(
+    db: AsyncSession, *, provider_id: str, payload: LlmProviderUpdate
+) -> LlmProvider:
+    provider = await db.get(LlmProvider, provider_id)
+    if provider is None:
+        raise_for_missing("tool")
+    changes = payload.model_dump(exclude_unset=True)
+    if changes.get("name"):
+        await _ensure_name_unique(db, changes["name"], exclude_id=provider.id)
+        provider.name = changes["name"]
+    if changes.get("base_url"):
+        provider.base_url = await validate_provider_base_url(changes["base_url"])
+    if changes.get("api_key"):
+        encrypted = encrypt_api_key(changes["api_key"])
+        provider.api_key_ciphertext = encrypted.ciphertext
+        provider.key_version = encrypted.key_version
+        provider.api_key_masked = mask_api_key(changes["api_key"])
+    if "models" in changes and changes["models"] is not None:
+        provider.models = changes["models"]
+    if "enabled" in changes and changes["enabled"] is not None:
+        provider.enabled = bool(changes["enabled"])
+    if "priority" in changes and changes["priority"] is not None:
+        provider.priority = int(changes["priority"])
+    if "is_default" in changes and changes["is_default"] is not None:
+        if changes["is_default"]:
+            await db.execute(
+                update(LlmProvider)
+                .where(LlmProvider.id != provider.id)
+                .values(is_default=False)
+            )
+        provider.is_default = bool(changes["is_default"])
+    await db.flush()
+    return provider
+
+
+async def delete_provider(db: AsyncSession, *, provider_id: str) -> LlmProvider:
+    provider = await db.get(LlmProvider, provider_id)
+    if provider is None:
+        raise_for_missing("tool")
+    await db.delete(provider)
+    await db.flush()
+    return provider
+
+
+async def probe_provider_instance(
+    provider: LlmProvider, *, client: httpx.AsyncClient | None = None
+) -> dict[str, Any]:
+    """对单个供应商实例执行连通性探针（优先 GET /models，404/405 时回退 1-token chat/completions）。"""
+    err = await _target_url_error(provider.base_url)
+    now = datetime.now(UTC)
+    if err:
+        provider.last_probe_status = "unhealthy"
+        provider.last_probe_latency_ms = None
+        provider.last_probe_error = f"地址安全校验拒绝：{err}"[:500]
+        provider.last_probed_at = now
+        return {
+            "ok": False,
+            "status": "unhealthy",
+            "latency_ms": None,
+            "discovered_models": [],
+            "error": provider.last_probe_error,
+        }
+
+    try:
+        api_key = decrypt_api_key(provider.api_key_ciphertext, provider.key_version)
+    except ValueError:
+        provider.last_probe_status = "unhealthy"
+        provider.last_probe_error = "供应商密钥解密失败，请重新写入 API Key"
+        provider.last_probed_at = now
+        return {
+            "ok": False,
+            "status": "unhealthy",
+            "latency_ms": None,
+            "discovered_models": [],
+            "error": provider.last_probe_error,
+        }
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Accept": "application/json",
+        "User-Agent": "AgentWorkbench-LLMProbe/1.0",
+    }
+    base = provider.base_url.rstrip("/")
+    owns_client = client is None
+    if client is None:
+        client = httpx.AsyncClient(timeout=_PROBE_TIMEOUT_S, follow_redirects=False)
+
+    started = time.monotonic()
+    discovered: list[str] = []
+    probe_error: str | None = None
+    ok = False
+    try:
+        resp = await client.get(f"{base}/models", headers=headers)
+        if resp.status_code in {404, 405} and provider.models:
+            # 部分兼容网关未暴露 /models，回退对首个声明模型发 1-token 最小探针
+            resp = await client.post(
+                f"{base}/chat/completions",
+                headers=headers,
+                json={
+                    "model": provider.models[0],
+                    "messages": [{"role": "user", "content": "ping"}],
+                    "max_tokens": 1,
+                },
+            )
+        if 200 <= resp.status_code < 300:
+            ok = True
+            try:
+                payload = resp.json()
+                if isinstance(payload, dict) and isinstance(payload.get("data"), list):
+                    discovered = [
+                        str(item["id"])
+                        for item in payload["data"]
+                        if isinstance(item, dict) and item.get("id")
+                    ][:50]
+            except ValueError:
+                discovered = []
+        else:
+            probe_error = f"HTTP {resp.status_code}"
+    except httpx.TimeoutException:
+        probe_error = "连通性探针请求超时（8s）"
+    except httpx.HTTPError as exc:
+        probe_error = f"{type(exc).__name__}: {exc}"[:200]
+    finally:
+        if owns_client:
+            await client.aclose()
+
+    latency_ms = int((time.monotonic() - started) * 1000)
+    provider.last_probe_status = "healthy" if ok else "unhealthy"
+    provider.last_probe_latency_ms = latency_ms
+    provider.last_probe_error = None if ok else (probe_error or "探针失败")[:500]
+    provider.last_probed_at = now
+    return {
+        "ok": ok,
+        "status": provider.last_probe_status,
+        "latency_ms": latency_ms,
+        "discovered_models": discovered,
+        "error": provider.last_probe_error,
+    }
+
+
+async def probe_provider(db: AsyncSession, *, provider_id: str) -> dict[str, Any]:
+    provider = await db.get(LlmProvider, provider_id)
+    if provider is None:
+        raise_for_missing("tool")
+    result = await probe_provider_instance(provider)
+    await db.flush()
+    return result
+
+
+async def list_available_models(db: AsyncSession) -> list[dict[str, Any]]:
+    """返回启用供应商声明的模型 + 系统预设模型去重合并清单（供 Agent 表单下拉选择）。"""
+    providers = [p for p in await list_providers(db) if p.enabled]
+    seen: set[str] = set()
+    items: list[dict[str, Any]] = []
+    for p in providers:
+        healthy = p.last_probe_status != "unhealthy"
+        for m in p.models or []:
+            name = str(m).strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            items.append({"model": name, "provider_name": p.name, "healthy": healthy})
+    for preset in PRESET_MODELS:
+        if preset not in seen:
+            seen.add(preset)
+            items.append({"model": preset, "provider_name": None, "healthy": True})
+    return items

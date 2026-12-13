@@ -38,6 +38,7 @@ const WorkflowCanvas = lazy(() =>
   import('../components/workflow/WorkflowCanvas').then((m) => ({ default: m.WorkflowCanvas }))
 )
 import { DependencySection } from '../components/request/DependencySection'
+import { RequestCommentsSection } from '../components/request/RequestCommentsSection'
 import { RejectModal } from '../components/board/RejectModal'
 import { AttachmentUploader } from '../components/request/AttachmentUploader'
 import { uploadAttachmentFile } from '../components/request/attachmentUpload'
@@ -1194,6 +1195,14 @@ export function BoardPage() {
                 }}
               />
             </div>
+
+            {/* 034 #9：需求卡片内评论讨论流与 @同事 */}
+            <RequestCommentsSection
+              requestId={currentDetail.id}
+              currentUserId={currentUser?.id ?? ''}
+              requestOwnerId={currentDetail.owner_id}
+              readOnly={currentUser?.role === 'viewer'}
+            />
           </div>
         </Modal>
       )}

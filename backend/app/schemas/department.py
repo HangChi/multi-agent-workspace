@@ -19,6 +19,8 @@ class DepartmentUpdate(BaseModel):
     assign_scope: Literal["all", "subtree", "self"] | None = None
     # 022：每月邀请名额上限（max_uses 之和）；显式传 null = 不限
     invite_quota: int | None = Field(default=None, ge=0, le=100000)
+    # 034：部门月度成本预算上限（人民币分）；显式传 null = 不限
+    monthly_budget_cents: int | None = Field(default=None, ge=0, le=1_000_000_000)
 
 
 class DepartmentOut(BaseModel):
@@ -32,6 +34,7 @@ class DepartmentOut(BaseModel):
     depth: int
     assign_scope: str
     invite_quota: int | None = None
+    monthly_budget_cents: int | None = None
     member_count: int = 0
     created_at: datetime
 

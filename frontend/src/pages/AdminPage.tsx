@@ -26,6 +26,7 @@ import {
   fetchExternalObservability,
 } from '../api/endpoints'
 import { extractError } from '../api/client'
+import { AdminLlmProviders } from '../components/admin/AdminLlmProviders'
 import { ExternalToolServers } from '../components/admin/ExternalToolServers'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
@@ -45,7 +46,7 @@ import { formatBytes } from '../utils/formatBytes'
 
 const PAGE_SIZE = 20
 
-type SecurityTab = 'audit' | 'mcp' | 'egress'
+type SecurityTab = 'audit' | 'mcp' | 'egress' | 'models'
 
 const TABS: {
   key: SecurityTab
@@ -71,10 +72,16 @@ const TABS: {
     icon: 'shield',
     description: '维护沙箱全局出站黑名单规则，并核查容器出站连接与直连 IP 记录。',
   },
+  {
+    key: 'models',
+    label: '模型供应商',
+    icon: 'sparkles',
+    description: '配置多模型供应商网关与加密密钥，执行连通性探针并按健康状态自动路由。',
+  },
 ]
 
 function parseTab(raw: string | null): SecurityTab {
-  if (raw === 'mcp' || raw === 'egress') return raw
+  if (raw === 'mcp' || raw === 'egress' || raw === 'models') return raw
   return 'audit'
 }
 
@@ -916,6 +923,8 @@ export function AdminPage() {
           </Card>
         </div>
       )}
+
+      {activeTab === 'models' && <AdminLlmProviders />}
     </Page>
   )
 }

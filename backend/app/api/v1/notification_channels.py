@@ -67,6 +67,7 @@ _EVENT_LABELS = {
     "project_ownership_received": "成为项目创建者",
     "invite_request_approved": "邀请码申请已通过",
     "invite_request_rejected": "邀请码申请未通过",
+    "request_comment_mentioned": "需求评论中 @ 了我",
 }
 
 

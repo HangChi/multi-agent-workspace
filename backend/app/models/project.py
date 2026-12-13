@@ -16,6 +16,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -46,6 +47,8 @@ class Project(Base):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 033：项目共享指令，执行该项目下需求时自动注入提示词
     instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 034：项目月度成本预算上限（人民币分；NULL = 不限）
+    monthly_budget_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # active 可被新建需求选中；archived 只拦新建，既有归属与全部链路照常（R-03）。
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="active", server_default="active"

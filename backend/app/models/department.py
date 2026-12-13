@@ -63,6 +63,8 @@ class Department(Base):
     # 022：每月可发放的邀请名额上限（max_uses 之和）。NULL = 不限。
     # 放在部门上而不是全局：招人预算是按部门的，全局配额只会让某个部门先到先得。
     invite_quota: Mapped[int | None] = mapped_column(nullable=True)
+    # 034：部门月度成本预算上限（人民币分，覆盖本部门及子部门成员用量；NULL = 不限）
+    monthly_budget_cents: Mapped[int | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

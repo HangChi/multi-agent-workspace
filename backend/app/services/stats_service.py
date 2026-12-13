@@ -12,9 +12,14 @@ from time import monotonic
 from sqlalchemy import case, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.errors import AppError
 from app.models.agent import Agent
+from app.models.department import Department
+from app.models.project import Project
+from app.models.request import Request
 from app.models.run import Run
 from app.models.sandbox_execution import SandboxExecution
+from app.models.user import User
 from app.orchestrator.state_machine import (
     ACTIVE_RUN_STATUSES,
     FAILED_RUN_STATUSES,
@@ -170,3 +175,159 @@ async def overview(db: AsyncSession, owner_id: str, *, cache: bool = False) -> d
     if use_cache:
         _store_snapshot(owner_id, now, snapshot)
     return snapshot
+
+
+def parse_billing_month(month: str | None = None) -> tuple[datetime, datetime, str]:
+    """解析 `YYYY-MM` 自然月窗口（UTC），返回 `(月初, 下月初, 'YYYY-MM')`。"""
+    if not month or not month.strip():
+        now = datetime.now(UTC)
+        year, mon = now.year, now.month
+    else:
+        raw = month.strip()
+        parts = raw.split("-")
+        if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+            raise AppError("INVALID_INPUT", "月份格式需为 YYYY-MM（例如 2026-12）")
+        year, mon = int(parts[0]), int(parts[1])
+        if year < 2020 or year > 2100 or mon < 1 or mon > 12:
+            raise AppError("INVALID_INPUT", "月份超出有效范围（01~12）")
+    start = datetime(year, mon, 1, 0, 0, 0, tzinfo=UTC)
+    next_start = (
+        datetime(year + 1, 1, 1, 0, 0, 0, tzinfo=UTC)
+        if mon == 12
+        else datetime(year, mon + 1, 1, 0, 0, 0, tzinfo=UTC)
+    )
+    return start, next_start, f"{year:04d}-{mon:02d}"
+
+
+async def billing_report(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    is_admin: bool,
+    month: str | None = None,
+) -> dict:
+    """多维成本配额与账单报表（034 #11）：按项目 / 部门 / 模型三维聚合。
+
+    - admin 返回全组织范围（`scope="global"`）；
+    - 普通成员返回本人名下有效运行聚合（`scope="personal"`）。
+    """
+    start, end, month_label = parse_billing_month(month)
+    effective_micros = case(
+        (func.coalesce(Run.cost_micros, 0) > 0, Run.cost_micros),
+        else_=func.coalesce(Run.cost_cents, 0) * 1_000_000,
+    )
+    base_filters = [
+        Run.created_at >= start,
+        Run.created_at < end,
+        Run.status != RunStatus.CANCELLED.value,
+    ]
+    if not is_admin:
+        base_filters.append(Run.owner_id == user_id)
+
+    # 1. 总体汇总
+    summary_row = (
+        await db.execute(
+            select(
+                func.count(Run.id).label("run_count"),
+                func.coalesce(func.sum(effective_micros), 0).label("total_micros"),
+            ).where(*base_filters)
+        )
+    ).one()
+    total_runs = int(summary_row.run_count or 0)
+    total_micros = int(summary_row.total_micros or 0)
+
+    # 2. 按项目聚合（含未归属项目）
+    proj_rows = (
+        await db.execute(
+            select(
+                Project.id.label("project_id"),
+                Project.name.label("project_name"),
+                Project.monthly_budget_cents.label("budget_cents"),
+                func.count(Run.id).label("run_count"),
+                func.coalesce(func.sum(effective_micros), 0).label("cost_micros"),
+            )
+            .select_from(Run)
+            .join(Request, Request.id == Run.request_id)
+            .outerjoin(Project, Project.id == Request.project_id)
+            .where(*base_filters)
+            .group_by(Project.id, Project.name, Project.monthly_budget_cents)
+            .order_by(func.coalesce(func.sum(effective_micros), 0).desc())
+        )
+    ).all()
+    by_project = [
+        {
+            "id": row.project_id,
+            "name": row.project_name or "未归属项目",
+            "budget_cents": row.budget_cents,
+            "run_count": int(row.run_count or 0),
+            "cost_micros": int(row.cost_micros or 0),
+            "cost_cents": round(int(row.cost_micros or 0) / 1_000_000),
+        }
+        for row in proj_rows
+    ]
+
+    # 3. 按部门聚合（含未归属部门）
+    dept_rows = (
+        await db.execute(
+            select(
+                Department.id.label("department_id"),
+                Department.name.label("department_name"),
+                Department.monthly_budget_cents.label("budget_cents"),
+                func.count(Run.id).label("run_count"),
+                func.coalesce(func.sum(effective_micros), 0).label("cost_micros"),
+            )
+            .select_from(Run)
+            .join(User, User.id == Run.owner_id)
+            .outerjoin(Department, Department.id == User.department_id)
+            .where(*base_filters)
+            .group_by(Department.id, Department.name, Department.monthly_budget_cents)
+            .order_by(func.coalesce(func.sum(effective_micros), 0).desc())
+        )
+    ).all()
+    by_department = [
+        {
+            "id": row.department_id,
+            "name": row.department_name or "未归属部门",
+            "budget_cents": row.budget_cents,
+            "run_count": int(row.run_count or 0),
+            "cost_micros": int(row.cost_micros or 0),
+            "cost_cents": round(int(row.cost_micros or 0) / 1_000_000),
+        }
+        for row in dept_rows
+    ]
+
+    # 4. 按模型聚合（通过 Run.assignee_id 关联 Agent.model；组父 Run 记为协作组汇总）
+    model_rows = (
+        await db.execute(
+            select(
+                Agent.model.label("model_name"),
+                func.count(Run.id).label("run_count"),
+                func.coalesce(func.sum(effective_micros), 0).label("cost_micros"),
+            )
+            .select_from(Run)
+            .outerjoin(Agent, Agent.id == Run.assignee_id)
+            .where(*base_filters)
+            .group_by(Agent.model)
+            .order_by(func.coalesce(func.sum(effective_micros), 0).desc())
+        )
+    ).all()
+    by_model = [
+        {
+            "model": row.model_name or "编排路由/其他",
+            "run_count": int(row.run_count or 0),
+            "cost_micros": int(row.cost_micros or 0),
+            "cost_cents": round(int(row.cost_micros or 0) / 1_000_000),
+        }
+        for row in model_rows
+    ]
+
+    return {
+        "month": month_label,
+        "scope": "global" if is_admin else "personal",
+        "total_runs": total_runs,
+        "total_cost_micros": total_micros,
+        "total_cost_cents": round(total_micros / 1_000_000),
+        "by_project": by_project,
+        "by_department": by_department,
+        "by_model": by_model,
+    }

@@ -26,6 +26,7 @@ class ProjectCreate(BaseModel):
     # 1..100 与 Agent/组名同纪律；去空白后非空
     name: str = Field(min_length=1, max_length=100)
     description: str | None = Field(default=None, max_length=2000)
+    monthly_budget_cents: int | None = Field(default=None, ge=0, le=1_000_000_000)
 
     _normalize_name = field_validator("name")(_strip_name)
 
@@ -38,6 +39,8 @@ class ProjectUpdate(BaseModel):
     status: str | None = Field(default=None, pattern="^(active|archived)$")
     # 033：项目共享指令（仅 owner 可改，可显式置空）
     instructions: str | None = Field(default=None, max_length=8000)
+    # 034：项目月度成本预算（人民币分；显式传 null = 不限）
+    monthly_budget_cents: int | None = Field(default=None, ge=0, le=1_000_000_000)
 
     _normalize_name = field_validator("name")(_strip_name)
 
@@ -50,6 +53,7 @@ class ProjectOut(BaseModel):
     name: str
     description: str | None = None
     instructions: str | None = None
+    monthly_budget_cents: int | None = None
     status: str
     # 该项目下、当前调用人可见范围内的需求数（我创建的 + 分派给我的）
     request_count: int = 0

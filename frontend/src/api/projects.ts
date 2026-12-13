@@ -10,6 +10,8 @@ export interface Project {
   description: string | null
   /** 033：项目共享指令，执行该项目下需求时自动注入 */
   instructions?: string | null
+  /** 034：项目月度成本预算（人民币分；null = 不限） */
+  monthly_budget_cents?: number | null
   status: 'active' | 'archived'
   /** 该项目下、当前用户可见范围内的需求数（我创建的 + 分派给我的） */
   request_count: number
@@ -22,12 +24,14 @@ export interface Project {
 export interface ProjectCreateRequest {
   name: string
   description?: string | null
+  monthly_budget_cents?: number | null
 }
 
 export interface ProjectUpdateRequest {
   name?: string
   description?: string | null
   instructions?: string | null
+  monthly_budget_cents?: number | null
   status?: 'active' | 'archived'
 }
 

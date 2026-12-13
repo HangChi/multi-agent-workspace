@@ -107,6 +107,22 @@ export function OrganizationPage() {
     onError: (err) => setError(extractError(err)),
   })
 
+  const budgetMut = useMutation({
+    mutationFn: ({
+      id,
+      monthly_budget_cents,
+    }: {
+      id: string
+      monthly_budget_cents: number | null
+    }) => updateDepartment(id, { monthly_budget_cents }),
+    onSuccess: () => {
+      toast.success('已更新部门月度成本预算')
+      void qc.invalidateQueries({ queryKey: ['stats', 'billing'] })
+      invalidate()
+    },
+    onError: (err) => setError(extractError(err)),
+  })
+
   const removeMut = useMutation({
     mutationFn: (id: string) => deleteDepartment(id),
     onSuccess: () => {
@@ -237,12 +253,38 @@ export function OrganizationPage() {
                         {SCOPE_LABEL[dept.assign_scope]}
                       </Badge>
                       <span className="text-xs text-ink-faint">{dept.member_count} 人</span>
+                      {dept.monthly_budget_cents != null && (
+                        <Badge tone="amber">
+                          月预算 ¥{(dept.monthly_budget_cents / 100).toFixed(0)}
+                        </Badge>
+                      )}
                     </span>
                   )}
                 </span>
 
                 {editingId !== dept.id && (
                   <span className="flex shrink-0 items-center gap-1">
+                    <input
+                      type="number"
+                      min="0"
+                      step="10"
+                      defaultValue={
+                        dept.monthly_budget_cents != null
+                          ? String(Math.round(dept.monthly_budget_cents / 100))
+                          : ''
+                      }
+                      placeholder="月预算(元)"
+                      aria-label={`${dept.name} 的月度预算（元）`}
+                      title="输入月度成本预算（元），失焦自动保存，清空表示不限"
+                      onBlur={(e) => {
+                        const raw = e.target.value.trim()
+                        const next = raw === '' ? null : Math.max(0, Math.round(Number(raw) * 100))
+                        if (next !== (dept.monthly_budget_cents ?? null)) {
+                          budgetMut.mutate({ id: dept.id, monthly_budget_cents: next })
+                        }
+                      }}
+                      className="h-8 w-24 rounded-lg border border-line-strong bg-surface px-2 font-mono text-xs text-ink outline-none focus:border-brand-600"
+                    />
                     <Select
                       value={dept.assign_scope}
                       onChange={(e) =>

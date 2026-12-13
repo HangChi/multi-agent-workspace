@@ -79,6 +79,8 @@ async def update_department(
         assign_scope=payload.assign_scope,
         invite_quota=payload.invite_quota,
         set_invite_quota="invite_quota" in payload.model_fields_set,
+        monthly_budget_cents=payload.monthly_budget_cents,
+        set_monthly_budget="monthly_budget_cents" in payload.model_fields_set,
     )
     await db.commit()
     return _out(dept)

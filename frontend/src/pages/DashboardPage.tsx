@@ -13,6 +13,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
 import { fetchStatsOverview } from '../api/endpoints'
+import { BillingReportSection } from '../components/stats/BillingReportSection'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Card, CardHeader, IconTile } from '../components/ui/Card'
@@ -528,6 +529,8 @@ export function DashboardPage() {
           />
         </div>
       </div>
+
+      <BillingReportSection />
     </Page>
   )
 }

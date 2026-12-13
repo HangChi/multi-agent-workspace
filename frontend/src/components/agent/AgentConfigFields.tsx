@@ -13,8 +13,10 @@
  * 提交栏（两个表单的按钮文案与粘性行为不同）。
  */
 
+import { useQuery } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 
+import { fetchAvailableModels } from '../../api/endpoints'
 import { Button } from '../ui/Button'
 import { ErrorBanner } from '../ui/ErrorBanner'
 import { Icon } from '../ui/Icons'
@@ -63,6 +65,17 @@ export function AgentConfigFields({
     isError: toolsError,
     refetch: refetchTools,
   } = useToolsCatalog()
+
+  const { data: dynamicModels } = useQuery({
+    queryKey: ['availableLlmModels'],
+    queryFn: fetchAvailableModels,
+    staleTime: 60_000,
+    retry: false,
+  })
+  const mergedModels =
+    dynamicModels && dynamicModels.length > 0
+      ? Array.from(new Set([...dynamicModels.map((item) => item.model), ...MODELS]))
+      : MODELS
 
   const toggleTool = (tool: string) => {
     const removing = values.tools.includes(tool)
@@ -119,10 +132,13 @@ export function AgentConfigFields({
             它不在 MODELS 里时受控 select 会显示成空白。把当前值补到第一项，
             让用户至少看到「它现在是什么」，再决定要不要改。
           */}
-          {(MODELS.includes(values.model) ? MODELS : [values.model, ...MODELS]).map((m) => (
+          {(mergedModels.includes(values.model)
+            ? mergedModels
+            : [values.model, ...mergedModels]
+          ).map((m) => (
             <option key={m} value={m}>
               {m}
-              {MODELS.includes(m) ? '' : '（不在预设列表）'}
+              {mergedModels.includes(m) ? '' : '（不在预设列表）'}
             </option>
           ))}
         </Select>
