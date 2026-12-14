@@ -450,3 +450,149 @@ async def test_s06_revoke_all_refresh_tokens_clears_grace_tokens_without_full_sc
     # 3) 对无任何活跃 token 的用户调用撤销时，默认绝不回退全库 SCAN
     assert await token_store.revoke_all_refresh_tokens("u-never-logged-in") == 0
     assert scan_called is False
+
+
+# ---------- F-05：画布工作流原子建组与单事务拓扑替换 ----------
+
+
+async def test_f05_create_group_with_initial_members_and_atomic_replace_topology(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F-05：create_group 支持一次性写入初始成员（校验不过绝不写入半成品空组），replace_topology 单事务完成成员重排与旧组解散。"""
+    from app.api.errors import AppError
+    from app.models.agent import Agent
+    from app.models.group import AgentGroup
+    from app.models.group_member import GroupMember
+    from app.schemas.group import GroupCreate, GroupTopologyUpdate, RoutingStrategy
+    from app.services import agent_service, group_service
+
+    agents_by_id = {
+        "a-1": Agent(
+            id="a-1",
+            owner_id="u-1",
+            name="Analyzer",
+            system_prompt="p",
+            model="gpt-4o",
+            status="active",
+        ),
+        "a-2": Agent(
+            id="a-2",
+            owner_id="u-1",
+            name="Writer",
+            system_prompt="p",
+            model="gpt-4o",
+            status="active",
+        ),
+        "a-3": Agent(
+            id="a-3",
+            owner_id="u-1",
+            name="Reviewer",
+            system_prompt="p",
+            model="gpt-4o",
+            status="active",
+        ),
+        "a-archived": Agent(
+            id="a-archived",
+            owner_id="u-1",
+            name="Old",
+            system_prompt="p",
+            model="gpt-4o",
+            status="archived",
+        ),
+    }
+
+    async def _fake_get_agent(_db: Any, agent_id: str, _user_id: str) -> Agent:
+        return agents_by_id[agent_id]
+
+    monkeypatch.setattr(agent_service, "get_agent", _fake_get_agent)
+
+    added: list[Any] = []
+    deleted: list[Any] = []
+    existing_members: list[GroupMember] = []
+
+    class _FakeDB:
+        def add(self, obj: Any) -> None:
+            if isinstance(obj, AgentGroup) and not obj.id:
+                obj.id = (
+                    f"grp-{len([x for x in added if isinstance(x, AgentGroup)]) + 1}"
+                )
+            added.append(obj)
+
+        async def flush(self) -> None:
+            return None
+
+        async def delete(self, obj: Any) -> None:
+            deleted.append(obj)
+
+        async def execute(self, _stmt: Any) -> Any:
+            return SimpleNamespace(
+                scalars=lambda: SimpleNamespace(all=lambda: list(existing_members))
+            )
+
+    db = _FakeDB()
+
+    # 1) 含归档 Agent 时前置拒绝，不往 session add 任何孤儿 AgentGroup
+    with pytest.raises(AppError) as exc_info:
+        await group_service.create_group(
+            db,  # type: ignore[arg-type]
+            user_id="u-1",
+            payload=GroupCreate(
+                name="Bad Pipe",
+                routing_strategy=RoutingStrategy.PIPELINE,
+                member_agent_ids=["a-1", "a-archived"],
+            ),
+        )
+    assert exc_info.value.code == "INVALID_INPUT"
+    assert added == []
+
+    # 2) 合法两节点串联流单次调用同时写入 AgentGroup + 2 个 1-based GroupMember
+    grp = await group_service.create_group(
+        db,  # type: ignore[arg-type]
+        user_id="u-1",
+        payload=GroupCreate(
+            name="Analyzer -> Writer",
+            routing_strategy=RoutingStrategy.PIPELINE,
+            member_agent_ids=["a-1", "a-2"],
+        ),
+    )
+    created_members = [x for x in added if isinstance(x, GroupMember)]
+    assert grp.id == "grp-1"
+    assert [(m.agent_id, m.position) for m in created_members] == [
+        ("a-1", 1),
+        ("a-2", 2),
+    ]
+
+    # 3) replace_topology 单事务完成策略升级、成员前置插入与被合并旧组删除
+    old_group = AgentGroup(
+        id="grp-old",
+        owner_id="u-1",
+        name="Old Pipe",
+        routing_strategy="pipeline",
+        status="active",
+    )
+    existing_members.extend(created_members)
+
+    async def _fake_get_group(_db: Any, gid: str, _uid: str) -> AgentGroup:
+        return old_group if gid == "grp-old" else grp
+
+    monkeypatch.setattr(group_service, "get_group", _fake_get_group)
+
+    added.clear()
+    updated = await group_service.replace_topology(
+        db,  # type: ignore[arg-type]
+        group_id="grp-1",
+        user_id="u-1",
+        payload=GroupTopologyUpdate(
+            routing_strategy=RoutingStrategy.MAP_REDUCE,
+            member_agent_ids=["a-3", "a-1", "a-2"],
+            dissolve_group_id="grp-old",
+        ),
+    )
+    assert updated.routing_strategy == "map_reduce"
+    assert old_group in deleted
+    all_members = existing_members + [x for x in added if isinstance(x, GroupMember)]
+    assert sorted((m.position, m.agent_id) for m in all_members) == [
+        (1, "a-3"),
+        (2, "a-1"),
+        (3, "a-2"),
+    ]

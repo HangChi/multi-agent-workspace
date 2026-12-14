@@ -46,7 +46,14 @@ export function AgentForm({ initial, onSubmit, onCancel, submitting, error, erro
     approval_tools: initial?.approval_tools ?? [],
   })
   const [touched, setTouched] = useState(false)
+  const [touchedFields, setTouchedFields] = useState<
+    Partial<Record<'name' | 'system_prompt', boolean>>
+  >({})
   const formRef = useRef<HTMLFormElement>(null)
+
+  const markFieldTouched = (field: 'name' | 'system_prompt') => {
+    setTouchedFields((prev) => (prev[field] ? prev : { ...prev, [field]: true }))
+  }
 
   const set = <K extends keyof AgentConfigValues>(key: K, value: AgentConfigValues[K]) => {
     setValues((v) => ({ ...v, [key]: value }))
@@ -84,7 +91,6 @@ export function AgentForm({ initial, onSubmit, onCancel, submitting, error, erro
       }}
       className="space-y-5"
       noValidate
-      onBlur={() => setTouched(true)}
       // ⌘/Ctrl+Enter 快捷提交：8000 字提示词不用拖回底部找按钮
       onKeyDown={(e) => {
         if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
@@ -98,6 +104,8 @@ export function AgentForm({ initial, onSubmit, onCancel, submitting, error, erro
         values={values}
         set={set}
         touched={touched}
+        touchedFields={touchedFields}
+        onBlurField={markFieldTouched}
         error={error}
         errorField={errorField}
         nameLabel="名称"

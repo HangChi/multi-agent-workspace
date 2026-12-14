@@ -23,6 +23,7 @@ from app.schemas.group import (
     GroupMemberOut,
     GroupMemberReorder,
     GroupOut,
+    GroupTopologyUpdate,
     GroupUpdate,
     GroupWithMembers,
 )
@@ -71,20 +72,72 @@ async def list_groups(
 
 @router.post("", response_model=GroupWithMembers, status_code=201)
 async def create_group(payload: GroupCreate, _m: MemberUser, user: CurrentUser, db: DB):
-    """创建组（routing_strategy 默认 fan_out）。"""
+    """创建组（routing_strategy 默认 fan_out；可选原子写入初始成员）。"""
     group = await group_service.create_group(db, user_id=user.id, payload=payload)
-    await db.refresh(group)
+    if payload.member_agent_ids:
+        group = await group_service.get_group(db, group_id=group.id, user_id=user.id)
+        members = list(group.members)
+    else:
+        await db.refresh(group)
+        members = []
     await write_audit(
         db,
         user_id=user.id,
         action="group_create",
         target_type="group",
         target_id=group.id,
-        detail={"name": group.name, "routing_strategy": group.routing_strategy},
+        detail={
+            "name": group.name,
+            "routing_strategy": group.routing_strategy,
+            **({"member_agent_ids": [m.agent_id for m in members]} if members else {}),
+        },
         strict=True,
     )
     await db.commit()
-    return _to_with_members(group, [])
+    return _to_with_members(group, members)
+
+
+@router.put("/{group_id}/topology", response_model=GroupWithMembers)
+async def replace_group_topology(
+    group_id: ResourceId,
+    payload: GroupTopologyUpdate,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+):
+    """画布工作流原子拓扑更新：单事务内切换路由策略、替换有序成员并可选解散被合并的旧组。"""
+    group = await group_service.replace_topology(
+        db, group_id=group_id, user_id=user.id, payload=payload
+    )
+    await write_audit(
+        db,
+        user_id=user.id,
+        action="group_member_change",
+        target_type="group",
+        target_id=group_id,
+        detail={
+            "op": "replace_topology",
+            "routing_strategy": group.routing_strategy,
+            "member_agent_ids": payload.member_agent_ids,
+            **(
+                {"dissolve_group_id": payload.dissolve_group_id}
+                if payload.dissolve_group_id
+                else {}
+            ),
+        },
+        strict=True,
+    )
+    if payload.dissolve_group_id:
+        await write_audit(
+            db,
+            user_id=user.id,
+            action="group_delete",
+            target_type="group",
+            target_id=payload.dissolve_group_id,
+            strict=True,
+        )
+    await db.commit()
+    return _to_with_members(group, list(group.members))
 
 
 @router.patch("/{group_id}", response_model=GroupOut)

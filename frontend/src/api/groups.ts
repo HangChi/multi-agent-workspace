@@ -26,6 +26,13 @@ export interface GroupCreateRequest {
   name: string
   description?: string | null
   routing_strategy?: RoutingStrategy
+  member_agent_ids?: string[]
+}
+
+export interface GroupTopologyUpdateRequest {
+  routing_strategy?: RoutingStrategy
+  member_agent_ids: string[]
+  dissolve_group_id?: string | null
 }
 
 export interface GroupList {
@@ -90,6 +97,15 @@ export async function reorderGroupMembers(
   positions: { agent_id: string; position: number }[]
 ): Promise<Group> {
   const { data } = await apiClient.patch<Group>(`/groups/${groupId}/members`, { positions })
+  return data
+}
+
+/** 单事务原子更新工作流拓扑（策略切换 + 有序成员整体替换 + 可选解散被合并的旧组）。 */
+export async function replaceGroupTopology(
+  groupId: string,
+  payload: GroupTopologyUpdateRequest
+): Promise<Group> {
+  const { data } = await apiClient.put<Group>(`/groups/${groupId}/topology`, payload)
   return data
 }
 

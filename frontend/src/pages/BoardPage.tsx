@@ -7,12 +7,8 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { extractError } from '../api/client'
 import { dictKeys } from '../api/queryKeys'
 import {
-  addGroupMember,
-  Agent,
   cancelRun,
-  createGroup,
   createRequest,
-  deleteGroup,
   fetchAgents,
   fetchGroups,
   fetchRequest,
@@ -21,13 +17,10 @@ import {
   fetchRuns,
   fetchUserOptions,
   openDownloadUrl,
-  removeGroupMember,
-  reorderGroupMembers,
   replyRun,
   resolveAttachmentDownloadUrl,
   retryRun,
   RoutingStrategy,
-  updateGroup,
   WorkRequest,
 } from '../api/endpoints'
 import { AssignModal, AssignTarget } from '../components/board/AssignModal'
@@ -53,6 +46,7 @@ import { Modal } from '../components/ui/Modal'
 import { Page } from '../components/ui/Page'
 import { useToast } from '../components/ui/useToast'
 import { cn } from '../components/ui/cn'
+import { useWorkflowGraphMutations } from '../hooks/useWorkflowGraphMutations'
 import { useAcceptRequest, useAssignRequest, useRejectRequest } from '../hooks/useRequests'
 import { useAuthStore } from '../stores/authStore'
 import { useBoardStore } from '../stores/boardStore'
@@ -429,238 +423,16 @@ export function BoardPage() {
     [qc, toast]
   )
 
-  const handleLinkNodes = useCallback(
-    async (source: { kind: 'agent' | 'control'; id: string }, toAgent: Agent) => {
-      setError(null)
-      const list = groups?.items ?? []
-      try {
-        // 1. 控制节点（并行 ⑃ / 路由 ◇ / 汇聚 ⊕）连向单 Agent 节点
-        if (source.kind === 'control') {
-          const ctrl = list.find((g) => g.id === source.id)
-          if (!ctrl) return
-          if (ctrl.members.some((m) => m.agent_id === toAgent.id)) {
-            toast.info(`「${toAgent.name}」已连接在此控制节点下游`)
-            return
-          }
-          const maxPos = ctrl.members.reduce((max, m) => Math.max(max, m.position), 0)
-          if (ctrl.routing_strategy === 'map_reduce' && ctrl.members.length >= 2) {
-            // 已存在汇聚节点时，从控制块拉出的新连线作为新增并行 Map 分支插入到汇聚节点之前
-            const sorted = [...ctrl.members].sort((a, b) => a.position - b.position)
-            const mappers = sorted.slice(0, -1)
-            const reducer = sorted[sorted.length - 1]
-            await addGroupMember(ctrl.id, {
-              agent_id: toAgent.id,
-              position: maxPos + 1,
-            })
-            await reorderGroupMembers(ctrl.id, [
-              ...mappers.map((m, idx) => ({ agent_id: m.agent_id, position: idx + 1 })),
-              { agent_id: toAgent.id, position: mappers.length + 1 },
-              { agent_id: reducer.agent_id, position: mappers.length + 2 },
-            ])
-            await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
-            toast.success(`已新增并行分支「${ctrl.name} → ${toAgent.name}」`)
-            return
-          }
-          await addGroupMember(ctrl.id, {
-            agent_id: toAgent.id,
-            position: maxPos + 1,
-          })
-          await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
-          toast.success(`已连接分支「${ctrl.name} → ${toAgent.name}」`)
-          return
-        }
-
-        // 2. 单 Agent 节点连向另一单 Agent 节点
-        const fromAgent = (agents?.items ?? []).find((a) => a.id === source.id)
-        if (!fromAgent || fromAgent.id === toAgent.id) return
-
-        // 2.0 若源 Agent 是某个 Map-Reduce 控制块的分支，或某个 >=2 分支并行组的成员 → 自动绑定/升级为汇聚节点（分—合闭环！）
-        const pendingMr = list.find(
-          (g) =>
-            g.routing_strategy === 'map_reduce' &&
-            g.members.some((m) => m.agent_id === fromAgent.id) &&
-            !g.members.some((m) => m.agent_id === toAgent.id)
-        )
-        if (pendingMr) {
-          const maxPos = pendingMr.members.reduce((max, m) => Math.max(max, m.position), 0)
-          await addGroupMember(pendingMr.id, { agent_id: toAgent.id, position: maxPos + 1 })
-          await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
-          toast.success(`已将「${toAgent.name}」设为「${pendingMr.name}」的汇聚节点`)
-          return
-        }
-
-        const upgradableFanOut = list.find(
-          (g) =>
-            g.routing_strategy === 'fan_out' &&
-            g.members.length >= 2 &&
-            g.members.some((m) => m.agent_id === fromAgent.id) &&
-            !g.members.some((m) => m.agent_id === toAgent.id)
-        )
-        if (upgradableFanOut) {
-          const maxPos = upgradableFanOut.members.reduce((max, m) => Math.max(max, m.position), 0)
-          await updateGroup(upgradableFanOut.id, { routing_strategy: 'map_reduce' })
-          await addGroupMember(upgradableFanOut.id, {
-            agent_id: toAgent.id,
-            position: maxPos + 1,
-          })
-          await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
-          toast.success(
-            `已升级为并行汇聚工作流`,
-            `${upgradableFanOut.members.length} 路并行分支完成后将自动汇聚至「${toAgent.name}」`
-          )
-          return
-        }
-
-        const pipelines = list.filter((g) => g.routing_strategy === 'pipeline')
-        // 情况 A：fromAgent 已是某条串联流的末尾节点 → 直接向后追加（若 toAgent 是另一条串联流入口，则顺带合并两条链）
-        const tailPipe = pipelines.find((pg) => {
-          const sorted = [...pg.members].sort((a, b) => a.position - b.position)
-          return sorted.length > 0 && sorted[sorted.length - 1].agent_id === fromAgent.id
-        })
-        const headPipe = pipelines.find((pg) => {
-          const sorted = [...pg.members].sort((a, b) => a.position - b.position)
-          return sorted.length > 0 && sorted[0].agent_id === toAgent.id
-        })
-
-        if (tailPipe) {
-          if (tailPipe.members.some((m) => m.agent_id === toAgent.id)) {
-            toast.info('不能在同一条串联流中形成环路')
-            return
-          }
-          if (headPipe && headPipe.id !== tailPipe.id) {
-            const headSorted = [...headPipe.members].sort((a, b) => a.position - b.position)
-            let pos = tailPipe.members.length
-            for (const m of headSorted) {
-              if (!tailPipe.members.some((tm) => tm.agent_id === m.agent_id)) {
-                await addGroupMember(tailPipe.id, { agent_id: m.agent_id, position: pos })
-                pos += 1
-              }
-            }
-            await deleteGroup(headPipe.id)
-          } else {
-            await addGroupMember(tailPipe.id, {
-              agent_id: toAgent.id,
-              position: tailPipe.members.length,
-            })
-          }
-          await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
-          toast.success(`已串联节点「${fromAgent.name} → ${toAgent.name}」`)
-          return
-        }
-
-        // 情况 B：toAgent 是某条串联流的入口节点，且 fromAgent 尚未入链 → 插到最前面作为新入口
-        const fromInAnyPipe = pipelines.some((pg) =>
-          pg.members.some((m) => m.agent_id === fromAgent.id)
-        )
-        if (headPipe && !fromInAnyPipe) {
-          const headSorted = [...headPipe.members].sort((a, b) => a.position - b.position)
-          await addGroupMember(headPipe.id, {
-            agent_id: fromAgent.id,
-            position: headSorted.length,
-          })
-          await reorderGroupMembers(headPipe.id, [
-            { agent_id: fromAgent.id, position: 0 },
-            ...headSorted.map((m, idx) => ({ agent_id: m.agent_id, position: idx + 1 })),
-          ])
-          await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
-          toast.success(`已将「${fromAgent.name}」设为工作流新入口`)
-          return
-        }
-
-        // 情况 C：新建一条干净的两节点串联流
-        const baseName = `${fromAgent.name} → ${toAgent.name}`.slice(0, 52)
-        const uniqSuffix = list.some((g) => g.name === baseName) ? ` #${list.length + 1}` : ''
-        const created = await createGroup({
-          name: `${baseName}${uniqSuffix}`,
-          description: '画布节点连线工作流',
-          routing_strategy: 'pipeline',
-        })
-        await addGroupMember(created.id, { agent_id: fromAgent.id, position: 1 })
-        await addGroupMember(created.id, { agent_id: toAgent.id, position: 2 })
-        await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
-        toast.success(`已建立工作流连线「${fromAgent.name} → ${toAgent.name}」`)
-      } catch (e) {
-        setError(extractError(e))
-      }
-    },
-    [agents?.items, groups?.items, qc, toast]
-  )
-
-  const handleDisconnectEdge = useCallback(
-    async (groupId: string, targetAgentId: string) => {
-      setError(null)
-      try {
-        const grp = (groups?.items ?? []).find((g) => g.id === groupId)
-        if (!grp) return
-        if (grp.routing_strategy === 'pipeline' && grp.members.length <= 2) {
-          // 仅剩两个节点的串联边断开后，直接解散隐式串联组，两个 Agent 回归独立单节点
-          await deleteGroup(groupId)
-        } else if (grp.routing_strategy === 'map_reduce') {
-          const sorted = [...grp.members].sort((a, b) => a.position - b.position)
-          const isReducer =
-            sorted.length >= 2 && sorted[sorted.length - 1].agent_id === targetAgentId
-          await removeGroupMember(groupId, targetAgentId)
-          if (isReducer && sorted.length - 1 >= 2) {
-            // 断开汇聚节点后若仍保留多路并行分支，平滑退回 fan_out 保持可运行
-            await updateGroup(groupId, { routing_strategy: 'fan_out' })
-          }
-        } else {
-          await removeGroupMember(groupId, targetAgentId)
-        }
-        await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
-        toast.info('已断开工作流连线')
-      } catch (e) {
-        setError(extractError(e))
-      }
-    },
-    [groups?.items, qc, toast]
-  )
-
-  const handleCreateControlNode = useCallback(
-    async (strategy: 'fan_out' | 'router' | 'map_reduce') => {
-      setError(null)
-      try {
-        const existingCount = (groups?.items ?? []).filter(
-          (g) => g.routing_strategy === strategy
-        ).length
-        const title =
-          strategy === 'router'
-            ? `智能路由 #${existingCount + 1}`
-            : strategy === 'map_reduce'
-              ? `并行汇聚 #${existingCount + 1}`
-              : `并行分发 #${existingCount + 1}`
-        await createGroup({
-          name: title,
-          description: '画布控制节点',
-          routing_strategy: strategy,
-        })
-        await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
-        toast.success(
-          `已添加「${title}」节点`,
-          strategy === 'map_reduce'
-            ? '从右侧 ● 拉线连接并行分支，再从分支拉线到汇聚 Agent 形成分—合闭环'
-            : '从它的右侧 ● 拉线连向各个 Agent 即可建立分支'
-        )
-      } catch (e) {
-        setError(extractError(e))
-      }
-    },
-    [groups?.items, qc, toast]
-  )
-
-  const handleDeleteControlNode = useCallback(
-    async (groupId: string) => {
-      setError(null)
-      try {
-        await deleteGroup(groupId)
-        await qc.invalidateQueries({ queryKey: dictKeys.allGroups })
-        toast.info('已移除控制节点')
-      } catch (e) {
-        setError(extractError(e))
-      }
-    },
-    [qc, toast]
-  )
+  const {
+    handleLinkNodes,
+    handleDisconnectEdge,
+    handleCreateControlNode,
+    handleDeleteControlNode,
+  } = useWorkflowGraphMutations({
+    agents: agents?.items ?? [],
+    groups: groups?.items ?? [],
+    onError: setError,
+  })
 
   const { accept, isPending: accepting } = useAcceptRequest((err) => {
     if (err) setError(err)

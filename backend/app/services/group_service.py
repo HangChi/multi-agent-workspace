@@ -15,9 +15,10 @@ from sqlalchemy.orm import selectinload
 
 from app.api.errors import AppError
 from app.api.messages import raise_for_missing
+from app.models.agent import Agent
 from app.models.group import AgentGroup
 from app.models.group_member import GroupMember
-from app.schemas.group import GroupCreate, GroupUpdate
+from app.schemas.group import GroupCreate, GroupTopologyUpdate, GroupUpdate
 from app.services import agent_service
 
 
@@ -32,10 +33,36 @@ def _with_members() -> Any:
     return selectinload(AgentGroup.members).selectinload(GroupMember.agent)
 
 
+async def _validate_ordered_agents(
+    db: AsyncSession, *, user_id: str, agent_ids: list[str]
+) -> list[Agent]:
+    """校验有序成员列表：无重复、均存在且归属当前用户、均为 active。"""
+    seen: set[str] = set()
+    agents: list[Agent] = []
+    for raw_id in agent_ids:
+        aid = raw_id.strip()
+        if not aid:
+            raise AppError("INVALID_INPUT", "成员 Agent ID 不能为空")
+        if aid in seen:
+            raise AppError("CONFLICT", "该 Agent 已在组中")
+        seen.add(aid)
+        agent = await agent_service.get_agent(db, aid, user_id)
+        if agent.status != "active":
+            raise AppError("INVALID_INPUT", "归档 Agent 不可加入组")
+        agents.append(agent)
+    return agents
+
+
 async def create_group(
     db: AsyncSession, *, user_id: str, payload: GroupCreate
 ) -> AgentGroup:
-    """创建组（routing_strategy 默认 fan_out）。"""
+    """创建组（routing_strategy 默认 fan_out；可选单事务原子写入初始成员）。"""
+    initial_agents: list[Agent] = []
+    if payload.member_agent_ids:
+        initial_agents = await _validate_ordered_agents(
+            db, user_id=user_id, agent_ids=payload.member_agent_ids
+        )
+
     group = AgentGroup(
         owner_id=user_id,
         name=payload.name,
@@ -44,6 +71,13 @@ async def create_group(
     )
     db.add(group)
     await db.flush()
+
+    for idx, agent in enumerate(initial_agents, start=1):
+        member = GroupMember(group_id=group.id, agent_id=agent.id, position=idx)
+        member.agent = agent
+        db.add(member)
+    if initial_agents:
+        await db.flush()
     return group
 
 
@@ -236,6 +270,61 @@ async def reorder_members(
         member.position = target[member.agent_id]
     await db.flush()
     return members
+
+
+async def replace_topology(
+    db: AsyncSession,
+    *,
+    group_id: str,
+    user_id: str,
+    payload: GroupTopologyUpdate,
+) -> AgentGroup:
+    """单事务原子替换组的路由策略与有序成员列表，并可选解散被合并的旧组。"""
+    group = await get_group(db, group_id, user_id)
+    dissolve_group: AgentGroup | None = None
+    if payload.dissolve_group_id is not None:
+        if payload.dissolve_group_id == group_id:
+            raise AppError("INVALID_INPUT", "不能在拓扑合并中解散目标组自身")
+        dissolve_group = await get_group(db, payload.dissolve_group_id, user_id)
+
+    ordered_agents = await _validate_ordered_agents(
+        db, user_id=user_id, agent_ids=payload.member_agent_ids
+    )
+    if payload.routing_strategy is not None:
+        group.routing_strategy = payload.routing_strategy.value
+
+    existing = list(
+        (await db.execute(select(GroupMember).where(GroupMember.group_id == group.id)))
+        .scalars()
+        .all()
+    )
+    target_ids = {a.id for a in ordered_agents}
+    retained_by_id: dict[str, GroupMember] = {}
+    for member in existing:
+        if member.agent_id not in target_ids:
+            await db.delete(member)
+        else:
+            retained_by_id[member.agent_id] = member
+
+    # 先置临时负 position 释放 uq_group_position 唯一约束
+    for idx, member in enumerate(retained_by_id.values(), start=1):
+        member.position = -idx
+    await db.flush()
+
+    for pos, agent in enumerate(ordered_agents, start=1):
+        existing_member = retained_by_id.get(agent.id)
+        if existing_member is not None:
+            existing_member.position = pos
+        else:
+            new_member = GroupMember(group_id=group.id, agent_id=agent.id, position=pos)
+            new_member.agent = agent
+            db.add(new_member)
+
+    if dissolve_group is not None:
+        await db.delete(dissolve_group)
+
+    await db.flush()
+    return await get_group(db, group.id, user_id)
 
 
 async def delete_group(db: AsyncSession, *, group_id: str, user_id: str) -> None:

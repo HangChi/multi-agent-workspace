@@ -44,7 +44,14 @@ export function TemplateForm({
     ...initial,
   })
   const [touched, setTouched] = useState(false)
+  const [touchedFields, setTouchedFields] = useState<
+    Partial<Record<'name' | 'system_prompt', boolean>>
+  >({})
   const formRef = useRef<HTMLFormElement>(null)
+
+  const markFieldTouched = (field: 'name' | 'system_prompt') => {
+    setTouchedFields((prev) => (prev[field] ? prev : { ...prev, [field]: true }))
+  }
 
   const set = <K extends keyof TemplateFormValues>(key: K, value: TemplateFormValues[K]) => {
     setValues((v) => ({ ...v, [key]: value }))
@@ -80,7 +87,6 @@ export function TemplateForm({
       }}
       className="space-y-5"
       noValidate
-      onBlur={() => setTouched(true)}
       onKeyDown={(e) => {
         if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
           e.preventDefault()
@@ -93,6 +99,8 @@ export function TemplateForm({
         values={values}
         set={set}
         touched={touched}
+        touchedFields={touchedFields}
+        onBlurField={markFieldTouched}
         error={error}
         errorField={errorField}
         nameLabel="模板名称"

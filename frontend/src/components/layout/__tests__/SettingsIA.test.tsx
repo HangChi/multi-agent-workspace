@@ -57,8 +57,8 @@ vi.mock('../../../api/departments', async (importOriginal) => ({
   fetchDepartments: vi.fn().mockResolvedValue([]),
 }))
 
-function wrap(ui: React.ReactNode, initialEntry = '/settings/general') {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function wrap(ui: React.ReactNode, initialEntry = '/settings/general', client?: QueryClient) {
+  const qc = client ?? new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={qc}>
       <ToastProvider>
@@ -138,5 +138,19 @@ describe('Settings IA & deduplication', () => {
     await waitFor(() =>
       expect(screen.getByRole('heading', { name: '全局出站黑名单' })).toBeInTheDocument()
     )
+  })
+
+  it('invalidates model provider and external server React Query caches when clicking AdminPage refresh (F-05)', async () => {
+    authState.role = 'admin'
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries')
+    wrap(<AdminPage />, '/settings/admin', qc)
+
+    const refreshBtn = screen.getByRole('button', { name: '刷新' })
+    await waitFor(() => expect(refreshBtn).not.toBeDisabled())
+    fireEvent.click(refreshBtn)
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['llmProviders'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['external-tool-servers'] })
   })
 })

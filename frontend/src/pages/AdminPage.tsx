@@ -9,6 +9,7 @@
  */
 
 import { useEffect, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 
 import {
@@ -114,6 +115,7 @@ function actionTone(action: string): 'brand' | 'emerald' | 'amber' | 'rose' | 's
 }
 
 export function AdminPage() {
+  const qc = useQueryClient()
   const toast = useToast()
   const [searchParams, setSearchParams] = useSearchParams()
   const activeTab = parseTab(searchParams.get('tab'))
@@ -330,6 +332,14 @@ export function AdminPage() {
     (activeTab === 'egress' && egressLoading)
   const alertCount = observability?.alerts.length ?? 0
 
+  const handleRefresh = () => {
+    setReloadKey((k) => k + 1)
+    void qc.invalidateQueries({ queryKey: ['llmProviders'] })
+    void qc.invalidateQueries({ queryKey: ['availableLlmModels'] })
+    void qc.invalidateQueries({ queryKey: ['external-tool-servers'] })
+    void qc.invalidateQueries({ queryKey: ['marketplace-tools'] })
+  }
+
   return (
     <Page>
       <PageHeader
@@ -342,7 +352,7 @@ export function AdminPage() {
             size="sm"
             leftIcon="refresh"
             loading={busyRefreshing}
-            onClick={() => setReloadKey((k) => k + 1)}
+            onClick={handleRefresh}
           >
             刷新
           </Button>

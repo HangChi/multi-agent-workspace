@@ -23,11 +23,20 @@ class RoutingStrategy(str, Enum):
 
 
 class GroupCreate(BaseModel):
-    """创建组请求。"""
+    """创建组请求（可选传入有序初始成员 ID，单事务原子建组）。"""
 
     name: str = Field(min_length=1, max_length=100)
     description: str | None = None
     routing_strategy: RoutingStrategy = RoutingStrategy.FAN_OUT
+    member_agent_ids: list[str] | None = Field(default=None, max_length=50)
+
+
+class GroupTopologyUpdate(BaseModel):
+    """画布工作流原子拓扑变更请求：单事务完成策略更新、有序成员替换与旧串联组解散。"""
+
+    routing_strategy: RoutingStrategy | None = None
+    member_agent_ids: list[str] = Field(min_length=1, max_length=50)
+    dissolve_group_id: str | None = None
 
 
 class GroupUpdate(BaseModel):

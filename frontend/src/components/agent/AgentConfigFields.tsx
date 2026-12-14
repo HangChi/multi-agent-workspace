@@ -31,8 +31,11 @@ interface Props {
   idPrefix: string
   values: AgentConfigValues
   set: <K extends keyof AgentConfigValues>(key: K, value: AgentConfigValues[K]) => void
-  /** 是否已触发过校验（失焦/提交后）——控制错误文案的显示时机 */
+  /** 是否已点击提交触发全量校验 */
   touched: boolean
+  /** 按字段记录失焦状态，避免刚离开第一个输入框就把未触碰的必填项全部标红 */
+  touchedFields?: Partial<Record<'name' | 'system_prompt', boolean>>
+  onBlurField?: (field: 'name' | 'system_prompt') => void
   /** 服务端字段级错误（409 撞名等）钉到具体字段 */
   error?: string | null
   errorField?: 'name' | 'system_prompt' | null
@@ -50,6 +53,8 @@ export function AgentConfigFields({
   values,
   set,
   touched,
+  touchedFields,
+  onBlurField,
   error,
   errorField,
   nameLabel,
@@ -97,11 +102,13 @@ export function AgentConfigFields({
     )
   }
 
+  const nameTouched = touched || Boolean(touchedFields?.name)
+  const promptTouched = touched || Boolean(touchedFields?.system_prompt)
   const nameError =
-    (touched && !values.name.trim() ? `请填写${nameLabel}` : null) ??
+    (nameTouched && !values.name.trim() ? `请填写${nameLabel}` : null) ??
     (errorField === 'name' ? error : null)
   const promptError =
-    (touched && !values.system_prompt.trim() ? '请填写系统提示词' : null) ??
+    (promptTouched && !values.system_prompt.trim() ? '请填写系统提示词' : null) ??
     (errorField === 'system_prompt' ? error : null)
 
   return (
@@ -113,6 +120,7 @@ export function AgentConfigFields({
           required
           value={values.name}
           onChange={(e) => set('name', e.target.value)}
+          onBlur={() => onBlurField?.('name')}
           error={nameError}
           hint={nameHint}
           placeholder={namePlaceholder}
@@ -158,6 +166,7 @@ export function AgentConfigFields({
         required
         value={values.system_prompt}
         onChange={(e) => set('system_prompt', e.target.value)}
+        onBlur={() => onBlurField?.('system_prompt')}
         error={promptError}
         rows={6}
         showCount
