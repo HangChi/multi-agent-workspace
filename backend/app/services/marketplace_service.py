@@ -101,11 +101,13 @@ async def browse_listings(
         ExternalToolVersion.availability == "valid",
     ]
     if q:
-        term = f"%{q}%"
+        from app.core.sql_utils import LIKE_ESCAPE_CHAR, escape_like_contains
+
+        term = escape_like_contains(q)
         filters.append(
-            ExternalToolVersion.external_name.ilike(term)
-            | ExternalToolVersion.description.ilike(term)
-            | ExternalToolServer.name.ilike(term)
+            ExternalToolVersion.external_name.ilike(term, escape=LIKE_ESCAPE_CHAR)
+            | ExternalToolVersion.description.ilike(term, escape=LIKE_ESCAPE_CHAR)
+            | ExternalToolServer.name.ilike(term, escape=LIKE_ESCAPE_CHAR)
         )
     if category:
         filters.append(ExternalToolVersion.capability_category == category)

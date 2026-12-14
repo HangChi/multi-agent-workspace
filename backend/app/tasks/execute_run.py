@@ -1251,6 +1251,8 @@ async def _execute(
     enabled = [spec.name for spec in await enabled_tool_specs(db)]
     tool_names: list[str] = []
     if agent is not None:
+        if getattr(agent, "model", None):
+            run.model = agent.model
         grants = reconcile_agent_grants(agent, enabled)
         if run.tool_grants_snapshot is None:
             # Router selection / unexecuted legacy runs: this is the first point

@@ -125,8 +125,15 @@ async def list_agents(
     if status:
         conditions.append(Agent.status == status)
     if q:
-        like = f"%{q}%"
-        conditions.append(or_(Agent.name.ilike(like), Agent.description.ilike(like)))
+        from app.core.sql_utils import LIKE_ESCAPE_CHAR, escape_like_contains
+
+        like = escape_like_contains(q)
+        conditions.append(
+            or_(
+                Agent.name.ilike(like, escape=LIKE_ESCAPE_CHAR),
+                Agent.description.ilike(like, escape=LIKE_ESCAPE_CHAR),
+            )
+        )
 
     total = (
         await db.execute(select(func.count()).select_from(Agent).where(*conditions))

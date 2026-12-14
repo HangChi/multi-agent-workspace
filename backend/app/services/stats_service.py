@@ -474,18 +474,25 @@ async def billing_report(
         include_zero_budgeted=is_admin,
     )
 
-    # 4. 按模型聚合（通过 Run.assignee_id 关联 Agent.model；组父 Run 记为协作组汇总）
+    # 4. 按模型聚合（B-03：优先读取执行时固化的 Run.model 快照，使 router 归因到真实模型且不受后续修改 Agent.model 影响；历史未快照行回退 Agent.model）
+    resolved_model_expr = func.coalesce(
+        Run.model,
+        case((Run.assignee_type == "agent", Agent.model), else_=None),
+    )
     model_rows = (
         await db.execute(
             select(
-                Agent.model.label("model_name"),
+                resolved_model_expr.label("model_name"),
                 func.count(Run.id).label("run_count"),
                 func.coalesce(func.sum(effective_micros), 0).label("cost_micros"),
             )
             .select_from(Run)
-            .outerjoin(Agent, Agent.id == Run.assignee_id)
+            .outerjoin(
+                Agent,
+                and_(Run.assignee_type == "agent", Agent.id == Run.assignee_id),
+            )
             .where(*base_filters)
-            .group_by(Agent.model)
+            .group_by(resolved_model_expr)
             .order_by(func.coalesce(func.sum(effective_micros), 0).desc())
         )
     ).all()

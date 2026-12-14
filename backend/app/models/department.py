@@ -82,6 +82,10 @@ class Department(Base):
             "assign_scope IN ('all', 'subtree', 'self')",
             name="ck_departments_assign_scope",
         ),
+        CheckConstraint(
+            "monthly_budget_cents IS NULL OR monthly_budget_cents >= 0",
+            name="ck_departments_monthly_budget_nonneg",
+        ),
         # 子树查询（path LIKE '/x/%'）与树形渲染（按 path 排序）都走它；
         # 非 C 排序规则下 LIKE 前缀查询必须依赖 varchar_pattern_ops 操作符类。
         Index("ix_departments_path", "path"),

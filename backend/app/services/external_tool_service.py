@@ -191,7 +191,13 @@ async def list_servers(
     if status:
         filters.append(ExternalToolServer.status == status)
     if q:
-        filters.append(ExternalToolServer.name.ilike(f"%{q}%"))
+        from app.core.sql_utils import LIKE_ESCAPE_CHAR, escape_like_contains
+
+        filters.append(
+            ExternalToolServer.name.ilike(
+                escape_like_contains(q), escape=LIKE_ESCAPE_CHAR
+            )
+        )
     total = int(
         (
             await db.execute(

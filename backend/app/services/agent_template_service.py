@@ -156,9 +156,14 @@ async def list_templates(
             )
         ]
     if q:
-        like = f"%{q}%"
+        from app.core.sql_utils import LIKE_ESCAPE_CHAR, escape_like_contains
+
+        like = escape_like_contains(q)
         conditions.append(
-            or_(AgentTemplate.name.ilike(like), AgentTemplate.description.ilike(like))
+            or_(
+                AgentTemplate.name.ilike(like, escape=LIKE_ESCAPE_CHAR),
+                AgentTemplate.description.ilike(like, escape=LIKE_ESCAPE_CHAR),
+            )
         )
 
     total = (

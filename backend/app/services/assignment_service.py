@@ -331,6 +331,7 @@ async def assign(
             agent = agents_by_id.get(run.assignee_id)
             if agent is None:
                 raise_for_missing("agent")
+            run.model = agent.model
             run.tool_grants_snapshot = list(reconcile_agent_grants(agent, enabled))
             await snapshot_external_grants(
                 db,

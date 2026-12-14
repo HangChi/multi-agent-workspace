@@ -13,6 +13,7 @@ from sqlalchemy import (
     Text,
     Uuid,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -26,6 +27,12 @@ class LlmProvider(Base):
     __tablename__ = "llm_providers"
     __table_args__ = (
         Index("ix_llm_providers_enabled_priority", "enabled", "priority"),
+        Index(
+            "uq_llm_providers_single_default",
+            "is_default",
+            unique=True,
+            postgresql_where=text("is_default IS TRUE"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(

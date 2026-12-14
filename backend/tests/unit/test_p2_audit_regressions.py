@@ -140,3 +140,105 @@ async def test_true_multimodal_fallback_marks_flag_on_response(
     assert calls == 2
     assert resp.multimodal_fallback is True
     assert resp.content == "纯文本结论"
+
+
+# ---------- B-03、B-04、B-05：模型快照、依赖加边并发锁、数据库约束与 ILIKE 通配符转义 ----------
+
+
+def test_b03_b05_schema_metadata_and_like_escape() -> None:
+    from app.core.sql_utils import escape_like_contains
+    from app.models.department import Department
+    from app.models.llm_provider import LlmProvider
+    from app.models.project import Project
+    from app.models.project_knowledge import ProjectKnowledgeDoc
+    from app.models.run import Run
+
+    # 1) B-05：ILIKE 通配符转义
+    assert escape_like_contains("100%_完成\\v1") == "%100\\%\\_完成\\\\v1%"
+
+    # 2) B-03：Run 含可空 model 快照列
+    assert "model" in Run.__table__.c
+    assert Run.__table__.c.model.nullable is True
+
+    # 3) B-05：llm_providers 声明了单默认部分唯一索引
+    index_names = {idx.name for idx in LlmProvider.__table__.indexes}
+    assert "uq_llm_providers_single_default" in index_names
+
+    # 4) B-05：departments 与 projects 声明了月度预算非负 CHECK 约束
+    dept_checks = {c.name for c in Department.__table__.constraints if c.name}
+    proj_checks = {c.name for c in Project.__table__.constraints if c.name}
+    assert "ck_departments_monthly_budget_nonneg" in dept_checks
+    assert "ck_projects_monthly_budget_nonneg" in proj_checks
+
+    # 5) B-05：project_knowledge_docs.created_by 支持 SET NULL，删离职用户不级联误删团队知识文档
+    created_by_col = ProjectKnowledgeDoc.__table__.c.created_by
+    assert created_by_col.nullable is True
+    fk = next(iter(created_by_col.foreign_keys))
+    assert fk.ondelete == "SET NULL"
+
+
+async def test_b04_add_dependency_acquires_pg_advisory_lock_before_cycle_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.models.request import Request
+    from app.services import dependency_service
+
+    events: list[str] = []
+    req_a = Request(
+        id="req-a",
+        owner_id="u1",
+        title="A",
+        description="d",
+        priority="normal",
+        status="created",
+    )
+    req_b = Request(
+        id="req-b",
+        owner_id="u1",
+        title="B",
+        description="d",
+        priority="normal",
+        status="created",
+    )
+
+    class _PgFakeDB:
+        bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+        async def get(self, _model: Any, pk: str) -> Any:
+            return req_a if pk == "req-a" else req_b
+
+        async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Any:
+            sql_text = str(stmt)
+            if "pg_advisory_xact_lock" in sql_text:
+                assert params == {"k": dependency_service._DEPENDENCY_GRAPH_LOCK_KEY}
+                events.append("advisory_lock")
+                return None
+            events.append("query_existing")
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(first=lambda: None))
+
+        def add(self, _obj: Any) -> None:
+            events.append("insert_edge")
+
+        async def flush(self) -> None:
+            return None
+
+    async def _fake_adjacency(_db: Any, _rid: str) -> dict[str, set[str]]:
+        events.append("load_adjacency")
+        return {}
+
+    monkeypatch.setattr(dependency_service, "_adjacency_for", _fake_adjacency)
+
+    edge = await dependency_service.add_dependency(
+        _PgFakeDB(),  # type: ignore[arg-type]
+        request_id="req-a",
+        dependency_id="req-b",
+        user_id="u1",
+    )
+    assert edge.request_id == "req-a" and edge.dependency_id == "req-b"
+    # 咨询锁必须在判重、邻接表读取与成环校验之前获取
+    assert events == [
+        "advisory_lock",
+        "query_existing",
+        "load_adjacency",
+        "insert_edge",
+    ]

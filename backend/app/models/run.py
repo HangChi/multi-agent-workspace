@@ -10,6 +10,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    String,
     Text,
     Uuid,
     func,
@@ -97,6 +98,8 @@ class Run(Base):
     tool_grants_snapshot: Mapped[list[str] | None] = mapped_column(
         JSON(none_as_null=True), nullable=True
     )
+    # B-03：当次执行真实使用的模型快照（含 router 选定成员模型），防止后续修改 Agent.model 导致历史账单漂移
+    model: Mapped[str | None] = mapped_column(String(120), nullable=True)
     result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     # needs_input 挂起时的用户回复（FR-021）：reply 端点写入，恢复执行时注入对话上下文

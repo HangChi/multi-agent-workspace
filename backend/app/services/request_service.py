@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import AppError
 from app.api.messages import raise_for_missing
+from app.core.sql_utils import LIKE_ESCAPE_CHAR, escape_like_contains
 from app.models.project import Project
 from app.models.request import Request
 from app.models.request_dispatch import RequestDispatch
@@ -420,12 +421,12 @@ async def list_requests(
     if priority:
         conditions.append(Request.priority == priority)
     if q:
-        like = f"%{q}%"
+        like = escape_like_contains(q)
         conditions.append(
             or_(
-                Request.title.ilike(like),
-                Request.description.ilike(like),
-                Request.expected_output.ilike(like),
+                Request.title.ilike(like, escape=LIKE_ESCAPE_CHAR),
+                Request.description.ilike(like, escape=LIKE_ESCAPE_CHAR),
+                Request.expected_output.ilike(like, escape=LIKE_ESCAPE_CHAR),
             )
         )
 

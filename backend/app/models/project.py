@@ -13,6 +13,7 @@ source_schedule_id 纪律）；真要「连需求一起消失」是删除需求�
 from datetime import datetime
 
 from sqlalchemy import (
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -67,6 +68,10 @@ class Project(Base):
         # 同用户名下项目名唯一（含已归档项目——归档仍占名字，防「归档后建同名」
         # 把历史归属搅浑，contracts §1.2）。并发同名第二人由约束兜底转 409。
         UniqueConstraint("owner_id", "name", name="uq_projects_owner_name"),
+        CheckConstraint(
+            "monthly_budget_cents IS NULL OR monthly_budget_cents >= 0",
+            name="ck_projects_monthly_budget_nonneg",
+        ),
         # 列表端点固定按 owner 过滤 + 状态筛选。
         Index("ix_projects_owner_status", "owner_id", "status"),
     )

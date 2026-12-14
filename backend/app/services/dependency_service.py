@@ -13,7 +13,7 @@
 from collections import deque
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import AppError
@@ -164,10 +164,29 @@ async def _can_read_dependency_target(
     )
 
 
+_DEPENDENCY_GRAPH_LOCK_KEY = 0x4157_4445_5053  # "AWDEPS"
+
+
+async def _acquire_dependency_graph_lock(db: AsyncSession) -> None:
+    """在 PostgreSQL 事务内对依赖图拓扑写操作加咨询锁（B-04），消除并发添加 A->B 与 B->A（或多跳闭环）的成环竞态。"""
+    bind = getattr(db, "bind", None)
+    if bind is None and hasattr(db, "get_bind"):
+        try:
+            bind = db.get_bind()
+        except Exception:  # noqa: BLE001 - 轻量测试替身无绑定引擎时跳过 PG 咨询锁
+            bind = None
+    dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+    if dialect_name == "postgresql":
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(:k)"),
+            {"k": _DEPENDENCY_GRAPH_LOCK_KEY},
+        )
+
+
 async def add_dependency(
     db: AsyncSession, *, request_id: str, dependency_id: str, user_id: str
 ) -> RequestDependency:
-    """加边。判定顺序同 contracts §1.2：自依赖 400 → 目标 404 → 重复 409
+    """加边。判定顺序同 contracts §1.2：自依赖 400 → 目标 404 → 事务串行锁 → 重复 409
     → 成环 409。"""
     if request_id == dependency_id:
         raise AppError("INVALID_INPUT", "需求不能依赖自己")
@@ -175,6 +194,8 @@ async def add_dependency(
     target = await db.get(Request, dependency_id)
     if target is None or not await _can_read_dependency_target(db, target, user_id):
         raise AppError("NOT_FOUND", "前置需求不存在")
+
+    await _acquire_dependency_graph_lock(db)
 
     existing = (
         (
