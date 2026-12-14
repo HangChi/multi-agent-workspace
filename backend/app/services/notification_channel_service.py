@@ -35,6 +35,7 @@ from app.core.net_guard import (
     NetGuardError,
     is_metadata_address,
     normalize_http_url,
+    pinned_http_request,
     resolve_hosts,
     resolve_public_hosts,
 )
@@ -71,6 +72,7 @@ SUBSCRIBABLE_EVENTS: tuple[str, ...] = (
 _MAX_ATTEMPTS = 3
 _TIMEOUT_SECONDS = 10.0
 _TEST_TIMEOUT_SECONDS = 8.0
+_MAX_WEBHOOK_RESPONSE_BYTES = 65_536
 _RETRY_BACKOFF_SECONDS = (2, 8, 30)
 
 
@@ -101,27 +103,28 @@ async def _load_owned_channel(
     return channel
 
 
-async def _target_error(url: str) -> str | None:
-    """目标地址是否允许（返回错误文案，None = 放行）。
-
-    默认只放行公网。`notification_allow_private_hosts` 打开时（纯内网部署，
-    接收端就是内网网关）放行私网，但**仍然拦云元数据地址**——那个没有业务用途，
-    只有「取机器临时凭证」这一种用法（research R-02）。
-    """
+async def _resolve_target_addresses(url: str) -> tuple[list[str], str | None]:
+    """解析并校验目标主机 IP 列表（单次解析，返回已校验 IP 供直连防 DNS Rebinding，S-03）。"""
     host = _host_of(url)
     if settings.notification_allow_private_hosts:
         try:
             ips = await resolve_hosts(host)
         except NetGuardError as exc:
-            return str(exc)
+            return [], str(exc)
         if any(is_metadata_address(ip) for ip in ips):
-            return "不允许投递到云元数据地址"
-        return None
+            return [], "不允许投递到云元数据地址"
+        return ips, None
     try:
-        await resolve_public_hosts(host)
+        ips = await resolve_public_hosts(host)
     except NetGuardError as exc:
-        return str(exc)
-    return None
+        return [], str(exc)
+    return ips, None
+
+
+async def _target_error(url: str) -> str | None:
+    """目标地址是否允许（返回错误文案，None = 放行）。"""
+    _ips, err = await _resolve_target_addresses(url)
+    return err
 
 
 async def _validate_url(url: str) -> str:
@@ -386,8 +389,12 @@ async def attempt_delivery(
     body = json.dumps(body_payload, ensure_ascii=False, separators=(",", ":")).encode()
     timestamp = str(int(datetime.now(UTC).timestamp()))
 
-    # 投递前再校验一次：URL 可能是几天前保存的，DNS 早已变化（R-02）
-    target_error = await _target_error(channel.url)
+    # 投递前单次解析校验并钉死连接 IP：阻断 DNS Rebinding 且限制响应体读取上限（S-03）
+    pinned_addrs: list[str] = []
+    if client is None:
+        pinned_addrs, target_error = await _resolve_target_addresses(channel.url)
+    else:
+        target_error = await _target_error(channel.url)
     if target_error:
         delivery.status = DELIVERY_FAILED
         delivery.last_error = f"目标地址校验失败：{target_error}"[:500]
@@ -400,14 +407,12 @@ async def attempt_delivery(
 
     status_code: int | None = None
     error: str | None = None
-    # client 可注入：集成测试用 MockTransport 验重试/状态码分支，不打真实网络
-    owns_client = client is None
-    if client is None:
-        # 不跟随重定向：302 到内网是绕开保存期校验最直接的一条路（R-02）
-        client = httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, follow_redirects=False)
     try:
-        resp = await client.post(
+        resp = await pinned_http_request(
+            "POST",
             channel.url,
+            addresses=pinned_addrs,
+            client=client,
             content=body,
             headers={
                 "Content-Type": "application/json; charset=utf-8",
@@ -417,6 +422,8 @@ async def attempt_delivery(
                 "X-AW-Timestamp": timestamp,
                 "X-AW-Signature": sign(channel.secret, timestamp, body),
             },
+            timeout=_TIMEOUT_SECONDS,
+            max_bytes=_MAX_WEBHOOK_RESPONSE_BYTES,
         )
         status_code = resp.status_code
         if 200 <= status_code < 300:
@@ -439,9 +446,6 @@ async def attempt_delivery(
         error = "请求超时"
     except httpx.HTTPError as exc:
         error = f"{type(exc).__name__}: {exc}"[:200]
-    finally:
-        if owns_client:
-            await client.aclose()
 
     delivery.last_error = error[:500]
     retryable = status_code is None or status_code == 429 or status_code >= 500
@@ -481,7 +485,11 @@ async def send_test(
     不落投递记录：这是「试一下」，不是业务事件；失败原因直接回给前端。
     """
     channel = await _load_owned_channel(db, user_id, channel_id)
-    target_err = await _target_error(channel.url)
+    pinned_addrs: list[str] = []
+    if client is None:
+        pinned_addrs, target_err = await _resolve_target_addresses(channel.url)
+    else:
+        target_err = await _target_error(channel.url)
     if target_err is not None:
         return {"ok": False, "status_code": None, "error": target_err}
     now = datetime.now(UTC).isoformat()
@@ -501,14 +509,12 @@ async def send_test(
         body_payload = build_card_body(channel.kind, body_payload)
     body = json.dumps(body_payload, ensure_ascii=False, separators=(",", ":")).encode()
     timestamp = str(int(datetime.now(UTC).timestamp()))
-    owns_client = client is None
-    if client is None:
-        client = httpx.AsyncClient(
-            timeout=_TEST_TIMEOUT_SECONDS, follow_redirects=False
-        )
     try:
-        resp = await client.post(
+        resp = await pinned_http_request(
+            "POST",
             channel.url,
+            addresses=pinned_addrs,
+            client=client,
             content=body,
             headers={
                 "Content-Type": "application/json; charset=utf-8",
@@ -518,6 +524,8 @@ async def send_test(
                 "X-AW-Timestamp": timestamp,
                 "X-AW-Signature": sign(channel.secret, timestamp, body),
             },
+            timeout=_TEST_TIMEOUT_SECONDS,
+            max_bytes=_MAX_WEBHOOK_RESPONSE_BYTES,
         )
         im_error = (
             extract_im_logical_error(channel.kind, resp.content)
@@ -538,6 +546,3 @@ async def send_test(
             "status_code": None,
             "error": f"{type(exc).__name__}: {exc}"[:200],
         }
-    finally:
-        if owns_client:
-            await client.aclose()

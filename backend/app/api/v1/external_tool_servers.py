@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Query, status
 from sqlalchemy import select
 
-from app.api.deps import DB, AdminUser, CurrentUser
+from app.api.deps import DB, AdminUser, CurrentUser, ResourceId
 from app.api.errors import AppError
 from app.api.messages import raise_for_missing
 from app.models.external_credential import ExternalCredential
@@ -65,7 +65,7 @@ async def list_external_servers(
 
 @router.get("/{server_id}", response_model=ExternalServerOut)
 async def get_external_server(
-    server_id: str, user: CurrentUser, _admin: AdminUser, db: DB
+    server_id: ResourceId, user: CurrentUser, _admin: AdminUser, db: DB
 ):
     server = await external_tool_service.get_server(
         db, server_id=server_id, owner_id=user.id, is_admin=True
@@ -75,7 +75,7 @@ async def get_external_server(
 
 @router.patch("/{server_id}", response_model=ExternalServerOut)
 async def update_external_server(
-    server_id: str,
+    server_id: ResourceId,
     payload: ExternalServerUpdate,
     user: CurrentUser,
     _admin: AdminUser,
@@ -93,7 +93,7 @@ async def update_external_server(
 
 @router.post("/{server_id}/validate", status_code=status.HTTP_202_ACCEPTED)
 async def validate_external_server_endpoint(
-    server_id: str, user: CurrentUser, _admin: AdminUser, db: DB
+    server_id: ResourceId, user: CurrentUser, _admin: AdminUser, db: DB
 ):
     await external_tool_service.get_server(
         db, server_id=server_id, owner_id=user.id, is_admin=True
@@ -104,7 +104,7 @@ async def validate_external_server_endpoint(
 
 @router.post("/{server_id}/credentials/rotate", response_model=CredentialOut)
 async def rotate_external_credential(
-    server_id: str,
+    server_id: ResourceId,
     payload: CredentialRotate,
     user: CurrentUser,
     _admin: AdminUser,
@@ -149,8 +149,8 @@ async def rotate_external_credential(
     "/{server_id}/credentials/{credential_id}/revoke", response_model=CredentialOut
 )
 async def revoke_external_credential(
-    server_id: str,
-    credential_id: str,
+    server_id: ResourceId,
+    credential_id: ResourceId,
     user: CurrentUser,
     _admin: AdminUser,
     db: DB,
@@ -183,8 +183,8 @@ async def revoke_external_credential(
 
 @router.post("/{server_id}/tools/{tool_version_id}/approve", response_model=ListingOut)
 async def approve_external_tool(
-    server_id: str,
-    tool_version_id: str,
+    server_id: ResourceId,
+    tool_version_id: ResourceId,
     payload: ReviewDecision,
     _reviewer: AdminUser,
     db: DB,
@@ -203,8 +203,8 @@ async def approve_external_tool(
 
 @router.post("/{server_id}/tools/{tool_version_id}/reject", response_model=ListingOut)
 async def reject_external_tool(
-    server_id: str,
-    tool_version_id: str,
+    server_id: ResourceId,
+    tool_version_id: ResourceId,
     payload: ReviewDecision,
     _reviewer: AdminUser,
     db: DB,

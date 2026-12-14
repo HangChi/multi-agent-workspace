@@ -486,3 +486,223 @@ def test_rollup_department_subtree_rows_matches_parent_department_budget_scope()
     # 设了预算但当月 0 消耗的部门在全局管理员视图下也保留展示，方便核对预算池
     assert by_name["战略预备部"]["cost_cents"] == 0
     assert by_name["战略预备部"]["budget_cents"] == 2000
+
+
+# ---------- S-02：HTTP MCP 支持 SSE 帧解析、多版本协议协商与连接 IP 钉死 ----------
+
+
+async def test_mcp_client_parses_sse_stream_and_accepts_2024_11_05() -> None:
+    import json
+
+    import httpx
+
+    from app.executors.mcp_client import MCPClient
+
+    def _sse_handler(request: httpx.Request) -> httpx.Response:
+        msg = json.loads(request.content)
+        if "id" not in msg:
+            return httpx.Response(202)
+        if msg["method"] == "initialize":
+            payload = {
+                "jsonrpc": "2.0",
+                "id": msg["id"],
+                "result": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "sse-mcp", "version": "1.0"},
+                },
+            }
+        else:
+            payload = {
+                "jsonrpc": "2.0",
+                "id": msg["id"],
+                "result": {"content": [{"type": "text", "text": "sse-ok"}]},
+            }
+        sse_body = (
+            f": keepalive\r\n\r\nevent: message\r\ndata: {json.dumps(payload)}\r\n\r\n"
+        )
+        return httpx.Response(
+            200,
+            content=sse_body.encode("utf-8"),
+            headers={"Content-Type": "text/event-stream; charset=utf-8"},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_sse_handler)) as http:
+        client = MCPClient("https://mcp.example.test/mcp", http_client=http)
+        init_res = await client.initialize()
+        assert init_res["protocolVersion"] == "2024-11-05"
+        call_res = await client.call_tool("echo", {"q": "hi"})
+        assert call_res["content"][0]["text"] == "sse-ok"
+
+
+def test_mcp_client_pins_validated_ip_and_preserves_host_and_sni() -> None:
+    import httpx
+
+    from app.executors.mcp_client import MCPClient
+
+    client = MCPClient(
+        "https://mcp.example.com:8443/v1/mcp",
+        connect_addresses=("93.184.216.34",),
+    )
+    client._owned_http = httpx.AsyncClient()
+    try:
+        target_url, headers, extensions = client._target_and_wire_options()
+        assert target_url == "https://93.184.216.34:8443/v1/mcp"
+        assert headers["Host"] == "mcp.example.com:8443"
+        assert extensions == {"sni_hostname": "mcp.example.com"}
+    finally:
+        # 未发起连接，同步关闭底层传输池无副作用
+        import asyncio
+
+        asyncio.run(client._owned_http.aclose())
+
+
+# ---------- S-03：URL 拒绝内嵌凭据 + 受界流式读取防 OOM ----------
+
+
+async def test_net_guard_rejects_url_credentials_and_caps_response_bytes() -> None:
+    import httpx
+
+    from app.core.net_guard import (
+        NetGuardError,
+        normalize_http_url,
+        pinned_http_request,
+    )
+
+    with pytest.raises(NetGuardError, match="用户名或密码"):
+        normalize_http_url("https://admin:supersecret@gateway.example.com/v1")
+
+    def _huge_stream(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"Z" * 200_000)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_huge_stream)) as http:
+        resp = await pinned_http_request(
+            "GET",
+            "https://gateway.example.com/v1/models",
+            client=http,
+            max_bytes=4096,
+        )
+    assert resp.status_code == 200
+    assert len(resp.content) == 4096
+
+
+# ---------- S-04 & S-05：项目成员附件/反向依赖权限、管理员删评与 @提及可见性边界 ----------
+
+
+async def test_s04_project_member_access_and_admin_delete_comment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from app.api.errors import AppError
+    from app.api.v1 import requests as requests_api
+    from app.models.request import Request
+    from app.models.request_comment import RequestComment
+    from app.services import artifact_service, request_comment_service, request_service
+
+    recorded_allow_member: list[bool] = []
+    req = Request(
+        id="req-shared",
+        owner_id="owner-1",
+        project_id="proj-1",
+        title="共享需求",
+        description="d",
+        priority="normal",
+        status="created",
+        attachments=[{"key": "requests/req-shared/spec.pdf", "name": "spec.pdf"}],
+    )
+
+    async def _spy_get_request(
+        _db: Any, _rid: str, _uid: str, *, allow_member: bool = False, **_kw: Any
+    ) -> Request:
+        recorded_allow_member.append(allow_member)
+        return req
+
+    async def _fake_download_url(_atts: Any, _key: str) -> str:
+        return "https://files.example.com/presigned"
+
+    monkeypatch.setattr(request_service, "get_request", _spy_get_request)
+    monkeypatch.setattr(artifact_service, "download_url_async", _fake_download_url)
+
+    member_user = SimpleNamespace(id="member-2", role="member")
+    resp = await requests_api.download_attachment(
+        "req-shared",
+        "requests/req-shared/spec.pdf",
+        member_user,  # type: ignore[arg-type]
+        SimpleNamespace(),  # type: ignore[arg-type]
+        redirect=False,
+    )
+    assert resp.status_code == 200
+    assert recorded_allow_member == [True]
+
+    # 非项目参与者的 admin 删除违规评论应放行；评论不存在时应报「评论不存在」404
+    comment = RequestComment(
+        id="c-1", request_id="req-shared", author_id="member-2", body="违规内容"
+    )
+    deleted: list[Any] = []
+
+    class _CommentDB:
+        def __init__(self, existing_comment: RequestComment | None) -> None:
+            self._comment = existing_comment
+
+        async def get(self, model: Any, pk: str) -> Any:
+            if model is Request and pk == "req-shared":
+                return req
+            if model is RequestComment and pk == "c-1":
+                return self._comment
+            return None
+
+        async def delete(self, obj: Any) -> None:
+            deleted.append(obj)
+
+        async def flush(self) -> None:
+            return None
+
+    admin_user = SimpleNamespace(id="admin-99", role="admin")
+    await request_comment_service.delete_comment(
+        _CommentDB(comment),  # type: ignore[arg-type]
+        request_id="req-shared",
+        comment_id="c-1",
+        user=admin_user,  # type: ignore[arg-type]
+    )
+    assert deleted == [comment]
+
+    with pytest.raises(AppError) as missing_exc:
+        await request_comment_service.delete_comment(
+            _CommentDB(None),  # type: ignore[arg-type]
+            request_id="req-shared",
+            comment_id="c-1",
+            user=admin_user,  # type: ignore[arg-type]
+        )
+    assert missing_exc.value.status_code == 404
+    assert missing_exc.value.message == "评论不存在"
+
+
+async def test_s05_filter_visible_mention_targets_blocks_unauthorized_users(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.models.request import Request
+    from app.services import project_member_service, request_comment_service
+
+    req = Request(
+        id="req-priv",
+        owner_id="u-owner",
+        assignee_id="u-assignee",
+        project_id="proj-secret",
+        title="核心并购调研",
+        description="机密",
+        priority="high",
+        status="running",
+    )
+
+    async def _fake_is_participant(_db: Any, proj_id: str, uid: str) -> bool:
+        return proj_id == "proj-secret" and uid == "u-proj-member"
+
+    monkeypatch.setattr(project_member_service, "is_participant", _fake_is_participant)
+
+    visible = await request_comment_service.filter_visible_mention_targets(
+        None,  # type: ignore[arg-type]
+        req,
+        ["u-assignee", "u-proj-member", "u-random-outsider"],
+    )
+    assert visible == ["u-assignee", "u-proj-member"]

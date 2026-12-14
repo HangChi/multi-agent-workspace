@@ -139,6 +139,6 @@ async def delete_doc(
     await _require_owner(db, project_id, user_id)
     doc = await db.get(ProjectKnowledgeDoc, doc_id)
     if doc is None or doc.project_id != project_id:
-        raise_for_missing("project")
+        raise_for_missing("knowledge_doc")
     await db.delete(doc)
     await db.flush()

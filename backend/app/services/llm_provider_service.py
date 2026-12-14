@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -19,6 +20,7 @@ from app.core.net_guard import (
     NetGuardError,
     is_metadata_address,
     normalize_http_url,
+    pinned_http_request,
     resolve_hosts,
 )
 from app.core.secrets import CredentialCipher, EncryptedCredential
@@ -26,6 +28,7 @@ from app.models.llm_provider import LlmProvider
 from app.schemas.llm_provider import LlmProviderCreate, LlmProviderUpdate
 
 _PROBE_TIMEOUT_S = 8.0
+_MAX_PROBE_RESPONSE_BYTES = 262_144
 
 PRESET_MODELS: tuple[str, ...] = (
     "Deepseek-V4.1-Flash",
@@ -60,18 +63,24 @@ def decrypt_api_key(ciphertext: str, key_version: str = "v1") -> str:
     )
 
 
-async def _target_url_error(url: str) -> str | None:
-    """拦截云元数据地址（169.254.169.254 等）；允许公网与企业自建内网推理网关。"""
+async def _resolve_provider_addresses(url: str) -> tuple[list[str], str | None]:
+    """解析供应商网关 IP 并拦截云元数据地址，返回可直连 IP 列表防 DNS Rebinding（S-03）。"""
     host = urlparse(url).hostname or ""
     if not host:
-        return "缺少有效主机名"
+        return [], "缺少有效主机名"
     try:
         ips = await resolve_hosts(host)
     except NetGuardError as exc:
-        return str(exc)
+        return [], str(exc)
     if any(is_metadata_address(ip) for ip in ips):
-        return "禁止指向云元数据地址"
-    return None
+        return [], "禁止指向云元数据地址"
+    return ips, None
+
+
+async def _target_url_error(url: str) -> str | None:
+    """拦截云元数据地址（169.254.169.254 等）；允许公网与企业自建内网推理网关。"""
+    _ips, err = await _resolve_provider_addresses(url)
+    return err
 
 
 async def validate_provider_base_url(raw_url: str) -> str:
@@ -246,7 +255,11 @@ async def probe_provider_instance(
     provider: LlmProvider, *, client: httpx.AsyncClient | None = None
 ) -> dict[str, Any]:
     """对单个供应商实例执行连通性探针（优先 GET /models，404/405 时回退 1-token chat/completions）。"""
-    err = await _target_url_error(provider.base_url)
+    pinned_addrs: list[str] = []
+    if client is None:
+        pinned_addrs, err = await _resolve_provider_addresses(provider.base_url)
+    else:
+        err = await _target_url_error(provider.base_url)
     now = datetime.now(UTC)
     if err:
         provider.last_probe_status = "unhealthy"
@@ -281,38 +294,48 @@ async def probe_provider_instance(
         "User-Agent": "AgentWorkbench-LLMProbe/1.0",
     }
     base = provider.base_url.rstrip("/")
-    owns_client = client is None
-    if client is None:
-        client = httpx.AsyncClient(timeout=_PROBE_TIMEOUT_S, follow_redirects=False)
 
     started = time.monotonic()
     discovered: list[str] = []
     probe_error: str | None = None
     ok = False
     try:
-        resp = await client.get(f"{base}/models", headers=headers)
+        resp = await pinned_http_request(
+            "GET",
+            f"{base}/models",
+            addresses=pinned_addrs,
+            client=client,
+            headers=headers,
+            timeout=_PROBE_TIMEOUT_S,
+            max_bytes=_MAX_PROBE_RESPONSE_BYTES,
+        )
         if resp.status_code in {404, 405} and provider.models:
             # 部分兼容网关未暴露 /models，回退对首个声明模型发 1-token 最小探针
-            resp = await client.post(
+            resp = await pinned_http_request(
+                "POST",
                 f"{base}/chat/completions",
+                addresses=pinned_addrs,
+                client=client,
                 headers=headers,
-                json={
+                json_body={
                     "model": provider.models[0],
                     "messages": [{"role": "user", "content": "ping"}],
                     "max_tokens": 1,
                 },
+                timeout=_PROBE_TIMEOUT_S,
+                max_bytes=_MAX_PROBE_RESPONSE_BYTES,
             )
         if 200 <= resp.status_code < 300:
             ok = True
             try:
-                payload = resp.json()
+                payload = json.loads(resp.content)
                 if isinstance(payload, dict) and isinstance(payload.get("data"), list):
                     discovered = [
                         str(item["id"])
                         for item in payload["data"]
                         if isinstance(item, dict) and item.get("id")
                     ][:50]
-            except ValueError:
+            except (ValueError, json.JSONDecodeError):
                 discovered = []
         else:
             probe_error = f"HTTP {resp.status_code}"
@@ -320,9 +343,6 @@ async def probe_provider_instance(
         probe_error = "连通性探针请求超时（8s）"
     except httpx.HTTPError as exc:
         probe_error = f"{type(exc).__name__}: {exc}"[:200]
-    finally:
-        if owns_client:
-            await client.aclose()
 
     latency_ms = int((time.monotonic() - started) * 1000)
     provider.last_probe_status = "healthy" if ok else "unhealthy"

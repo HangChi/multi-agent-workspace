@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Self
+from urllib.parse import urlparse
 
 import httpx
 
 from app.core.config import settings
+from app.core.net_guard import build_pinned_connect_url, format_host_authority
+
+SUPPORTED_MCP_PROTOCOL_VERSIONS = frozenset({"2024-11-05", "2025-03-26", "2025-06-18"})
 
 
 class MCPError(RuntimeError):
@@ -39,6 +44,61 @@ class MCPTool:
     output_schema: dict[str, Any] | None = None
 
 
+def decode_mcp_http_body(
+    body: bytes | bytearray,
+    content_type: str | None,
+    *,
+    request_id: int | None = None,
+) -> Any:
+    """解析 Streamable HTTP MCP 响应：同时支持 `application/json` 与 `text/event-stream`（S-02）。"""
+    normalized_ct = (content_type or "").split(";", 1)[0].strip().lower()
+    if normalized_ct == "text/event-stream":
+        text = bytes(body).decode("utf-8", errors="replace")
+        candidates: list[Any] = []
+        data_lines: list[str] = []
+
+        def _flush_event() -> None:
+            if not data_lines:
+                return
+            joined = "\n".join(data_lines).strip()
+            data_lines.clear()
+            if not joined or joined == "[DONE]":
+                return
+            try:
+                candidates.append(json.loads(joined))
+            except (ValueError, json.JSONDecodeError) as exc:
+                raise MCPProtocolError(
+                    "MCP server returned invalid JSON in SSE"
+                ) from exc
+
+        for raw_line in text.splitlines():
+            line = raw_line.rstrip("\r")
+            if not line:
+                _flush_event()
+                continue
+            if line.startswith(":"):
+                continue
+            if line.startswith("data:"):
+                data_lines.append(line[5:].lstrip(" "))
+        _flush_event()
+
+        if not candidates:
+            raise MCPProtocolError("MCP server returned empty SSE stream")
+        if request_id is not None:
+            for item in candidates:
+                if isinstance(item, dict) and item.get("id") == request_id:
+                    return item
+        for item in reversed(candidates):
+            if isinstance(item, dict) and ("result" in item or "error" in item):
+                return item
+        return candidates[-1]
+
+    try:
+        return json.loads(body)
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise MCPProtocolError("MCP server returned invalid JSON") from exc
+
+
 class MCPClient:
     """Minimal protocol client with injected HTTP transport for deterministic tests."""
 
@@ -51,9 +111,11 @@ class MCPClient:
         handshake_timeout: float | None = None,
         call_timeout: float | None = None,
         headers: dict[str, str] | None = None,
+        connect_addresses: Sequence[str] = (),
     ) -> None:
         self.endpoint = endpoint
         self.headers = dict(headers or {})
+        self.connect_addresses = tuple(connect_addresses)
         self._http = http_client
         self._owned_http: httpx.AsyncClient | None = None
         self._next_id = 0
@@ -87,6 +149,22 @@ class MCPClient:
         self._next_id += 1
         return self._next_id
 
+    def _target_and_wire_options(self) -> tuple[str, dict[str, str], dict[str, Any]]:
+        """当使用自管 HTTP 客户端且有预校验 IP 时直连已校验 IP，阻断 DNS Rebinding（S-02）。"""
+        base_headers = {
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+            **self.headers,
+        }
+        if self._owned_http is None or not self.connect_addresses:
+            return self.endpoint, base_headers, {}
+        parsed = urlparse(self.endpoint)
+        host = parsed.hostname or ""
+        pinned_url = build_pinned_connect_url(self.endpoint, self.connect_addresses[0])
+        pinned_headers = {"Host": format_host_authority(parsed), **base_headers}
+        extensions = {"sni_hostname": host} if parsed.scheme == "https" and host else {}
+        return pinned_url, pinned_headers, extensions
+
     async def _request(
         self,
         method: str,
@@ -107,22 +185,26 @@ class MCPClient:
         }
         if params is not None:
             message["params"] = params
+        target_url, wire_headers, extensions = self._target_and_wire_options()
+        content_type: str | None = None
         try:
+            stream_kwargs: dict[str, Any] = {
+                "json": message,
+                "headers": wire_headers,
+                "follow_redirects": False,
+                "timeout": timeout or self.call_timeout,
+            }
+            if extensions:
+                stream_kwargs["extensions"] = extensions
             async with self._http.stream(
                 "POST",
-                self.endpoint,
-                json=message,
-                headers={
-                    "Accept": "application/json, text/event-stream",
-                    "Content-Type": "application/json",
-                    **self.headers,
-                },
-                follow_redirects=False,
-                timeout=timeout or self.call_timeout,
+                target_url,
+                **stream_kwargs,
             ) as response:
                 if response.status_code in {401, 403}:
                     raise MCPAuthError("MCP server authentication rejected")
                 response.raise_for_status()
+                content_type = response.headers.get("content-type")
                 content_length = response.headers.get("content-length")
                 if content_length and int(content_length) > self.max_response_bytes:
                     raise MCPTransportError(
@@ -150,10 +232,7 @@ class MCPClient:
         finally:
             if self._inflight_request_id == request_id:
                 self._inflight_request_id = None
-        try:
-            payload = json.loads(body)
-        except (ValueError, json.JSONDecodeError) as exc:
-            raise MCPProtocolError("MCP server returned invalid JSON") from exc
+        payload = decode_mcp_http_body(body, content_type, request_id=request_id)
         if not isinstance(payload, dict) or payload.get("jsonrpc") != "2.0":
             raise MCPProtocolError("MCP server returned an invalid JSON-RPC envelope")
         if payload.get("error") is not None:
@@ -180,23 +259,25 @@ class MCPClient:
             timeout=self.handshake_timeout,
         )
         version = result.get("protocolVersion")
-        if version != "2025-06-18":
+        if (
+            not isinstance(version, str)
+            or version not in SUPPORTED_MCP_PROTOCOL_VERSIONS
+        ):
             raise MCPProtocolError("MCP protocol version is not supported")
         self._initialized = True
         # Notifications have no response; servers that do not need it still accept the call.
         if self._http is not None:
+            target_url, wire_headers, extensions = self._target_and_wire_options()
+            post_kwargs: dict[str, Any] = {
+                "json": {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                "headers": wire_headers,
+                "follow_redirects": False,
+                "timeout": self.handshake_timeout,
+            }
+            if extensions:
+                post_kwargs["extensions"] = extensions
             try:
-                await self._http.post(
-                    self.endpoint,
-                    json={"jsonrpc": "2.0", "method": "notifications/initialized"},
-                    headers={
-                        "Accept": "application/json, text/event-stream",
-                        "Content-Type": "application/json",
-                        **self.headers,
-                    },
-                    follow_redirects=False,
-                    timeout=self.handshake_timeout,
-                )
+                await self._http.post(target_url, **post_kwargs)
             except httpx.HTTPError as exc:
                 raise MCPTransportError("MCP initialized notification failed") from exc
         return result
@@ -267,22 +348,21 @@ class MCPClient:
             if self._inflight_request_id is not None
             else request_id
         )
+        target_url, wire_headers, extensions = self._target_and_wire_options()
+        cancel_kwargs: dict[str, Any] = {
+            "json": {
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": {"requestId": effective_id, "reason": "run cancelled"},
+            },
+            "headers": wire_headers,
+            "follow_redirects": False,
+            "timeout": 1.0,
+        }
+        if extensions:
+            cancel_kwargs["extensions"] = extensions
         try:
-            await self._http.post(
-                self.endpoint,
-                json={
-                    "jsonrpc": "2.0",
-                    "method": "notifications/cancelled",
-                    "params": {"requestId": effective_id, "reason": "run cancelled"},
-                },
-                headers={
-                    "Accept": "application/json, text/event-stream",
-                    "Content-Type": "application/json",
-                    **self.headers,
-                },
-                follow_redirects=False,
-                timeout=1.0,
-            )
+            await self._http.post(target_url, **cancel_kwargs)
         except httpx.HTTPError:
             # Cancellation is best-effort; the caller still discards late results.
             return

@@ -225,7 +225,9 @@ async def list_dependents(request_id: ResourceId, user: CurrentUser, db: DB):
     """009 反向视图：谁在等我（依赖我的需求，带标题与状态）。"""
     from app.services.request_service import get_request
 
-    await get_request(db, request_id, user.id)  # 归属校验（404 纪律）
+    await get_request(
+        db, request_id, user.id, allow_member=True
+    )  # 归属校验（含项目成员，S-04）
     pairs = await dependency_service.list_dependent_edges(db, request_id)
     # 反向视图的 Out 里 dependency_* 字段语义翻转为「后续方」的信息
     items = [
@@ -460,7 +462,9 @@ async def download_attachment(
     ``redirect=false`` 返回 ``{"url": ...}``，供浏览器端先用带鉴权的请求换签名
     URL 再跳转（``<a href>`` 无法携带 Bearer 头，直连只会 401）。
     """
-    request = await request_service.get_request(db, request_id, user.id)
+    request = await request_service.get_request(
+        db, request_id, user.id, allow_member=True
+    )
     normalized = artifact_service.normalize_key(key)
     url = await artifact_service.download_url_async(
         list(request.attachments or []), normalized

@@ -11,9 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import AppError
 from app.api.messages import raise_for_missing
+from app.models.request import Request
 from app.models.request_comment import RequestComment
 from app.models.user import User
-from app.services import notification_service, request_service
+from app.services import notification_service, project_member_service, request_service
 
 # 匹配 `@alice@company.com` 或 `@alice`（前置需为行首或非邮箱字符，避免误把普通邮箱中的 `@domain` 当成提及）
 _MENTION_RE = re.compile(
@@ -111,6 +112,23 @@ async def list_comments(
     ]
 
 
+async def filter_visible_mention_targets(
+    db: AsyncSession, req: Request, candidate_user_ids: Sequence[str]
+) -> list[str]:
+    """仅保留对当前需求拥有读权限（创建者 / 当前接收人 / 所属项目参与者）的提及接收人，防止私密需求标题与摘要越权外泄（S-05）。"""
+    visible: list[str] = []
+    project_id = getattr(req, "project_id", None)
+    for uid in candidate_user_ids:
+        if request_service.is_participant(req, uid):
+            visible.append(uid)
+            continue
+        if project_id and await project_member_service.is_participant(
+            db, project_id, uid
+        ):
+            visible.append(uid)
+    return visible
+
+
 async def create_comment(
     db: AsyncSession,
     *,
@@ -119,24 +137,30 @@ async def create_comment(
     body: str,
     explicit_mentioned_ids: Sequence[str] = (),
 ) -> dict[str, Any]:
-    """发表评论并向被 `@提及` 的在职同事发送实时通知（项目 viewer 返回 403）。"""
+    """发表评论并向具备需求可见性的被 `@提及` 在职同事发送实时通知（项目 viewer 返回 403）。"""
     req = await request_service.get_request(
         db, request_id, author.id, allow_member=True, require_write=True
     )
     tokens = extract_mention_tokens(body)
     mentioned_ids: list[str] = []
     if tokens or explicit_mentioned_ids:
+        # S-05：仅查询轻量标识与邮箱列，避免全表加载 User 完整 ORM（含 password_hash）
         active_users = list(
-            (await db.execute(select(User).where(User.status == "active")))
-            .scalars()
-            .all()
+            (
+                await db.execute(
+                    select(User.id, User.email, User.status).where(
+                        User.status == "active"
+                    )
+                )
+            ).all()
         )
-        mentioned_ids = match_mentioned_user_ids(
+        matched = match_mentioned_user_ids(
             body_tokens=tokens,
             explicit_ids=explicit_mentioned_ids,
             active_users=active_users,
             author_id=author.id,
         )
+        mentioned_ids = await filter_visible_mention_targets(db, req, matched)
 
     comment = RequestComment(
         request_id=req.id,
@@ -177,18 +201,23 @@ async def create_comment(
 async def delete_comment(
     db: AsyncSession, *, request_id: str, comment_id: str, user: User
 ) -> None:
-    """删除评论：评论作者本人、需求创建者或管理员可删；其他参与者 403。"""
-    req = await request_service.get_request(
-        db, request_id, user.id, allow_member=True, require_write=True
-    )
+    """删除评论：评论作者本人、需求创建者或管理员可删；其他参与者 403（S-04）。"""
+    if user.role == "admin":
+        req = await db.get(Request, request_id)
+        if req is None:
+            raise_for_missing("request")
+    else:
+        req = await request_service.get_request(
+            db, request_id, user.id, allow_member=True, require_write=True
+        )
     comment = await db.get(RequestComment, comment_id)
     if comment is None or comment.request_id != req.id:
-        raise_for_missing("request")
+        raise_for_missing("comment")
     if (
         comment.author_id != user.id
         and req.owner_id != user.id
         and user.role != "admin"
     ):
-        raise AppError("FORBIDDEN", "仅评论作者或需求创建者可删除该评论")
+        raise AppError("FORBIDDEN", "仅评论作者、需求创建者或管理员可删除该评论")
     await db.delete(comment)
     await db.flush()

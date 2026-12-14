@@ -219,7 +219,15 @@ def _transport_and_endpoint(
         spec = spec_for(server.command or "", server.args, server.env_keys)
         return build_stdio_client_factory(spec), server.normalized_endpoint_url, None
     try:
-        return MCPClient, validate_endpoint(server.normalized_endpoint_url).url, None
+        validated = validate_endpoint(server.normalized_endpoint_url)
+        pinned_addrs = validated.addresses
+        return (
+            lambda ep, _addrs=pinned_addrs, **kw: MCPClient(
+                ep, connect_addresses=_addrs, **kw
+            ),
+            validated.url,
+            None,
+        )
     except ValueError:
         # endpoint 不可用时仍要返回一个值：executor 需要它做标识，
         # 真正的拒绝由 policy_error 表达。
@@ -344,9 +352,8 @@ async def _authorize_current(
         )
     else:
         try:
-            endpoint_is_safe = (
-                validate_endpoint(current_endpoint).url == expected_endpoint
-            )
+            validated_cur = await asyncio.to_thread(validate_endpoint, current_endpoint)
+            endpoint_is_safe = validated_cur.url == expected_endpoint
         except ValueError:
             endpoint_is_safe = False
     return (
@@ -514,7 +521,9 @@ async def build_external_executors(
         headers, credential_error = _credential_headers(credential, server, owner_id)
         if credential_error is not None:
             policy_error = credential_error
-        client_factory, endpoint, endpoint_error = _transport_and_endpoint(server)
+        client_factory, endpoint, endpoint_error = await asyncio.to_thread(
+            _transport_and_endpoint, server
+        )
         if endpoint_error is not None:
             policy_error = endpoint_error
 

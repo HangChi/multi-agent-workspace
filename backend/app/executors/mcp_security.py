@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import socket
 from collections.abc import Callable, Sequence
@@ -112,3 +113,22 @@ def validate_endpoint(
         (parsed.scheme.lower(), normalized_netloc, parsed.path or "/", "", "")
     )
     return ValidatedEndpoint(url=normalized, host=host, port=port, addresses=addresses)
+
+
+async def validate_endpoint_async(
+    url: str,
+    *,
+    resolver: Resolver = socket.getaddrinfo,
+    redirect_url: str | None = None,
+    allowed_ports: set[int] | None = None,
+    require_https: bool | None = None,
+) -> ValidatedEndpoint:
+    """异步包装：在线程池中执行 DNS 解析与校验，避免阻塞 asyncio 事件循环（S-02）。"""
+    return await asyncio.to_thread(
+        validate_endpoint,
+        url,
+        resolver=resolver,
+        redirect_url=redirect_url,
+        allowed_ports=allowed_ports,
+        require_https=require_https,
+    )
