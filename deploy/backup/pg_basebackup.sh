@@ -133,9 +133,64 @@ EOF
 log "完成：$(basename "$OUT") (${SIZE} 字节) + $(basename "$WAL_OUT") (${WAL_SIZE} 字节)"
 log "LSN=${RECOVERY_LSN} 清单：$(basename "$MANIFEST")"
 
-# 保留最近 7 份基础备份（含其 WAL 包与清单）
-ls -1t "${BACKUP_DIR}"/base-*.tar.gz 2>/dev/null | grep -v -- '-wal.tar.gz' | tail -n +8 | while read -r old; do
+# 保留最近 KEEP_BASE_BACKUPS（默认 7）份基础备份（含其 WAL 包与清单）
+KEEP_BASE_BACKUPS="${KEEP_BASE_BACKUPS:-7}"
+tail_start=$((KEEP_BASE_BACKUPS + 1))
+ls -1t "${BACKUP_DIR}"/base-*.tar.gz 2>/dev/null | grep -v -- '-wal.tar.gz' | tail -n +"${tail_start}" | while read -r old; do
   base="${old%.tar.gz}"
   log "清理旧基础备份：$(basename "$old")"
   rm -f "$old" "${base}-wal.tar.gz" "${base}.manifest"
 done
+
+# 同步回收容器内 /wal-archive 中早于「最老保留基础备份起点」的归档 WAL 段（O-03），
+# 防止 pgwal 命名卷无限增长撑满宿主机磁盘，同时保留所有仍在窗口内的 PITR 恢复链。
+prune_wal_archive() {
+  local oldest_base oldest_wal_tar oldest_manifest oldest_lsn oldest_wal_seg
+  oldest_base="$(ls -1t "${BACKUP_DIR}"/base-*.tar.gz 2>/dev/null | grep -v -- '-wal.tar.gz' | tail -1 || true)"
+  [ -n "$oldest_base" ] || return 0
+
+  oldest_wal_tar="${oldest_base%.tar.gz}-wal.tar.gz"
+  oldest_manifest="${oldest_base%.tar.gz}.manifest"
+  oldest_wal_seg=""
+
+  if [ -f "$oldest_wal_tar" ]; then
+    oldest_wal_seg="$(tar -tzf "$oldest_wal_tar" 2>/dev/null \
+      | sed 's#.*/##' \
+      | grep -E '^[0-9A-F]{24}$' \
+      | sort \
+      | head -1 || true)"
+  fi
+
+  if [ -z "$oldest_wal_seg" ] && [ -f "$oldest_manifest" ]; then
+    oldest_lsn="$(grep '^recovery_lsn=' "$oldest_manifest" | cut -d= -f2 | tr -d '[:space:]' || true)"
+    if [ -n "$oldest_lsn" ]; then
+      oldest_wal_seg="$(psql_db postgres "SELECT pg_walfile_name('${oldest_lsn}'::pg_lsn)" 2>/dev/null | tr -d '[:space:]' || true)"
+    fi
+  fi
+
+  if [[ ! "$oldest_wal_seg" =~ ^[0-9A-F]{24}$ ]]; then
+    log "跳过 WAL 归档清理：未能解析最老保留备份 $(basename "$oldest_base") 的起始 WAL 段"
+    return 0
+  fi
+
+  if docker exec "$PG_CONTAINER" sh -c 'command -v pg_archivecleanup >/dev/null 2>&1'; then
+    log "按最老保留备份 $(basename "$oldest_base") 清理早于 ${oldest_wal_seg} 的归档 WAL"
+    docker exec -u postgres "$PG_CONTAINER" pg_archivecleanup /wal-archive "$oldest_wal_seg" || \
+      log "警告：pg_archivecleanup 执行失败，已跳过本次 WAL 清理"
+    # 顺带清理早于最老保留段的 .backup 历史标记文件
+    docker exec -u postgres "$PG_CONTAINER" sh -c '
+      cutoff="$1"
+      for f in /wal-archive/*.backup; do
+        [ -e "$f" ] || continue
+        seg="$(basename "$f" | cut -c1-24)"
+        if [ "${#seg}" -eq 24 ] && [ "$seg" \< "$cutoff" ]; then
+          rm -f "$f"
+        fi
+      done
+    ' -- "$oldest_wal_seg" || true
+  else
+    log "警告：容器 $PG_CONTAINER 内未找到 pg_archivecleanup，跳过 WAL 归档清理"
+  fi
+}
+
+prune_wal_archive

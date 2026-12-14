@@ -50,7 +50,7 @@ services:
           -c wal_level=replica \
           -c archive_mode=on \
           -c "archive_command=test ! -f /wal-archive/%f && cp %p /wal-archive/%f" \
-          -c archive_timeout=60
+          -c archive_timeout=${POSTGRES_ARCHIVE_TIMEOUT:-300}
     ports:
       - '127.0.0.1:5432:5432'
     volumes:

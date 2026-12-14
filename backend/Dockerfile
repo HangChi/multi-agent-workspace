@@ -54,13 +54,22 @@ FROM python:3.15-slim AS runtime
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    HOME=/opt/aw \
     # venv 在 PATH 最前：uvicorn/celery 入口由 uv 装进 .venv/bin
     PATH="/opt/aw/.venv/bin:$PATH"
 
 WORKDIR /opt/aw
 
-# 非 root 运行：创建低权限用户；应用目录归 app 所有（beat 需写 celerybeat-schedule）
-RUN groupadd --gid 10001 app && \
+# 预置 Stdio MCP 生态常用启动器（npx / node / uvx / uv）与根证书（O-01）：
+# 管理后台支持配置基于 `npx -y @modelcontextprotocol/...` 或 `uvx mcp-server-...` 的
+# Stdio MCP Server，生产 Worker / API 容器需直接具备对应运行时。
+COPY --from=ghcr.io/astral-sh/uv:0.12.5@sha256:e85be844203885286c60ffad8a858d48afb6c5a5c237ca0e67f12e74b8f174b1 /uv /uvx /usr/local/bin/
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends nodejs npm ca-certificates && \
+    rm -rf /var/lib/apt/lists/* && \
+    # 非 root 运行：创建低权限用户；应用目录归 app 所有（beat 需写 celerybeat-schedule，npx/uvx 需写缓存）
+    groupadd --gid 10001 app && \
     useradd --uid 10001 --gid app --shell /usr/sbin/nologin --home-dir /opt/aw app && \
     chown -R app:app /opt/aw
 

@@ -105,14 +105,23 @@ rollback() {
   log "已回滚到部署前的镜像。数据库迁移**不会**自动降级，请人工确认。"
 }
 
-on_error() {
+deploy_succeeded=0
+on_exit() {
   local code=$?
-  trap - ERR
+  trap - EXIT
+  if [ "$deploy_succeeded" -eq 1 ] && [ "$code" -eq 0 ]; then
+    return 0
+  fi
+  if [ "$code" -eq 0 ]; then
+    code=1
+  fi
   printf '[deploy] 部署中断（exit=%s）\n' "$code" >&2
   rollback
   exit "$code"
 }
-trap on_error ERR
+# 使用 EXIT 而非 ERR：Bash 中 `die()` 里的 `exit 1` 以及 `[ ... ] || die ...`
+# 不会触发 ERR trap，只有挂在 EXIT 上才能确保健康检查超时或进程崩溃判定失败时真正执行回滚。
+trap on_exit EXIT
 
 # ---------- 3. 构建 ----------
 if [ "${SKIP_BUILD:-0}" = "1" ]; then
@@ -183,5 +192,6 @@ for service in worker beat; do
   [ "$restarts" -le 1 ] || die "$service 连续重启（$restarts 次），疑似启动即崩"
 done
 
-trap - ERR
+deploy_succeeded=1
+trap - EXIT
 log "部署完成。回滚点仍保留为 aw-<service>:previous"
