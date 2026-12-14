@@ -706,3 +706,114 @@ async def test_s05_filter_visible_mention_targets_blocks_unauthorized_users(
         ["u-assignee", "u-proj-member", "u-random-outsider"],
     )
     assert visible == ["u-assignee", "u-proj-member"]
+
+
+# ---------- O-04：Prometheus 动态 PID 与全局队列深度 local_only 合并 ----------
+
+
+def test_metrics_process_id_is_dynamic_and_queue_depth_is_local_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    import os
+
+    from app.core import metrics
+
+    metrics.reset()
+    try:
+        published_keys: list[str] = []
+        published_payloads: list[dict[str, Any]] = []
+
+        class _FakeSyncRedis:
+            def set(self, key: str, value: str, ex: int | None = None) -> bool:
+                published_keys.append(key)
+                published_payloads.append(json.loads(value))
+                return True
+
+        fake_redis = _FakeSyncRedis()
+        monkeypatch.setattr(os, "getpid", lambda: 1001)
+        pid_a = metrics.process_id()
+        metrics.CELERY_QUEUE_DEPTH.set(42.0)
+        assert metrics.publish(fake_redis) is True
+
+        monkeypatch.setattr(os, "getpid", lambda: 2002)
+        pid_b = metrics.process_id()
+        assert metrics.publish(fake_redis) is True
+
+        assert pid_a != pid_b
+        assert published_keys[0].endswith(":1001")
+        assert published_keys[1].endswith(":2002")
+        assert (
+            published_payloads[0]["aw_celery_queue_depth"]["multiprocess_mode"]
+            == "local_only"
+        )
+
+        # 即便合并列表中带入历史残留的 aw_celery_queue_depth，也只保留当前抓取进程（第 0 份）的实时值
+        metrics.reset()
+        metrics.WS_CONNECTIONS.set(2.0)
+        metrics.CELERY_QUEUE_DEPTH.set(0.0)
+        local_snap = metrics.snapshot()
+
+        stale_remote = {
+            "aw_ws_connections_active": {
+                "kind": "gauge",
+                "help": "ws",
+                "labelnames": [],
+                "multiprocess_mode": "sum",
+                "series": {"{}": 3.0},
+            },
+            "aw_celery_queue_depth": {
+                "kind": "gauge",
+                "help": "q",
+                "labelnames": [],
+                "multiprocess_mode": "local_only",
+                "series": {"{}": 35.0},
+            },
+        }
+        rendered = metrics.render_merged(
+            metrics.merge_snapshots([local_snap, stale_remote])
+        )
+        assert "aw_ws_connections_active 5.0" in rendered
+        assert "aw_celery_queue_depth 0.0" in rendered
+    finally:
+        metrics.reset()
+
+
+# ---------- O-05：对外公网域名离线 V4 预签名下载与部署配置加固 ----------
+
+
+def test_presign_get_signs_public_https_endpoint_offline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pathlib import Path
+
+    from app.core.config import settings
+    from app.services import artifact_service
+
+    monkeypatch.setattr(settings, "minio_endpoint", "minio:9000")
+    monkeypatch.setattr(settings, "minio_secure", False)
+    monkeypatch.setattr(
+        settings, "minio_public_endpoint", "https://s3.prod.example.com"
+    )
+    monkeypatch.setattr(artifact_service, "_bucket_ready", True)
+    artifact_service._public_presign_minio_client.cache_clear()
+
+    url = artifact_service.presign_get("artifacts/run-1/report.pdf")
+    assert url.startswith(
+        f"https://s3.prod.example.com/{settings.minio_bucket}/artifacts/run-1/report.pdf?"
+    )
+    assert "X-Amz-Signature=" in url
+    assert "X-Amz-SignedHeaders=host" in url
+
+    repo_root = Path(__file__).resolve().parents[3]
+    compose_text = (repo_root / "deploy" / "docker-compose.yml").read_text(
+        encoding="utf-8"
+    )
+    nginx_text = (repo_root / "frontend" / "nginx.conf").read_text(encoding="utf-8")
+    ci_text = (repo_root / ".github" / "workflows" / "ci.yml").read_text(
+        encoding="utf-8"
+    )
+
+    assert "${FRONTEND_BIND_HOST:-127.0.0.1}:${FRONTEND_PORT:-8080}:80" in compose_text
+    assert "client_max_body_size 25m;" in nginx_text
+    assert "DEPLOY_KNOWN_HOSTS" in ci_text

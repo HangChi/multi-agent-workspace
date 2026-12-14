@@ -153,9 +153,15 @@ class Gauge(_Metric):
     kind = "gauge"
 
     def __init__(
-        self, name: str, help_text: str, labelnames: Iterable[str] = ()
+        self,
+        name: str,
+        help_text: str,
+        labelnames: Iterable[str] = (),
+        *,
+        multiprocess_mode: str = "sum",
     ) -> None:
         super().__init__(name, help_text, labelnames)
+        self.multiprocess_mode = multiprocess_mode
         self._values: dict[tuple[str, ...], float] = defaultdict(float)
 
     def set(self, value: float, **labels: str) -> None:
@@ -174,7 +180,10 @@ class Gauge(_Metric):
     def value(self, **labels: str) -> float:
         return self._values.get(_labels_key(self.labelnames, labels), 0.0)
 
-    snapshot = Counter.snapshot
+    def snapshot(self) -> dict[str, Any]:
+        snap = Counter.snapshot(self)  # type: ignore[arg-type]
+        snap["multiprocess_mode"] = self.multiprocess_mode
+        return snap
 
 
 class Histogram(_Metric):
@@ -232,32 +241,48 @@ class Histogram(_Metric):
 # ---------------------------------------------------------------------------
 
 
-def snapshot() -> dict[str, Any]:
-    """本进程全部指标的可序列化快照。"""
+def snapshot(*, exclude_local_only: bool = False) -> dict[str, Any]:
+    """本进程全部指标的可序列化快照（发布到 Redis 时可排除 local_only 全局探针量）。"""
     with _lock:
         metrics = list(_registry.items())
-    return {name: metric.snapshot() for name, metric in metrics}
+    return {
+        name: metric.snapshot()
+        for name, metric in metrics
+        if not (
+            exclude_local_only
+            and getattr(metric, "multiprocess_mode", "sum") == "local_only"
+        )
+    }
 
 
 def merge_snapshots(snapshots: Iterable[dict[str, Any]]) -> dict[str, Any]:
-    """按「指标名 + 标签组合」把多份快照相加。
+    """按「指标名 + 标签组合」把多份快照合并。
 
-    直方图逐桶相加、sum/count 相加；Counter/Gauge 直接相加（对连接数、队列
-    深度这类量，「各进程当前值之和」正是想要的语义）。
+    直方图逐桶相加、sum/count 相加；Counter 与默认 Gauge 相加；
+    `multiprocess_mode="local_only"` 的全局探针 Gauge（如 Celery 队列总深度）仅保留首份
+    （当前被抓取进程的实时读数），不跨多 Worker 重复相加或混入陈旧峰值（O-04）。
     """
     merged: dict[str, Any] = {}
-    for snap in snapshots:
+    for snap_idx, snap in enumerate(snapshots):
         for name, metric in snap.items():
+            mode = metric.get("multiprocess_mode", "sum")
             target = merged.get(name)
             if target is None:
+                if snap_idx > 0 and mode == "local_only":
+                    continue
                 target = {
                     "kind": metric["kind"],
                     "help": metric["help"],
                     "labelnames": metric["labelnames"],
                     "buckets": metric.get("buckets"),
+                    "multiprocess_mode": mode,
                     "series": {},
                 }
                 merged[name] = target
+            elif (
+                mode == "local_only" or target.get("multiprocess_mode") == "local_only"
+            ):
+                continue
             series = target["series"]
             for label_key, value in metric["series"].items():
                 if metric["kind"] == "histogram":
@@ -342,20 +367,28 @@ def reset() -> None:
 # 跨进程发布（Celery worker → Redis → API 的 /metrics 合并）
 # ---------------------------------------------------------------------------
 
-_PROCESS_ID = f"{socket.gethostname()}:{os.getpid()}"
+_HOSTNAME = socket.gethostname()
 
 
 def process_id() -> str:
-    """进程标识（host:pid）。容器重建后 pid 可能复用，配合 TTL 足以区分。"""
-    return _PROCESS_ID
+    """动态进程标识（host:pid，O-04）。
+
+    绝不在模块导入期固化 PID：Celery prefork 模式下父进程先导入本模块再 fork 子进程，
+    固化会导致所有 Worker 子进程写同一个 Redis key 互相覆盖。
+    """
+    return f"{_HOSTNAME}:{os.getpid()}"
 
 
 def publish(redis_client: Any) -> bool:
     """把本进程快照写进 Redis（同步客户端；失败返回 False 而不抛）。"""
     try:
         redis_client.set(
-            f"{REMOTE_PREFIX}{_PROCESS_ID}",
-            json.dumps(snapshot(), ensure_ascii=False, separators=(",", ":")),
+            f"{REMOTE_PREFIX}{process_id()}",
+            json.dumps(
+                snapshot(),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
             ex=REMOTE_TTL_SECONDS,
         )
         return True
@@ -447,9 +480,10 @@ def start_background_publisher_managed() -> Any:
 async def load_remote_snapshots(redis_client: Any) -> list[dict[str, Any]]:
     """读取其它进程的快照（排除自己，避免重复计数）。"""
     snapshots: list[dict[str, Any]] = []
+    own_key = f"{REMOTE_PREFIX}{process_id()}"
     try:
         async for key in redis_client.scan_iter(match=f"{REMOTE_PREFIX}*", count=100):
-            if key == f"{REMOTE_PREFIX}{_PROCESS_ID}":
+            if key == own_key:
                 continue
             raw = await redis_client.get(key)
             if not raw:
@@ -526,4 +560,5 @@ SANDBOX_DURATION = Histogram(
 CELERY_QUEUE_DEPTH = Gauge(
     "aw_celery_queue_depth",
     "Celery 默认队列积压任务数（抓取时从 broker 读取）",
+    multiprocess_mode="local_only",
 )

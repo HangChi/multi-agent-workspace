@@ -28,6 +28,20 @@ your-domain.com {
     reverse_proxy frontend:80
 }
 
+# 对象存储对外子域（O-05）：配合 .env 中 `MINIO_PUBLIC_ENDPOINT=https://s3.your-domain.com`，
+# 使远程浏览器的附件直传（POST Policy）与制品预签名下载（V4 Host 签名）均走 HTTPS 可达地址。
+s3.your-domain.com {
+    request_body {
+        max_size 25MB
+    }
+    reverse_proxy minio:9000 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
+
 # 本地测试（明文 HTTP，注释上面域名块、启用本块）：
 # :8080 {
 #     reverse_proxy /api/* api:8000

@@ -489,8 +489,10 @@ services:
       context: ../frontend
     container_name: aw-frontend
     restart: unless-stopped
+    # 默认仅绑定宿主机回环口供 Caddy 反代与本机健康检查（O-05），避免 Docker iptables 绕过防火墙对公网裸露明文 HTTP；
+    # 无外层反代的纯内网直连部署可在 .env 中显式设置 FRONTEND_BIND_HOST=0.0.0.0
     ports:
-      - '${FRONTEND_PORT:-8080}:80'
+      - '${FRONTEND_BIND_HOST:-127.0.0.1}:${FRONTEND_PORT:-8080}:80'
     logging: *default-logging
     deploy:
       resources:

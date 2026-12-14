@@ -381,12 +381,19 @@ jobs:
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
           mkdir -p ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          # 固定主机指纹：不做 StrictHostKeyChecking=no 那种"信任一切"的处理
-          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+          # O-05：优先使用仓库预置的 DEPLOY_KNOWN_HOSTS 严格校验主机指纹，杜绝部署时刻 TOFU 中间人风险
+          if [ -n "$DEPLOY_KNOWN_HOSTS" ]; then
+            printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+            chmod 600 ~/.ssh/known_hosts
+          else
+            echo "::warning::未配置 DEPLOY_KNOWN_HOSTS secret，回退到动态 ssh-keyscan（建议在仓库 Secrets 中固定目标主机指纹）"
+            ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+          fi
 
       - name: 远端拉取并部署
         env:

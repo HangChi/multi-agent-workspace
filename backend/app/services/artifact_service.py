@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Any, BinaryIO, cast
-from urllib.parse import unquote
+from urllib.parse import unquote, urlparse
 
 from minio import Minio
 from minio.datatypes import PostPolicy
@@ -39,14 +39,44 @@ _PUT_EXPIRY = timedelta(minutes=15)
 _GET_EXPIRY = timedelta(hours=1)
 
 
+def parse_minio_endpoint(raw_endpoint: str, default_secure: bool) -> tuple[str, bool]:
+    """解析 MinIO endpoint（支持裸 `host:port` 或完整 `http(s)://host[:port]`，O-05）。"""
+    cleaned = (raw_endpoint or "").strip()
+    if "://" in cleaned:
+        parsed = urlparse(cleaned)
+        return (parsed.netloc or parsed.path).rstrip(
+            "/"
+        ), parsed.scheme.lower() == "https"
+    return cleaned.rstrip("/"), default_secure
+
+
 @lru_cache(maxsize=1)
 def _minio_client() -> Minio:
-    """懒创建并复用进程级 MinIO 客户端（避免每次调用重建 urllib3 连接池）。"""
+    """懒创建并复用进程级内部 MinIO 客户端（避免每次调用重建 urllib3 连接池）。"""
+    host, secure = parse_minio_endpoint(settings.minio_endpoint, settings.minio_secure)
     return Minio(
-        settings.minio_endpoint,
+        host,
         access_key=settings.minio_access_key,
         secret_key=settings.minio_secret_key,
-        secure=settings.minio_secure,
+        secure=secure,
+    )
+
+
+@lru_cache(maxsize=4)
+def _public_presign_minio_client(
+    endpoint: str, access_key: str, secret_key: str, secure: bool
+) -> Minio:
+    """专用于离线生成对外预签名下载 URL 的 MinIO 客户端（O-05）。
+
+    显式指定 `region="us-east-1"` 后，`presigned_get_object` 全程在本地 CPU 完成 S3 V4
+    HMAC-SHA256 签名（将对外 `Host` 签入 `X-Amz-SignedHeaders`），无需在容器内连接外部公网域名。
+    """
+    return Minio(
+        endpoint,
+        access_key=access_key,
+        secret_key=secret_key,
+        secure=secure,
+        region="us-east-1",
     )
 
 
@@ -72,6 +102,8 @@ def reset_bucket_probe() -> None:
     _bucket_ready = False
     if hasattr(_minio_client, "cache_clear"):
         _minio_client.cache_clear()
+    if hasattr(_public_presign_minio_client, "cache_clear"):
+        _public_presign_minio_client.cache_clear()
 
 
 def validate_attachment(*, filename: str, size: int, mime_type: str) -> None:
@@ -140,34 +172,37 @@ def presign_upload(
 
 
 def _upload_base_url() -> str:
-    """对象存储的**浏览器可访问**基址（客户端直连上传用）。
-
-    ⚠️ 必须用 `minio_public_endpoint` 而不是 `minio_endpoint`。
-    后者是 compose 内的服务名（minio:9000），只有 API/Worker 能解析；
-    把它塞进返回给浏览器的 URL，前端上传会直接 DNS 失败（此前附件上传
-    在浏览器里根本走不通，但容器内跑的验收脚本看不出来）。
-
-    policy 签名只覆盖 policy 文档本身（bucket/key/条件），不含 host，
-    所以这里换对外地址不影响签名有效性。
-    """
-    endpoint = settings.minio_public_endpoint or settings.minio_endpoint
-    scheme = "https" if settings.minio_secure else "http"
-    return f"{scheme}://{endpoint}"
+    """对象存储的**浏览器可访问**基址（客户端直连上传用）。"""
+    raw = (settings.minio_public_endpoint or "").strip() or settings.minio_endpoint
+    host, secure = parse_minio_endpoint(raw, settings.minio_secure)
+    scheme = "https" if secure else "http"
+    return f"{scheme}://{host}"
 
 
 def presign_get(key: str) -> str:
-    """生成预签名 GET URL（下载）。
+    """生成预签名 GET URL（下载，O-05）。
 
-    ⚠️ 已知限制：签名里包含 Host。若 `MINIO_PUBLIC_ENDPOINT` 与
-    `MINIO_ENDPOINT` 不一致，这里产出的仍是容器内地址（`minio:9000`），
-    浏览器打不开。与上传路径不同，签名无法在事后改写 host。
-
-    要彻底解决，需让 API 用一个「外部可达且与签名一致」的 endpoint 建客户端
-    （对 MinIO 来说即把对外域名反代到 9000），或改成后端代理下载流。
-    在此之前，部署时应保证 MINIO_PUBLIC_ENDPOINT 与浏览器可达地址一致，
-    并让 MinIO 通过反代对外暴露。
+    当配置了不同于容器内 `MINIO_ENDPOINT` 的 `MINIO_PUBLIC_ENDPOINT`（例如 `https://s3.example.com`
+    或 `files.example.com:9000`）时，使用绑定对外 `Host` 且预设 `region` 的离线签名客户端直接签发
+    合法 V4 URL，消除远程浏览器拿到 `http://minio:9000/...` 无法解析的问题。
     """
     _ensure_bucket()
+    public_raw = (settings.minio_public_endpoint or "").strip()
+    internal_host, internal_secure = parse_minio_endpoint(
+        settings.minio_endpoint, settings.minio_secure
+    )
+    if public_raw:
+        pub_host, pub_secure = parse_minio_endpoint(public_raw, settings.minio_secure)
+        if (pub_host, pub_secure) != (internal_host, internal_secure):
+            signer = _public_presign_minio_client(
+                pub_host,
+                settings.minio_access_key,
+                settings.minio_secret_key,
+                pub_secure,
+            )
+            return signer.presigned_get_object(
+                settings.minio_bucket, key, expires=_GET_EXPIRY
+            )
     return _minio_client().presigned_get_object(
         settings.minio_bucket, key, expires=_GET_EXPIRY
     )
