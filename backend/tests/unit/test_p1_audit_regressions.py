@@ -316,3 +316,173 @@ async def test_fail_outside_execute_advances_orchestration_before_settling(
     expected_advance = f"advance_{strategy}"
     assert order == ["emit_failed", expected_advance, "settle_request"]
     assert db.commits == 2
+
+
+# ---------- B-01：追问 / 重试前置 429 配额校验与跨月追问增量计费 ----------
+
+
+async def test_followup_and_retry_reject_429_before_mutating_run_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B-01：配额耗尽时 followup_run / retry_run 在 API 层直接抛 429，绝不把已完成 Run 破坏为 running/failed。"""
+    from types import SimpleNamespace
+
+    from app.api.v1 import runs as runs_api
+    from app.models.request import Request
+    from app.schemas.run import RunReplyIn
+    from app.services.quota_service import QuotaExceeded
+
+    completed_run = _make_orm_run("run-done", status="completed")
+    completed_run.result = {"answer": "首轮结论"}
+    failed_run = _make_orm_run("run-fail", status="failed")
+    req = Request(
+        id="req-1",
+        owner_id="user-1",
+        project_id="proj-1",
+        title="t",
+        description="d",
+        priority="normal",
+        status="completed",
+    )
+
+    current_target: list[Run] = [completed_run]
+    enqueued: list[list[str]] = []
+
+    async def _fake_owned(*_a: Any, **_kw: Any) -> Run:
+        return current_target[0]
+
+    async def _over_quota(_db: Any, _owner: str, _proj: str | None = None) -> None:
+        raise QuotaExceeded(1000, 1000)
+
+    class _FakeDB:
+        async def get(self, _model: Any, _pk: str) -> Any:
+            return req
+
+        async def commit(self) -> None:
+            raise AssertionError("配额拒绝后不应发生事务提交")
+
+    monkeypatch.setattr(runs_api, "_get_owned_run", _fake_owned)
+    monkeypatch.setattr(runs_api, "assert_execution_quotas", _over_quota)
+    monkeypatch.setattr(runs_api, "_enqueue", enqueued.append)
+
+    user = SimpleNamespace(id="user-1", role="member")
+    with pytest.raises(QuotaExceeded) as exc1:
+        await runs_api.followup_run(
+            "run-done",
+            RunReplyIn(message="继续分析"),
+            user,
+            user,
+            _FakeDB(),  # type: ignore[arg-type]
+        )
+    assert exc1.value.status_code == 429
+    assert completed_run.status == "completed"
+    assert enqueued == []
+
+    current_target[0] = failed_run
+    with pytest.raises(QuotaExceeded) as exc2:
+        await runs_api.retry_run("run-fail", user, user, _FakeDB())  # type: ignore[arg-type]
+    assert exc2.value.status_code == 429
+    assert failed_run.status == "failed"
+    assert enqueued == []
+
+
+async def test_get_month_usage_includes_cross_month_followup_step_costs() -> None:
+    """B-01：上月创建的历史 Run 在本月发生追问产生的 Step 成本应计入本月配额用量。"""
+    from app.services import quota_service
+
+    class _ScalarOneResult:
+        def __init__(self, val: int) -> None:
+            self._val = val
+
+        def scalar_one(self) -> int:
+            return self._val
+
+    class _FakeDB:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def execute(self, _stmt: Any) -> _ScalarOneResult:
+            self.calls += 1
+            # 第 1 次查本月新建 Run（120 分），第 2 次查跨月历史 Run 本月新增 Step（35 分）
+            return _ScalarOneResult(120_000_000 if self.calls == 1 else 35_000_000)
+
+    usage = await quota_service.get_month_usage(_FakeDB(), "user-1")  # type: ignore[arg-type]
+    assert usage == 155
+
+
+# ---------- B-02：账单报表部门维度按物化路径子树汇总，对齐部门预算熔断口径 ----------
+
+
+def test_rollup_department_subtree_rows_matches_parent_department_budget_scope() -> (
+    None
+):
+    """B-02：一级部门无直属员工但下辖两个子部门时，报表展示子树汇总成本与预算水位，与熔断口径一致。"""
+    from app.services.stats_service import rollup_department_subtree_rows
+
+    hierarchy = [
+        {
+            "id": "d-rd",
+            "name": "研发中心",
+            "path": "/d-rd/",
+            "budget_cents": 10000,
+        },
+        {
+            "id": "d-ai",
+            "name": "AI 平台部",
+            "path": "/d-rd/d-ai/",
+            "budget_cents": 5000,
+        },
+        {
+            "id": "d-infra",
+            "name": "基础架构部",
+            "path": "/d-rd/d-infra/",
+            "budget_cents": None,
+        },
+        {
+            "id": "d-idle",
+            "name": "战略预备部",
+            "path": "/d-idle/",
+            "budget_cents": 2000,
+        },
+    ]
+    direct = [
+        {
+            "department_id": "d-ai",
+            "department_name": "AI 平台部",
+            "department_path": "/d-rd/d-ai/",
+            "budget_cents": 5000,
+            "run_count": 4,
+            "cost_micros": 4_000_000_000,
+        },
+        {
+            "department_id": "d-infra",
+            "department_name": "基础架构部",
+            "department_path": "/d-rd/d-infra/",
+            "budget_cents": None,
+            "run_count": 2,
+            "cost_micros": 2_500_000_000,
+        },
+        {
+            "department_id": None,
+            "department_name": None,
+            "department_path": None,
+            "budget_cents": None,
+            "run_count": 1,
+            "cost_micros": 500_000_000,
+        },
+    ]
+
+    rows = rollup_department_subtree_rows(direct, hierarchy, include_zero_budgeted=True)
+    by_name = {r["name"]: r for r in rows}
+
+    assert by_name["研发中心"]["cost_cents"] == 6500
+    assert by_name["研发中心"]["direct_cost_cents"] == 0
+    assert by_name["研发中心"]["run_count"] == 6
+    assert by_name["研发中心"]["budget_cents"] == 10000
+
+    assert by_name["AI 平台部"]["cost_cents"] == 4000
+    assert by_name["基础架构部"]["cost_cents"] == 2500
+    assert by_name["未归属部门"]["cost_cents"] == 500
+    # 设了预算但当月 0 消耗的部门在全局管理员视图下也保留展示，方便核对预算池
+    assert by_name["战略预备部"]["cost_cents"] == 0
+    assert by_name["战略预备部"]["budget_cents"] == 2000

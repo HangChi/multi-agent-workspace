@@ -23,6 +23,7 @@ from app.models.department import Department
 from app.models.project import Project
 from app.models.request import Request
 from app.models.run import Run
+from app.models.step import Step
 from app.models.user import User
 
 logger = structlog.get_logger(__name__)
@@ -71,20 +72,33 @@ class ScopedBudgetExceeded(QuotaExceeded):
 async def get_month_usage(db: AsyncSession, owner_id: str) -> int:
     """用户本月已发生成本（分）：按精确微分累加后再取整到分（兼容旧版整分行）。
 
-    Returns:
-        int: 月用量（分），无记录为 0
+    B-01：同时纳入「上月创建的 Run 在本月发起追问/重试产生的新增 Step 成本」，
+    防止跨自然月追问历史任务绕过当月成本配额。
     """
-    effective_micros = case(
-        (func.coalesce(Run.cost_micros, 0) > 0, Run.cost_micros),
-        else_=func.coalesce(Run.cost_cents, 0) * 1_000_000,
-    )
+    month_start = _month_start_utc()
+    effective_micros = _effective_micros_expr()
     stmt = select(func.coalesce(func.sum(effective_micros), 0)).where(
         Run.owner_id == owner_id,
-        Run.created_at >= _month_start_utc(),
+        Run.created_at >= month_start,
         Run.status != "cancelled",
     )
-    total_micros = int((await db.execute(stmt)).scalar_one() or 0)
-    return round(total_micros / 1_000_000)
+    current_runs_micros = int((await db.execute(stmt)).scalar_one() or 0)
+
+    cross_month_steps_stmt = (
+        select(func.coalesce(func.sum(Step.cost_cents), 0) * 1_000_000)
+        .select_from(Step)
+        .join(Run, Run.id == Step.run_id)
+        .where(
+            Run.owner_id == owner_id,
+            Run.created_at < month_start,
+            Run.status != "cancelled",
+            Step.created_at >= month_start,
+        )
+    )
+    cross_month_micros = int(
+        (await db.execute(cross_month_steps_stmt)).scalar_one() or 0
+    )
+    return round((current_runs_micros + cross_month_micros) / 1_000_000)
 
 
 def assert_quota_available(usage_cents: int, quota_cents: int) -> None:
@@ -128,7 +142,8 @@ def _effective_micros_expr():
 
 
 async def get_department_subtree_month_usage(db: AsyncSession, dept_path: str) -> int:
-    """统计某部门及其所有下级子部门成员在当月产生的有效成本（分）。"""
+    """统计某部门及其所有下级子部门成员在当月产生的有效成本（分，含跨月追问增量）。"""
+    month_start = _month_start_utc()
     effective_micros = _effective_micros_expr()
     stmt = (
         select(func.coalesce(func.sum(effective_micros), 0))
@@ -137,16 +152,32 @@ async def get_department_subtree_month_usage(db: AsyncSession, dept_path: str) -
         .join(Department, Department.id == User.department_id)
         .where(
             Department.path.like(f"{dept_path}%"),
-            Run.created_at >= _month_start_utc(),
+            Run.created_at >= month_start,
             Run.status != "cancelled",
         )
     )
-    total_micros = int((await db.execute(stmt)).scalar_one() or 0)
-    return round(total_micros / 1_000_000)
+    current_runs_micros = int((await db.execute(stmt)).scalar_one() or 0)
+
+    cross_stmt = (
+        select(func.coalesce(func.sum(Step.cost_cents), 0) * 1_000_000)
+        .select_from(Step)
+        .join(Run, Run.id == Step.run_id)
+        .join(User, User.id == Run.owner_id)
+        .join(Department, Department.id == User.department_id)
+        .where(
+            Department.path.like(f"{dept_path}%"),
+            Run.created_at < month_start,
+            Run.status != "cancelled",
+            Step.created_at >= month_start,
+        )
+    )
+    cross_micros = int((await db.execute(cross_stmt)).scalar_one() or 0)
+    return round((current_runs_micros + cross_micros) / 1_000_000)
 
 
 async def get_project_month_usage(db: AsyncSession, project_id: str) -> int:
-    """统计某项目名下需求在当月产生的有效成本（分）。"""
+    """统计某项目名下需求在当月产生的有效成本（分，含跨月追问增量）。"""
+    month_start = _month_start_utc()
     effective_micros = _effective_micros_expr()
     stmt = (
         select(func.coalesce(func.sum(effective_micros), 0))
@@ -154,12 +185,26 @@ async def get_project_month_usage(db: AsyncSession, project_id: str) -> int:
         .join(Request, Request.id == Run.request_id)
         .where(
             Request.project_id == project_id,
-            Run.created_at >= _month_start_utc(),
+            Run.created_at >= month_start,
             Run.status != "cancelled",
         )
     )
-    total_micros = int((await db.execute(stmt)).scalar_one() or 0)
-    return round(total_micros / 1_000_000)
+    current_runs_micros = int((await db.execute(stmt)).scalar_one() or 0)
+
+    cross_stmt = (
+        select(func.coalesce(func.sum(Step.cost_cents), 0) * 1_000_000)
+        .select_from(Step)
+        .join(Run, Run.id == Step.run_id)
+        .join(Request, Request.id == Run.request_id)
+        .where(
+            Request.project_id == project_id,
+            Run.created_at < month_start,
+            Run.status != "cancelled",
+            Step.created_at >= month_start,
+        )
+    )
+    cross_micros = int((await db.execute(cross_stmt)).scalar_one() or 0)
+    return round((current_runs_micros + cross_micros) / 1_000_000)
 
 
 async def _assert_department_budget(db: AsyncSession, owner_id: str) -> None:

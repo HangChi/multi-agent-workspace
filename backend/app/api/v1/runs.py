@@ -45,6 +45,7 @@ from app.schemas.sandbox import EgressAccessList, ExecutionDetail, ExecutionSumm
 from app.services import artifact_service, project_member_service, request_service
 from app.services.assignment_service import _enqueue
 from app.services.external_invocation_service import list_run_invocations
+from app.services.quota_service import assert_execution_quotas
 from app.services.request_service import settle_request_status
 from app.services.sandbox_service import execution_artifact_truncation
 from app.tasks import events as run_events
@@ -513,13 +514,16 @@ async def retry_run(run_id: ResourceId, _m: MemberUser, user: CurrentUser, db: D
     # 显式前置校验：failed / timeout / cancelled（人工中断）均可重试
     if run.status not in {"failed", "timeout", "cancelled"}:
         raise _conflict("仅失败、超时或已中断的运行可重试")
+    request = await db.get(Request, run.request_id)
+    await assert_execution_quotas(
+        db, run.owner_id, getattr(request, "project_id", None)
+    )
     run.bump_attempt()
     run.next_retry_at = None
     transition(run, RunStatus.QUEUED)
     run.clear_execution()
 
     # 若关联需求已收口为 failed/cancelled，重新拉回 running，保证后续完成时能再次正常 settle
-    request = await db.get(Request, run.request_id)
     if request is not None and request.status in {"failed", "cancelled"}:
         request.status = "running"
     restored_downstream = await _restore_orchestration_parent_on_retry(db, run)
@@ -701,6 +705,11 @@ async def followup_run(
     """已完成运行继续追问续跑（030）：保留历史步骤/制品/累计成本并携带前序对话进入下一轮。"""
     run = await _get_owned_run(db, run_id, user, require_write=True, for_update=True)
     updated_result = prepare_followup_turns(run, payload.message)
+    request = await db.get(Request, run.request_id)
+    # B-01：追问入口前置校验个人/部门/项目月度配额，超限直接返回 429 而不破坏已完成 Run 的终态
+    await assert_execution_quotas(
+        db, run.owner_id, getattr(request, "project_id", None)
+    )
     message = payload.message.strip()
 
     run.result = updated_result
@@ -708,7 +717,6 @@ async def followup_run(
     run.finished_at = None
     transition(run, RunStatus.RUNNING, force=True)
 
-    request = await db.get(Request, run.request_id)
     if request is not None and request.status == "completed":
         request.status = "running"
 

@@ -19,6 +19,7 @@ from app.models.project import Project
 from app.models.request import Request
 from app.models.run import Run
 from app.models.sandbox_execution import SandboxExecution
+from app.models.step import Step
 from app.models.user import User
 from app.orchestrator.state_machine import (
     ACTIVE_RUN_STATUSES,
@@ -199,6 +200,90 @@ def parse_billing_month(month: str | None = None) -> tuple[datetime, datetime, s
     return start, next_start, f"{year:04d}-{mon:02d}"
 
 
+def rollup_department_subtree_rows(
+    direct_rows: list[dict],
+    hierarchy_depts: list[dict],
+    *,
+    include_zero_budgeted: bool,
+) -> list[dict]:
+    """将按直属部门聚合的用量沿物化路径 `path` 向上汇总为子树口径（B-02），对齐部门预算熔断口径。"""
+    direct_by_path: list[tuple[str, int, int]] = []
+    direct_by_id: dict[str, tuple[int, int]] = {}
+    unassigned_runs = 0
+    unassigned_micros = 0
+
+    known_depts: dict[str, dict] = {}
+    for d in hierarchy_depts:
+        did = d.get("id")
+        if did:
+            known_depts[str(did)] = d
+
+    for row in direct_rows:
+        did = row.get("department_id")
+        runs = int(row.get("run_count") or 0)
+        micros = max(0, int(row.get("cost_micros") or 0))
+        if not did:
+            unassigned_runs += runs
+            unassigned_micros += micros
+            continue
+        did_str = str(did)
+        path = str(row.get("department_path") or f"/{did_str}/")
+        direct_by_path.append((path, runs, micros))
+        direct_by_id[did_str] = (runs, micros)
+        if did_str not in known_depts:
+            known_depts[did_str] = {
+                "id": did_str,
+                "name": row.get("department_name") or "未知部门",
+                "path": path,
+                "budget_cents": row.get("budget_cents"),
+            }
+
+    result: list[dict] = []
+    for did_str, meta in known_depts.items():
+        prefix = str(meta.get("path") or f"/{did_str}/")
+        sub_runs = sum(r for p, r, _m in direct_by_path if p.startswith(prefix))
+        sub_micros = sum(m for p, _r, m in direct_by_path if p.startswith(prefix))
+        budget = meta.get("budget_cents")
+        if (
+            sub_runs == 0
+            and sub_micros == 0
+            and not (include_zero_budgeted and budget is not None)
+        ):
+            continue
+        dir_runs, dir_micros = direct_by_id.get(did_str, (0, 0))
+        result.append(
+            {
+                "id": did_str,
+                "name": meta.get("name") or "未命名部门",
+                "budget_cents": budget,
+                "run_count": sub_runs,
+                "cost_micros": sub_micros,
+                "cost_cents": round(sub_micros / 1_000_000),
+                "direct_run_count": dir_runs,
+                "direct_cost_micros": dir_micros,
+                "direct_cost_cents": round(dir_micros / 1_000_000),
+            }
+        )
+
+    if unassigned_runs > 0 or unassigned_micros > 0:
+        result.append(
+            {
+                "id": None,
+                "name": "未归属部门",
+                "budget_cents": None,
+                "run_count": unassigned_runs,
+                "cost_micros": unassigned_micros,
+                "cost_cents": round(unassigned_micros / 1_000_000),
+                "direct_run_count": unassigned_runs,
+                "direct_cost_micros": unassigned_micros,
+                "direct_cost_cents": round(unassigned_micros / 1_000_000),
+            }
+        )
+
+    result.sort(key=lambda item: (-int(item["cost_micros"]), str(item["name"])))
+    return result
+
+
 async def billing_report(
     db: AsyncSession,
     *,
@@ -206,16 +291,53 @@ async def billing_report(
     is_admin: bool,
     month: str | None = None,
 ) -> dict:
-    """多维成本配额与账单报表（034 #11）：按项目 / 部门 / 模型三维聚合。
+    """多维成本配额与账单报表（034 #11 + B-01 跨月追问归属 + B-02 部门子树口径）。
 
     - admin 返回全组织范围（`scope="global"`）；
     - 普通成员返回本人名下有效运行聚合（`scope="personal"`）。
     """
     start, end, month_label = parse_billing_month(month)
-    effective_micros = case(
+    raw_run_micros = case(
         (func.coalesce(Run.cost_micros, 0) > 0, Run.cost_micros),
         else_=func.coalesce(Run.cost_cents, 0) * 1_000_000,
     )
+    # B-01：
+    # 1) 本月新建 Run 若在后续月份发生跨月追问（Step.created_at >= end），扣除归属未来月份的增量，冻结历史账单；
+    # 2) 历史月份新建的 Run 若在本月窗口 [start, end) 内发生跨月追问，按本月新增 Step 计入本月开销。
+    future_step_micros = (
+        select(func.coalesce(func.sum(Step.cost_cents), 0) * 1_000_000)
+        .where(Step.run_id == Run.id, Step.created_at >= end)
+        .correlate(Run)
+        .scalar_subquery()
+    )
+    in_window_step_micros = (
+        select(func.coalesce(func.sum(Step.cost_cents), 0) * 1_000_000)
+        .where(
+            Step.run_id == Run.id,
+            Step.created_at >= start,
+            Step.created_at < end,
+        )
+        .correlate(Run)
+        .scalar_subquery()
+    )
+    in_window_has_steps = (
+        select(func.count(Step.id))
+        .where(
+            Step.run_id == Run.id,
+            Step.created_at >= start,
+            Step.created_at < end,
+        )
+        .correlate(Run)
+        .scalar_subquery()
+    )
+    effective_micros = case(
+        (
+            and_(Run.created_at >= start, Run.created_at < end),
+            func.greatest(raw_run_micros - future_step_micros, 0),
+        ),
+        else_=in_window_step_micros,
+    )
+
     # 排除零成本的编排组容器父 Run（fan_out / pipeline / map_reduce 的真实开销在子 Agent Run 上；
     # router 直接在父 Run 上推理计费，保留统计）。避免运行次数双计以及模型明细出现 ¥0 占位行。
     is_orchestration_container = and_(
@@ -223,8 +345,10 @@ async def billing_report(
         Run.strategy.in_(("fan_out", "pipeline", "map_reduce")),
     )
     base_filters = [
-        Run.created_at >= start,
-        Run.created_at < end,
+        or_(
+            and_(Run.created_at >= start, Run.created_at < end),
+            and_(Run.created_at < start, in_window_has_steps > 0),
+        ),
         Run.status != RunStatus.CANCELLED.value,
         not_(is_orchestration_container),
     ]
@@ -273,12 +397,13 @@ async def billing_report(
         for row in proj_rows
     ]
 
-    # 3. 按部门聚合（含未归属部门）
+    # 3. 按部门子树聚合（B-02：沿物化路径向上汇总子部门用量，使上级部门预算水位与熔断口径一致）
     dept_rows = (
         await db.execute(
             select(
                 Department.id.label("department_id"),
                 Department.name.label("department_name"),
+                Department.path.label("department_path"),
                 Department.monthly_budget_cents.label("budget_cents"),
                 func.count(Run.id).label("run_count"),
                 func.coalesce(func.sum(effective_micros), 0).label("cost_micros"),
@@ -287,21 +412,67 @@ async def billing_report(
             .join(User, User.id == Run.owner_id)
             .outerjoin(Department, Department.id == User.department_id)
             .where(*base_filters)
-            .group_by(Department.id, Department.name, Department.monthly_budget_cents)
-            .order_by(func.coalesce(func.sum(effective_micros), 0).desc())
+            .group_by(
+                Department.id,
+                Department.name,
+                Department.path,
+                Department.monthly_budget_cents,
+            )
         )
     ).all()
-    by_department = [
+    ancestor_ids: set[str] = set()
+    for row in dept_rows:
+        if row.department_path:
+            for seg in str(row.department_path).split("/"):
+                if seg:
+                    ancestor_ids.add(seg)
+        elif row.department_id:
+            ancestor_ids.add(str(row.department_id))
+
+    dept_meta_filters = []
+    if ancestor_ids:
+        dept_meta_filters.append(Department.id.in_(ancestor_ids))
+    if is_admin:
+        dept_meta_filters.append(Department.monthly_budget_cents.is_not(None))
+
+    hierarchy_depts: list[dict] = []
+    if dept_meta_filters:
+        meta_rows = (
+            await db.execute(
+                select(
+                    Department.id,
+                    Department.name,
+                    Department.path,
+                    Department.monthly_budget_cents,
+                ).where(or_(*dept_meta_filters))
+            )
+        ).all()
+        hierarchy_depts = [
+            {
+                "id": r.id,
+                "name": r.name,
+                "path": r.path,
+                "budget_cents": r.monthly_budget_cents,
+            }
+            for r in meta_rows
+        ]
+
+    direct_dept_dicts = [
         {
-            "id": row.department_id,
-            "name": row.department_name or "未归属部门",
-            "budget_cents": row.budget_cents,
-            "run_count": int(row.run_count or 0),
-            "cost_micros": int(row.cost_micros or 0),
-            "cost_cents": round(int(row.cost_micros or 0) / 1_000_000),
+            "department_id": r.department_id,
+            "department_name": r.department_name,
+            "department_path": r.department_path,
+            "budget_cents": r.budget_cents,
+            "run_count": r.run_count,
+            "cost_micros": r.cost_micros,
         }
-        for row in dept_rows
+        for r in dept_rows
     ]
+    by_department = rollup_department_subtree_rows(
+        direct_dept_dicts,
+        hierarchy_depts,
+        include_zero_budgeted=is_admin,
+    )
 
     # 4. 按模型聚合（通过 Run.assignee_id 关联 Agent.model；组父 Run 记为协作组汇总）
     model_rows = (
