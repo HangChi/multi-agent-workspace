@@ -63,13 +63,50 @@ async def dispatch_history(db: AsyncSession, request_id: str) -> list[RequestDis
     return list((await db.execute(stmt)).scalars().all())
 
 
+def select_latest_batch_statuses(runs: list[Run]) -> list[str]:
+    """从需求名下全部历史 Run 中提取「最新一次分配批次」的状态列表（E-01）。
+
+    - 只要任一历史或当前 Run 仍处于非终态（`_ACTIVE_RUN_STATUSES`），原样纳入，
+      确保存在活跃执行时 `settle_request_status` 绝不提前收口。
+    - 全部终态时，仅取最新创建的一批根 Run（`parent_run_id IS NULL`，同事务同时间戳并列保留）
+      及其所属子 Run（`parent_run_id IN latest_root_ids`），排除画布重派前已被取代的旧失败/已取消批次，
+      避免「失败需求重派给新 Agent 执行成功后又被旧 Run 拖回 failed」。
+    """
+    if not runs:
+        return []
+    if any(r.status in _ACTIVE_RUN_STATUSES for r in runs):
+        return [r.status for r in runs]
+
+    roots = [r for r in runs if r.parent_run_id is None]
+    if not roots:
+        return [r.status for r in runs]
+
+    dated_roots = [r.created_at for r in roots if r.created_at is not None]
+    if not dated_roots:
+        latest_roots = roots
+    else:
+        latest_ts = max(dated_roots)
+        latest_roots = [
+            r for r in roots if r.created_at is None or r.created_at == latest_ts
+        ]
+
+    latest_root_ids = {r.id for r in latest_roots}
+    batch = [
+        r
+        for r in runs
+        if (r.parent_run_id is None and r.id in latest_root_ids)
+        or (r.parent_run_id is not None and r.parent_run_id in latest_root_ids)
+    ]
+    return [r.status for r in (batch or runs)]
+
+
 async def settle_request_status(db: AsyncSession, request_id: str) -> str | None:
-    """把需求状态推进到与它名下所有 Run 的实际结果一致。
+    """把需求状态推进到与它名下最新分配批次 Run 的实际结果一致。
 
     分配时需求被置为 running，但此前没有任何代码把它推进到终态：看板的
     「已完成 / 失败」两列永远是空的，卡片一直停在「执行中」。规则保持可预期：
-    还有未终态的 Run 就维持 running；否则 失败 > 取消 > 完成（任一子任务失败即
-    整体失败，用户取消过就显示已取消）。
+    还有未终态的 Run 就维持 running；否则在最新分配批次内按 失败 > 取消 > 完成 收口
+    （任一子任务失败即整体失败，用户取消过就显示已取消）。
 
     只处理 running 的需求，不覆盖 reaper 的判定，也不把 created/assigned 提前收口。
 
@@ -96,11 +133,12 @@ async def settle_request_status(db: AsyncSession, request_id: str) -> str | None
     # created/assigned 也纳进来，是行为变更而非重构。
     if request is None or request.status != RequestStatus.RUNNING.value:
         return None
-    statuses = list(
-        (await db.execute(select(Run.status).where(Run.request_id == request_id)))
+    all_runs = list(
+        (await db.execute(select(Run).where(Run.request_id == request_id)))
         .scalars()
         .all()
     )
+    statuses = select_latest_batch_statuses(all_runs)
     if not statuses or any(status in _ACTIVE_RUN_STATUSES for status in statuses):
         return None
     if any(status in FAILED_RUN_STATUSES for status in statuses):

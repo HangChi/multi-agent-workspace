@@ -314,12 +314,17 @@ async def _previous_stage_output(db, run: Run) -> str | None:
 async def _finalize_parent(
     db, parent_id: str, *, failed: bool, error: str | None, stages: list[Run]
 ) -> None:
-    """收敛 pipeline 父 Run（幂等：仅在 queued 时处理）。"""
-    parent = await db.get(Run, parent_id)
-    if parent is None or parent.status != "queued":
+    """收敛 pipeline 父 Run（幂等：仅在 queued/running 非终态时处理，加行锁防并发阶段重入）。"""
+    parent = (
+        (await db.execute(select(Run).where(Run.id == parent_id).with_for_update()))
+        .scalars()
+        .first()
+    )
+    if parent is None or parent.status not in {"queued", "running"}:
         return
 
-    transition(parent, RunStatus.RUNNING)
+    if parent.status == "queued":
+        transition(parent, RunStatus.RUNNING)
     if failed:
         parent.error = f"pipeline 中断：{error or '某阶段执行失败'}"
         transition(parent, RunStatus.FAILED)
