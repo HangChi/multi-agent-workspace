@@ -8,6 +8,7 @@
 Run 存在之前，塞不进 run 频道），payload 为 JSON 字符串。
 """
 
+import contextlib
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -145,9 +146,11 @@ async def _subscribe(channel: str, handler: EventHandler, on_ready) -> None:
                 continue
             await handler(payload)
     finally:
-        await pubsub.unsubscribe(channel)
+        with contextlib.suppress(Exception):
+            await pubsub.unsubscribe(channel)
         # 只关订阅对象，不关共享连接池：它是进程级单例，其他请求还在用
-        await pubsub.aclose()
+        with contextlib.suppress(Exception):
+            await pubsub.aclose()
 
 
 async def subscribe_run_events(

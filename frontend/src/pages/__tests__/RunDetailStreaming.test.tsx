@@ -189,4 +189,34 @@ describe('RunDetailPage 实时流式', () => {
       expect(screen.getByTestId('run-output-stage').textContent).toContain('已经输出了一半')
     })
   })
+
+  it('收到 run_timeout 时立即将详情页状态切换为超时并关闭连接（F-01）', async () => {
+    renderPage()
+    await waitFor(() => expect(MockWebSocket.instances.length).toBeGreaterThan(0))
+    const ws = MockWebSocket.instances[0]
+    act(() => ws.open())
+    await waitFor(() => expect(screen.getAllByText('执行中').length).toBeGreaterThan(0))
+
+    act(() => ws.emit({ type: 'run_timeout' }))
+
+    await waitFor(() => {
+      expect(screen.getAllByText('超时').length).toBeGreaterThan(0)
+      expect(ws.readyState).toBe(MockWebSocket.CLOSED)
+    })
+  })
+
+  it('收到 run_cancelled 时立即将详情页状态切换为已取消并关闭连接（F-01）', async () => {
+    renderPage()
+    await waitFor(() => expect(MockWebSocket.instances.length).toBeGreaterThan(0))
+    const ws = MockWebSocket.instances[0]
+    act(() => ws.open())
+    await waitFor(() => expect(screen.getAllByText('执行中').length).toBeGreaterThan(0))
+
+    act(() => ws.emit({ type: 'run_cancelled' }))
+
+    await waitFor(() => {
+      expect(screen.getAllByText('已取消').length).toBeGreaterThan(0)
+      expect(ws.readyState).toBe(MockWebSocket.CLOSED)
+    })
+  })
 })

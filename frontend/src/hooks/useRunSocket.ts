@@ -35,7 +35,7 @@ const HEARTBEAT_MS = 25_000
 const BEARER_PROTOCOL = 'aw.bearer'
 
 /** 终态事件：到达后 Run 已结束，无需保持连接 */
-const TERMINAL_EVENTS = new Set(['run_completed', 'run_failed', 'run_cancelled'])
+const TERMINAL_EVENTS = new Set(['run_completed', 'run_failed', 'run_cancelled', 'run_timeout'])
 
 function wsUrl(runId: string): string {
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'

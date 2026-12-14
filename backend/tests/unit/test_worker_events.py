@@ -83,3 +83,41 @@ def test_redis_outage_does_not_escape(monkeypatch):
     monkeypatch.setattr(events, "_client", _FakeRedis(fail=True))
 
     events.run_failed("run-1", "boom")  # 不抛异常即通过
+
+
+def test_run_timeout_cleans_stream_buffer_and_live_key(monkeypatch):
+    """F-01 回归：run_timeout 作为终态事件必须清理 _stream_buffers 与 Redis 短期快照。"""
+
+    class _LiveFakeRedis(_FakeRedis):
+        def __init__(self) -> None:
+            super().__init__()
+            self.hashes: dict[str, dict[str, str]] = {}
+            self.deleted: list[str] = []
+
+        def hset(self, key: str, field: str, value: str) -> int:
+            self.hashes.setdefault(key, {})[field] = value
+            return 1
+
+        def expire(self, key: str, ttl: int) -> bool:
+            return True
+
+        def delete(self, key: str) -> int:
+            self.deleted.append(key)
+            self.hashes.pop(key, None)
+            return 1
+
+    client = _LiveFakeRedis()
+    monkeypatch.setattr(events, "_client", client)
+    events._stream_buffers.pop("run-timeout-1", None)
+
+    events._publish(
+        "run-timeout-1",
+        {"type": "llm_delta", "seq": 1, "channel": "content", "delta": "半截输出"},
+    )
+    assert "run-timeout-1" in events._stream_buffers
+    assert events.live_key_for_run("run-timeout-1") in client.hashes
+
+    events.run_timeout("run-timeout-1")
+
+    assert "run-timeout-1" not in events._stream_buffers
+    assert events.live_key_for_run("run-timeout-1") in client.deleted

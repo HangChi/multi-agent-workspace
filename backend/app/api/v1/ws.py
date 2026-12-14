@@ -12,6 +12,7 @@
 """
 
 import asyncio
+import contextlib
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -183,18 +184,53 @@ async def _serve_ws_stream(
     sub_task = asyncio.create_task(_subscribe())
 
     try:
-        await asyncio.wait_for(ready.wait(), timeout=5)
-        await send({"type": "ready"})
-        if after_ready is not None:
-            await after_ready(send)
-    except TimeoutError:
-        logger.warning("ws_subscribe_slow", **slow_log_ctx)
+        ready_task = asyncio.create_task(ready.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {ready_task, sub_task},
+                timeout=5,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if sub_task in done:
+                exc = sub_task.exception() if not sub_task.cancelled() else None
+                logger.warning("ws_subscribe_failed", error=str(exc), **slow_log_ctx)
+                with contextlib.suppress(Exception):
+                    await websocket.close(code=1011, reason="upstream_disconnected")
+                return
+            if ready_task in done:
+                await send({"type": "ready"})
+                if after_ready is not None:
+                    await after_ready(send)
+            else:
+                logger.warning("ws_subscribe_slow", **slow_log_ctx)
+        finally:
+            if not ready_task.done():
+                ready_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await ready_task
 
-    try:
         while True:
+            recv_task = asyncio.create_task(websocket.receive_json())
+            done, _ = await asyncio.wait(
+                {recv_task, sub_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if sub_task in done:
+                if not recv_task.done():
+                    recv_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await recv_task
+                exc = sub_task.exception() if not sub_task.cancelled() else None
+                logger.warning("ws_subscription_ended", error=str(exc), **slow_log_ctx)
+                with contextlib.suppress(Exception):
+                    await websocket.close(code=1011, reason="upstream_disconnected")
+                break
+
             try:
-                message = await websocket.receive_json()
-            except (ValueError, TypeError):
+                message = recv_task.result()
+            except (WebSocketDisconnect, RuntimeError):
+                break
+            except (ValueError, TypeError, KeyError):
                 continue
             if isinstance(message, dict) and message.get("type") == "ping":
                 await send({"type": "pong"})

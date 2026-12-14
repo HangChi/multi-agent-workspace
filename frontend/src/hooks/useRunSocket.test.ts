@@ -133,7 +133,7 @@ describe('useRunSocket 终态关闭', () => {
     expect(MockWebSocket.instances).toHaveLength(1)
   })
 
-  it.each(['run_failed', 'run_cancelled'])('收到 %s 同样关闭', (type: string) => {
+  it.each(['run_failed', 'run_cancelled', 'run_timeout'])('收到 %s 同样关闭', (type: string) => {
     vi.useFakeTimers()
     setup()
     const ws = MockWebSocket.instances[0]

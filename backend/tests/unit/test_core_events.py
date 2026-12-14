@@ -84,3 +84,89 @@ async def test_subscribe_skips_invalid_json_and_non_message(monkeypatch):
 
     assert handled == [{"ok": True}]
     assert ready == [1]
+
+
+async def test_subscribe_aclose_runs_even_when_unsubscribe_fails(monkeypatch):
+    """F-01 回归：Redis 断连导致 unsubscribe 抛错时，aclose() 仍必须执行以释放连接。"""
+    closed = False
+
+    class _BrokenPubSub:
+        async def subscribe(self, channel):
+            pass
+
+        async def listen(self):
+            if False:
+                yield {}
+            raise ConnectionError("redis socket dropped")
+
+        async def unsubscribe(self, channel):
+            raise ConnectionError("cannot unsubscribe on dead socket")
+
+        async def aclose(self):
+            nonlocal closed
+            closed = True
+
+    class _Client:
+        def pubsub(self):
+            return _BrokenPubSub()
+
+    monkeypatch.setattr(events, "_redis_client", lambda: _Client())
+
+    import pytest
+
+    with pytest.raises(ConnectionError, match="redis socket dropped"):
+        await events._subscribe("run:dead", lambda _p: None, on_ready=None)  # type: ignore[arg-type]
+
+    assert closed is True
+
+
+async def test_ws_stream_closes_1011_when_subscription_task_dies():
+    """F-01 回归：底层 Redis 订阅任务异常退出时，服务端必须主动以 1011 关闭 WS 而非继续假活回 pong。"""
+    import asyncio
+
+    from app.api.v1 import ws as ws_module
+    from app.core import metrics
+
+    class _FakeWebSocket:
+        def __init__(self) -> None:
+            self.accepted = False
+            self.sent: list[dict] = []
+            self.closed_with: tuple[int, str] | None = None
+            self._block = asyncio.Event()
+
+        async def accept(self, subprotocol=None) -> None:
+            self.accepted = True
+
+        async def send_json(self, payload: dict) -> None:
+            self.sent.append(payload)
+
+        async def receive_json(self) -> dict:
+            await self._block.wait()
+            return {"type": "ping"}
+
+        async def close(self, code: int = 1000, reason: str = "") -> None:
+            self.closed_with = (code, reason)
+            self._block.set()
+
+    async def _dying_subscribe(_send, on_ready) -> None:
+        await on_ready()
+        await asyncio.sleep(0.02)
+        raise ConnectionError("redis pubsub died")
+
+    fake_ws = _FakeWebSocket()
+    before = metrics.WS_CONNECTIONS.value()
+    await asyncio.wait_for(
+        ws_module._serve_ws_stream(
+            fake_ws,  # type: ignore[arg-type]
+            subprotocol="aw.bearer",
+            subscribe_fn=_dying_subscribe,
+            slow_log_ctx={"run_id": "run-1"},
+        ),
+        timeout=2.0,
+    )
+    after = metrics.WS_CONNECTIONS.value()
+
+    assert fake_ws.accepted is True
+    assert {"type": "ready"} in fake_ws.sent
+    assert fake_ws.closed_with == (1011, "upstream_disconnected")
+    assert after == before

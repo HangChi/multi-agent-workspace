@@ -236,7 +236,9 @@ def _truncate_step_payload(value: Any, max_chars: int = 4096) -> Any:
 # 都向 Redis 执行 HGET 拉回 24 KiB 字符串导致 O(N²) 网络往返；容量受界防止异常残留。
 _MAX_TRACKED_RUNS = 256
 _stream_buffers: dict[str, dict[str, str]] = {}
-_TERMINAL_EVENT_TYPES = frozenset({"run_completed", "run_failed", "run_cancelled"})
+_TERMINAL_EVENT_TYPES = frozenset(
+    {"run_completed", "run_failed", "run_cancelled", "run_timeout"}
+)
 
 
 def _get_run_buffer(run_id: str) -> dict[str, str]:

@@ -521,7 +521,37 @@ export function RunDetailPage() {
         break
       case 'run_failed':
         setRun((prev) =>
-          prev ? { ...prev, status: 'failed', error: (event.error as string) ?? prev.error } : prev
+          prev
+            ? {
+                ...prev,
+                status: 'failed',
+                error: (event.error as string) ?? prev.error,
+                finished_at: prev.finished_at ?? new Date().toISOString(),
+              }
+            : prev
+        )
+        break
+      case 'run_timeout':
+        setRun((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: 'timeout',
+                error: typeof event.error === 'string' ? event.error : prev.error,
+                finished_at: prev.finished_at ?? new Date().toISOString(),
+              }
+            : prev
+        )
+        break
+      case 'run_cancelled':
+        setRun((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: 'cancelled',
+                finished_at: prev.finished_at ?? new Date().toISOString(),
+              }
+            : prev
         )
         break
       case 'run_completed':
@@ -531,6 +561,7 @@ export function RunDetailPage() {
                 ...prev,
                 status: 'completed',
                 result: (event.result as Record<string, unknown>) ?? prev.result,
+                finished_at: prev.finished_at ?? new Date().toISOString(),
               }
             : prev
         )

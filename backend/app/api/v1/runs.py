@@ -420,12 +420,84 @@ async def cancel_run(run_id: ResourceId, _m: MemberUser, user: CurrentUser, db: 
     # 取消后需求也要收口，否则看板上这张卡片永远停在「执行中」
     await settle_request_status(db, run.request_id)
     await db.commit()
+    try:
+        if cancellable:
+            run_events.run_cancelled(run.id)
+        for child_id in cancelled_children:
+            run_events.run_cancelled(child_id)
+    except Exception as exc:  # noqa: BLE001 - Redis 实时通知异常不阻断取消响应
+        logger.warning("cancel_event_publish_failed: %s", exc)
     return {
         "status": "cancelled" if cancellable else run.status,
         "cancelled_runs": 1 + len(cancelled_children)
         if cancellable
         else len(cancelled_children),
     }
+
+
+async def _restore_orchestration_parent_on_retry(
+    db: AsyncSession, run: Run
+) -> list[str]:
+    """子阶段手动重试时复位编排父 Run 及因级联取消的后续阶段（E-03），返回被复位的下游阶段 ID。"""
+    if not run.parent_run_id:
+        return []
+    parent = await db.get(Run, run.parent_run_id)
+    if parent is None or parent.status not in {"failed", "timeout", "cancelled"}:
+        return []
+
+    restored_ids: list[str] = []
+    if run.strategy == "map_reduce" and run.sequence == 1:
+        # Map 分支重试：将父 Run 复位回 queued 并重装此前因级联取消的汇聚节点
+        parent.status = "queued"
+        parent.error = None
+        parent.finished_at = None
+        reducers = (
+            (
+                await db.execute(
+                    select(Run).where(
+                        Run.parent_run_id == run.parent_run_id,
+                        Run.sequence == 2,
+                        Run.status == "cancelled",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for reducer in reducers:
+            reducer.bump_attempt()
+            transition(reducer, RunStatus.QUEUED)
+            reducer.clear_execution()
+            restored_ids.append(reducer.id)
+    elif run.strategy == "pipeline":
+        # Pipeline 阶段重试：父 Run 复位回 queued（与 _finalize_parent 衔接），
+        # 并重装本阶段之后此前因级联取消的下游阶段，确保本阶段完成后链路能继续向后推进
+        parent.status = "queued"
+        parent.error = None
+        parent.finished_at = None
+        downstream_stages = (
+            (
+                await db.execute(
+                    select(Run).where(
+                        Run.parent_run_id == run.parent_run_id,
+                        Run.sequence > (run.sequence or 0),
+                        Run.status == "cancelled",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for stage in downstream_stages:
+            stage.bump_attempt()
+            transition(stage, RunStatus.QUEUED)
+            stage.clear_execution()
+            restored_ids.append(stage.id)
+    else:
+        parent.status = "running"
+        parent.error = None
+        parent.finished_at = None
+    return restored_ids
 
 
 @router.post("/{run_id}/retry", status_code=202)
@@ -450,34 +522,7 @@ async def retry_run(run_id: ResourceId, _m: MemberUser, user: CurrentUser, db: D
     request = await db.get(Request, run.request_id)
     if request is not None and request.status in {"failed", "cancelled"}:
         request.status = "running"
-    if run.parent_run_id:
-        parent = await db.get(Run, run.parent_run_id)
-        if parent is not None and parent.status in {"failed", "timeout", "cancelled"}:
-            if run.strategy == "map_reduce" and run.sequence == 1:
-                # Map 分支重试：将父 Run 复位回 queued 并重装此前因级联取消的汇聚节点
-                parent.status = "queued"
-                parent.error = None
-                parent.finished_at = None
-                reducers = (
-                    (
-                        await db.execute(
-                            select(Run).where(
-                                Run.parent_run_id == run.parent_run_id,
-                                Run.sequence == 2,
-                                Run.status == "cancelled",
-                            )
-                        )
-                    )
-                    .scalars()
-                    .all()
-                )
-                for reducer in reducers:
-                    transition(reducer, RunStatus.QUEUED)
-                    reducer.clear_execution()
-            else:
-                parent.status = "running"
-                parent.error = None
-                parent.finished_at = None
+    restored_downstream = await _restore_orchestration_parent_on_retry(db, run)
 
     await write_audit(
         db,
@@ -488,6 +533,12 @@ async def retry_run(run_id: ResourceId, _m: MemberUser, user: CurrentUser, db: D
         detail={"from_status": from_status, "attempt": run.attempt},
     )
     await db.commit()
+    try:
+        run_events.status_change(run.id, "queued")
+        for downstream_id in restored_downstream:
+            run_events.status_change(downstream_id, "queued")
+    except Exception as exc:  # noqa: BLE001 - Redis 实时通知异常不阻断入队
+        logger.warning("retry_event_publish_failed: %s", exc)
     # 重新入队（FR-017）：failed → queued 后必须让 Worker 再次消费
     _enqueue([run.id])
     return {"status": "queued"}
