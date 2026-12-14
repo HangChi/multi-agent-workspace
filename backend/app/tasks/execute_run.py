@@ -261,16 +261,25 @@ async def _persist_steps(db, run: Run, steps: list[dict]) -> None:
 
 
 def _enqueue(run_ids: list[str]) -> None:
-    """把 Run 入队（pipeline 链式推进用）。失败只告警，不影响当前执行结果。"""
+    """把 Run 入队（pipeline / map_reduce 链式推进用）。失败只告警，不影响当前执行结果（E-06）。
+
+    必须捕获宽泛 Exception：Kombu 的 OperationalError 与 redis-py 的 ConnectionError
+    均不继承内建 ConnectionError / OSError，与 assignment_service._enqueue 对齐。
+    """
     for run_id in run_ids:
         try:
             celery_app.send_task("app.tasks.execute_run.execute_run", args=[run_id])
-        except (ConnectionError, OSError, ValueError) as exc:
-            logger.warning("celery_enqueue_failed", run_id=run_id, error=str(exc))
+        except Exception as exc:  # noqa: BLE001 - broker 抖动降级为告警，由 reaper/手动重试兜底
+            logger.warning(
+                "celery_enqueue_failed",
+                run_id=run_id,
+                error_type=type(exc).__name__,
+                error=str(exc)[:200],
+            )
 
 
 def _enqueue_with_delay(run_id: str, delay_seconds: float) -> None:
-    """延迟入队（006 自动重试）。
+    """延迟入队（006 自动重试，E-06 补齐 Kombu/Redis 宽泛异常捕获）。
 
     用 `countdown` 而不是 Celery 的 `self.retry()`：见
     `specs/006-run-retry/research.md` R-01——后者会重新抛出异常、让
@@ -278,8 +287,8 @@ def _enqueue_with_delay(run_id: str, delay_seconds: float) -> None:
     正是要防的重复执行。这里投递的是一个**全新任务**，靠 Redis 锁保证
     同一时刻只有一个执行体。
 
-    失败只告警： broker 不可用时 Run 已落在 `retrying` + `next_retry_at`，
-    reaper 不会回收它（FR-012），用户可手动重试——不会静默丢失。
+    失败只告警：broker 不可用时 Run 已落在 `retrying` + `next_retry_at`，
+    用户可手动重试或待过期后由 reaper 兜底——不会因未捕获异常打崩当前 Worker。
     """
     try:
         celery_app.send_task(
@@ -287,8 +296,13 @@ def _enqueue_with_delay(run_id: str, delay_seconds: float) -> None:
             args=[run_id],
             countdown=max(0.0, delay_seconds),
         )
-    except (ConnectionError, OSError, ValueError) as exc:
-        logger.warning("celery_retry_enqueue_failed", run_id=run_id, error=str(exc))
+    except Exception as exc:  # noqa: BLE001 - broker 抖动降级为告警
+        logger.warning(
+            "celery_retry_enqueue_failed",
+            run_id=run_id,
+            error_type=type(exc).__name__,
+            error=str(exc)[:200],
+        )
 
 
 async def _previous_stage_output(db, run: Run) -> str | None:

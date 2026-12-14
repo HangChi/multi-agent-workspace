@@ -568,6 +568,14 @@ class ReActRunner:
                 return run.status
 
             duration_ms = int((time.monotonic() - started) * 1000)
+            if getattr(resp, "multimodal_fallback", False):
+                await publish_event(
+                    {
+                        "type": "log_line",
+                        "level": "warning",
+                        "line": "当前模型不支持图片视觉输入，已自动剥离图片附件并降级为纯文本上下文继续执行",
+                    }
+                )
 
             # 4. 累计成本 + 熔断检查（FR-019/SC-006：cost > limit 终止）
             # 兼容只提供整分的 LLM 实现（第三方/测试替身）：没有微分时按时

@@ -16,9 +16,12 @@ from typing import Any
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 import litellm
+import structlog
 
 from app.core import metrics
 from app.core.config import settings
+
+logger = structlog.get_logger(__name__)
 
 
 class LLMClientError(Exception):
@@ -92,6 +95,57 @@ class LLMResponse:
     cost_micros: int = 0
     needs_input: bool = False
     needs_input_message: str = ""
+    multimodal_fallback: bool = False
+
+
+_NON_VISION_ERROR_MARKERS = (
+    "context_length",
+    "maximum context length",
+    "context window",
+    "too many tokens",
+    "token limit",
+    "content_filter",
+    "content_policy",
+    "moderation",
+    "safety",
+    "tool_choice",
+    "tools[",
+    "function.parameters",
+)
+
+_MULTIMODAL_REJECTION_MARKERS = (
+    "image_url",
+    "multimodal",
+    "multi-modal",
+    "vision",
+    "does not support image",
+    "not support image",
+    "unsupported image",
+    "image input",
+    "images are not supported",
+    "expected string",
+    "must be a string",
+    "content must be string",
+    "array of content",
+    "list of content",
+)
+
+
+def is_multimodal_rejection(exc: BaseException) -> bool:
+    """精准判定网关异常是否源于「纯文本模型不支持多模态/图片块」（E-07）。
+
+    排除瞬时网络/5xx 故障以及上下文超长、内容安全拦截、工具 Schema 报错等普通 400 错误，
+    防止将无关 400 误判为视觉不支持而静默剥离图片并产生二次计费调用。
+    """
+    if isinstance(
+        exc,
+        (ConnectionError, TimeoutError, OSError, *TRANSIENT_LITELLM_ERRORS),
+    ):
+        return False
+    text = str(exc).lower()
+    if any(marker in text for marker in _NON_VISION_ERROR_MARKERS):
+        return False
+    return any(marker in text for marker in _MULTIMODAL_REJECTION_MARKERS)
 
 
 # 模型单价表：每 1K token 成本（美元）。元组 (input, output)。
@@ -381,33 +435,18 @@ class LiteLLMClient:
                 timeout=deadline,
             )
 
-        def _is_multimodal_rejection(exc: BaseException) -> bool:
-            if isinstance(
-                exc,
-                (ConnectionError, TimeoutError, OSError, *TRANSIENT_LITELLM_ERRORS),
-            ):
-                return False
-            text = str(exc).lower()
-            return any(
-                marker in text
-                for marker in (
-                    "image_url",
-                    "multimodal",
-                    "vision",
-                    "image",
-                    "content",
-                    "badrequesterror",
-                    "400",
-                    "invalid",
-                    "unsupported",
-                )
-            )
-
+        multimodal_stripped = False
         try:
             try:
                 response = await _invoke(effective_messages)
             except Exception as first_exc:
-                if has_images and _is_multimodal_rejection(first_exc):
+                if has_images and is_multimodal_rejection(first_exc):
+                    logger.warning(
+                        "llm_multimodal_stripped_fallback",
+                        model=self.model,
+                        error=str(first_exc)[:200],
+                    )
+                    multimodal_stripped = True
                     effective_messages = _strip_image_parts(messages)
                     response = await _invoke(effective_messages)
                 else:
@@ -429,8 +468,14 @@ class LiteLLMClient:
                     if (
                         has_images
                         and effective_messages is messages
-                        and _is_multimodal_rejection(stream_exc)
+                        and is_multimodal_rejection(stream_exc)
                     ):
+                        logger.warning(
+                            "llm_multimodal_stripped_fallback",
+                            model=self.model,
+                            error=str(stream_exc)[:200],
+                        )
+                        multimodal_stripped = True
                         effective_messages = _strip_image_parts(messages)
                         retry_resp = await _invoke(effective_messages)
                         if hasattr(retry_resp, "__aiter__"):
@@ -504,6 +549,7 @@ class LiteLLMClient:
             cost_micros=cost_micros,
             needs_input=needs_input,
             needs_input_message=needs_input_message,
+            multimodal_fallback=multimodal_stripped,
         )
 
     @staticmethod
