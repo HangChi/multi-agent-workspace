@@ -1542,6 +1542,36 @@ async def _execute(
             logger.exception("request_settle_failed", run_id=_run_id_for_log(run))
 
 
+async def _fail_outside_execute(
+    db: AsyncSession,
+    run: Run,
+    error: str,
+    *,
+    emit_to: str | None = None,
+) -> None:
+    """在 `_execute()` 外部（入口配额熔断或致命异常）终结 Run，并同步推进父编排与需求收敛（E-05）。"""
+    if run.status == RunStatus.QUEUED.value:
+        transition(run, RunStatus.RUNNING)
+    await _fail_run(db, run, error, settle=False, emit_to=emit_to)
+    parent_id = getattr(run, "parent_run_id", None)
+    strategy = getattr(run, "strategy", None)
+    if strategy == "pipeline" and parent_id:
+        try:
+            await _advance_pipeline(db, run)
+        except Exception:
+            logger.exception("pipeline_advance_failed", run_id=_run_id_for_log(run))
+    elif strategy == "map_reduce" and parent_id:
+        try:
+            await _advance_map_reduce(db, run)
+        except Exception:
+            logger.exception("map_reduce_advance_failed", run_id=_run_id_for_log(run))
+    try:
+        if await settle_request_status(db, run.request_id):
+            await db.commit()
+    except Exception:
+        logger.exception("request_settle_failed", run_id=_run_id_for_log(run))
+
+
 @celery_app.task(name="app.tasks.execute_run.execute_run", bind=True, max_retries=2)
 def execute_run(self, run_id: str) -> str:
     """Worker 消费：执行一个 Run（同步 def，内部 async 驱动）。
@@ -1591,13 +1621,11 @@ def execute_run(self, run_id: str) -> str:
                     db, run.owner_id, getattr(req_row, "project_id", None)
                 )
             except QuotaExceeded as quota_exc:
-                # settle=True：需求已分配给本 Run，拒绝执行也必须把它收口成 failed，
-                # 否则需求会永久停在 running 等一个永远不会完成的任务。
-                await _fail_run(
+                # E-05：在 _execute 之外触发配额拒绝时，同样需要推进 pipeline / map_reduce 父状态机再收口需求
+                await _fail_outside_execute(
                     db,
                     run,
                     quota_exc.message or "月配额已用尽，任务被拒绝执行",
-                    settle=True,
                     emit_to=run_id,
                 )
                 return "failed"
@@ -1615,16 +1643,10 @@ def execute_run(self, run_id: str) -> str:
             async with SessionLocal() as db:
                 run = await db.get(Run, run_id)
                 if run is not None:
-                    # 状态机要求 queued → running → failed；若仍在 queued（任务消费即崩），
-                    # 先合法迁移到 running 再 failed，避免 TransitionError
-                    if run.status == "queued":
-                        transition(run, RunStatus.RUNNING)
-                    # settle=True：致命错误是终态，需求必须跟着收口。
-                    await _fail_run(
+                    await _fail_outside_execute(
                         db,
                         run,
                         f"执行器致命错误: {error_text}",
-                        settle=True,
                         emit_to=run_id,
                     )
 

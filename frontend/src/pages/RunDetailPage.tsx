@@ -839,7 +839,11 @@ export function RunDetailPage() {
     run.status === 'needs_input' &&
     run.result?.pending_approval &&
     typeof run.result.pending_approval === 'object'
-      ? (run.result.pending_approval as { tool?: string; argument_keys?: string[] })
+      ? (run.result.pending_approval as {
+          tool?: string
+          argument_keys?: string[]
+          arguments_preview?: Record<string, unknown>
+        })
       : null
   const conversationTurns: api.RunTurn[] = Array.isArray(run.result?.turns)
     ? (run.result.turns as unknown[]).filter(
@@ -1025,6 +1029,15 @@ export function RunDetailPage() {
                   : ''}
                 。批准后该工具在本次运行内不再重复询问；拒绝则 Agent 会改用其他方式。
               </p>
+              {pendingApproval.arguments_preview &&
+                Object.keys(pendingApproval.arguments_preview).length > 0 && (
+                  <pre
+                    data-testid="pending-approval-args"
+                    className="mt-2 max-h-48 overflow-auto rounded-md bg-surface/90 px-3 py-2 font-mono text-xs text-ink ring-1 ring-inset ring-signal/30"
+                  >
+                    {formatJsonCompact(pendingApproval.arguments_preview)}
+                  </pre>
+                )}
               <div className="mt-2.5 flex flex-col gap-2 sm:flex-row sm:items-center">
                 <Input
                   value={approvalNote}

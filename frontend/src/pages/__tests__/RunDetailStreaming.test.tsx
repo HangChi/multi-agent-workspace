@@ -219,4 +219,33 @@ describe('RunDetailPage 实时流式', () => {
       expect(ws.readyState).toBe(MockWebSocket.CLOSED)
     })
   })
+
+  it('高风险工具挂起审批时在审批卡展示脱敏后的参数预览（E-04）', async () => {
+    renderPage()
+    await waitFor(() => expect(MockWebSocket.instances.length).toBeGreaterThan(0))
+    const ws = MockWebSocket.instances[0]
+    act(() => ws.open())
+
+    act(() =>
+      ws.emit({
+        type: 'needs_input',
+        message: '工具 run_python 需要人工审批后才能执行',
+        pending_approval: {
+          tool: 'run_python',
+          argument_keys: ['api_token', 'code'],
+          arguments_preview: {
+            code: 'print(8000 / 7111 - 1)',
+            api_token: '[REDACTED]',
+          },
+        },
+      })
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('高风险工具调用等待你的审批')).toBeTruthy()
+      const previewEl = screen.getByTestId('pending-approval-args')
+      expect(previewEl.textContent).toContain('print(8000 / 7111 - 1)')
+      expect(previewEl.textContent).toContain('[REDACTED]')
+    })
+  })
 })

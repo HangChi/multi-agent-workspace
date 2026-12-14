@@ -110,6 +110,81 @@ def _step_input(message: Any) -> Any:
     return sanitized
 
 
+_SENSITIVE_ARG_MARKERS = (
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "authorization",
+    "cookie",
+    "credential",
+    "private_key",
+)
+
+
+def _preview_arg_value(key: str, value: Any, *, depth: int = 0) -> Any:
+    lowered = key.lower()
+    if any(marker in lowered for marker in _SENSITIVE_ARG_MARKERS):
+        return "[REDACTED]"
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return (
+            value
+            if len(value) <= 2000
+            else f"{value[:2000]}… (已截断，共 {len(value)} 字符)"
+        )
+    if depth >= 2:
+        rendered = str(value)
+        return rendered if len(rendered) <= 500 else f"{rendered[:500]}…"
+    if isinstance(value, dict):
+        items = list(value.items())[:16]
+        return {
+            str(k): _preview_arg_value(str(k), v, depth=depth + 1) for k, v in items
+        }
+    if isinstance(value, (list, tuple)):
+        return [
+            _preview_arg_value(key, item, depth=depth + 1) for item in list(value)[:16]
+        ]
+    rendered = str(value)
+    return rendered if len(rendered) <= 500 else f"{rendered[:500]}…"
+
+
+def build_approval_arguments_preview(arguments: Any) -> dict[str, Any]:
+    """为人工审批面板构造脱敏且受界的工具参数预览（E-04）。"""
+    if not isinstance(arguments, dict):
+        return {}
+    items = list(arguments.items())[:16]
+    return {str(k): _preview_arg_value(str(k), v) for k, v in items}
+
+
+def _snapshot_resume_messages(
+    messages: list[dict[str, Any]], max_chars: int
+) -> list[dict[str, Any]]:
+    """裁剪并提取除 `[system, initial_user]` 之外的中间 ReAct 历史，供 needs_input 恢复续写（E-04）。"""
+    trimmed, _ = trim_messages(list(messages), max_chars)
+    tail = trimmed[2:] if len(trimmed) > 2 else []
+    sanitized: list[dict[str, Any]] = []
+    for msg in tail:
+        if not isinstance(msg, dict) or msg.get("role") not in {
+            "assistant",
+            "user",
+            "tool",
+        }:
+            continue
+        copy_msg = dict(msg)
+        if isinstance(copy_msg.get("content"), list):
+            copy_msg["content"] = [
+                part
+                for part in copy_msg["content"]
+                if not (isinstance(part, dict) and part.get("type") == "image_url")
+            ]
+        sanitized.append(copy_msg)
+    return sanitized
+
+
 def _jsonable(value: Any) -> Any:
     """把执行器返回值规范化为可 JSON 序列化结构。"""
     if value is None:
@@ -345,7 +420,21 @@ class ReActRunner:
                 and turn_content
             ):
                 messages.append({"role": role, "content": turn_content})
-        # FR-021：needs_input 恢复时注入用户回复（追加到初始需求之后）
+        # E-04：needs_input / 工具审批恢复时还原挂起前已完成的 ReAct 步骤与历史问答上下文
+        saved_resume = (
+            run.result.get("resume_messages")
+            if isinstance(run.result, dict)
+            and isinstance(run.result.get("resume_messages"), list)
+            else None
+        )
+        for saved_msg in saved_resume or []:
+            if isinstance(saved_msg, dict) and saved_msg.get("role") in {
+                "assistant",
+                "user",
+                "tool",
+            }:
+                messages.append(dict(saved_msg))
+        # FR-021：needs_input 恢复时注入用户回复（追加到挂起前历史之后）
         for reply in extra_user_messages or []:
             messages.append({"role": "user", "content": reply})
 
@@ -547,9 +636,22 @@ class ReActRunner:
                 }
             )
 
-            # 6. needs_input 挂起（FR-021）
+            # 6. needs_input 挂起（FR-021 + E-04 保留前序 ReAct 与多轮问答历史）
             if resp.needs_input:
                 message = resp.needs_input_message or "需要补充信息"
+                checkpoint_msgs = [
+                    *messages,
+                    {"role": "assistant", "content": message},
+                ]
+                existing_result = (
+                    dict(run.result) if isinstance(run.result, dict) else {}
+                )
+                run.result = {
+                    **existing_result,
+                    "resume_messages": _snapshot_resume_messages(
+                        checkpoint_msgs, self.max_context_chars
+                    ),
+                }
                 await _settle(
                     RunStatus.NEEDS_INPUT,
                     event_type="needs_input",
@@ -596,6 +698,11 @@ class ReActRunner:
             await save_step(final_step)
             await publish_event({"type": "step_update", "step": final_step})
 
+            existing_result = {
+                k: v
+                for k, v in (run.result.items() if isinstance(run.result, dict) else ())
+                if k not in {"pending_approval", "resume_messages"}
+            }
             if prior_turns:
                 now_iso = datetime.now(UTC).isoformat()
                 merged_turns: list[dict[str, Any]] = list(prior_turns)
@@ -607,16 +714,13 @@ class ReActRunner:
                 merged_turns.append(
                     {"role": "assistant", "content": resp.content, "at": now_iso}
                 )
-                existing_result = (
-                    dict(run.result) if isinstance(run.result, dict) else {}
-                )
                 run.result = {
                     **existing_result,
                     "answer": resp.content,
                     "turns": merged_turns,
                 }
             else:
-                run.result = {"answer": resp.content}
+                run.result = {**existing_result, "answer": resp.content}
             await _settle(
                 RunStatus.COMPLETED,
                 event_type="run_completed",
@@ -703,16 +807,41 @@ class ReActRunner:
                 and tc.name in self.approval_required
                 and tc.name not in self.approved_tools
             ):
-                # 033 高风险工具门禁：不执行，挂起等待人工审批
+                # 033 高风险工具门禁（+ E-04 脱敏参数预览与挂起前上下文快照）
+                args_preview = build_approval_arguments_preview(tc.arguments)
                 pending = {
                     "tool": tc.name,
                     "argument_keys": sorted(tc.arguments),
+                    "arguments_preview": args_preview,
                     "step_seq": seq,
                 }
+                checkpoint_msgs = list(messages)
+                if assistant_tool_calls:
+                    checkpoint_msgs.append(
+                        {
+                            "role": "assistant",
+                            "content": resp.content or "",
+                            "tool_calls": list(assistant_tool_calls),
+                        }
+                    )
+                    checkpoint_msgs.extend(tool_messages)
+                proposal_note = (
+                    f"[请求调用需人工审批的工具 {tc.name}，参数："
+                    f"{json.dumps(args_preview, ensure_ascii=False)}]"
+                )
+                if resp.content and not assistant_tool_calls:
+                    proposal_note = f"{resp.content}\n{proposal_note}"
+                checkpoint_msgs.append({"role": "assistant", "content": proposal_note})
                 existing_result = (
                     dict(run.result) if isinstance(run.result, dict) else {}
                 )
-                run.result = {**existing_result, "pending_approval": pending}
+                run.result = {
+                    **existing_result,
+                    "pending_approval": pending,
+                    "resume_messages": _snapshot_resume_messages(
+                        checkpoint_msgs, self.max_context_chars
+                    ),
+                }
                 await publish_event(
                     {
                         "type": "step_update",
