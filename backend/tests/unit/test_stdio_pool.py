@@ -200,3 +200,39 @@ def test_pool_rebuilds_entry_when_event_loop_changes() -> None:
         "换事件循环后必须重建进程，不能复用绑在旧循环上的条目"
     )
     assert isinstance(first_pid, int) and first_pid > 0
+
+
+async def test_pooled_initialize_is_idempotent_across_reuses() -> None:
+    """S-01 回归：常驻进程在池内被多次借出时，底层 MCP initialize 握手只执行一次。"""
+    spec = _spec()
+    for _ in range(3):
+        async with PooledStdioClient(spec) as client:
+            info = await client.initialize()
+            assert info["serverInfo"]["name"] == "fake"
+            res = await client.call_tool("echo", {"text": "__init_count__"})
+            assert res["content"][0]["text"] == "1"
+
+
+async def test_timeout_evicts_desynced_process_from_pool() -> None:
+    """S-01 回归：调用超时取消后子进程管道可能残留未读响应，必须标记损坏并移出池重建。"""
+    spec = _spec()
+    async with PooledStdioClient(spec) as client:
+        await client.initialize()
+        old_pid = client._entry.client._process.pid  # type: ignore[union-attr]
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(
+                client.call_tool("echo", {"sleep_ms": 300, "text": "stale"}),
+                timeout=0.05,
+            )
+
+    assert pool_size() == 0, (
+        "超时失步的子进程必须被剔除，避免下一调用读到上一条响应导致 ID 错位"
+    )
+
+    async with PooledStdioClient(spec) as fresh:
+        await fresh.initialize()
+        new_pid = fresh._entry.client._process.pid  # type: ignore[union-attr]
+        res = await fresh.call_tool("echo", {"text": "fresh"})
+        assert res["content"][0]["text"] == "fresh"
+
+    assert new_pid != old_pid

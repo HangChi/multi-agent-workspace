@@ -90,3 +90,38 @@ async def test_protocol_error_on_garbage_output() -> None:
     async with client:
         with pytest.raises(MCPProtocolError):
             await client.initialize()
+
+
+async def test_large_response_over_64k_stream_limit_succeeds() -> None:
+    """S-01 回归：单行 JSON-RPC 响应超过 asyncio 默认 64 KiB 行缓冲时正常读取，不抛 LimitOverrunError。"""
+    async with _client() as client:
+        await client.initialize()
+        result = await client.call_tool("echo", {"repeat_bytes": 100_000})
+        assert len(result["content"][0]["text"]) == 100_000
+
+
+async def test_oversized_response_raises_mcp_transport_error() -> None:
+    """S-01 回归：超过 max_response_bytes 时必须统一转换为 MCPTransportError 而非裸 ValueError。"""
+    async with _client(max_response_bytes=32_768) as client:
+        await client.initialize()
+        with pytest.raises(MCPTransportError, match="响应超过大小上限"):
+            await client.call_tool("echo", {"repeat_bytes": 100_000})
+
+
+async def test_cancel_sends_actual_inflight_jsonrpc_request_id() -> None:
+    """S-01 回归：cancel() 应发送真实在途的整数 JSON-RPC requestId，而非未知外部 UUID。"""
+    import asyncio
+
+    async with _client() as client:
+        await client.initialize()
+        call_task = asyncio.create_task(
+            client.call_tool("echo", {"sleep_ms": 150, "text": "slow"})
+        )
+        await asyncio.sleep(0.04)
+        inflight_id = client._inflight_request_id
+        assert isinstance(inflight_id, int)
+        await client.cancel("outer-uuid-not-on-wire")
+        await call_task
+
+        res = await client.call_tool("echo", {"text": "__last_cancelled_id__"})
+        assert res["content"][0]["text"] == str(inflight_id)

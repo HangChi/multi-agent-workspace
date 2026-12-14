@@ -57,6 +57,7 @@ class MCPClient:
         self._http = http_client
         self._owned_http: httpx.AsyncClient | None = None
         self._next_id = 0
+        self._inflight_request_id: int | None = None
         self._initialized = False
         self.max_response_bytes = max_response_bytes or settings.mcp_max_response_bytes
         self.handshake_timeout = (
@@ -97,7 +98,13 @@ class MCPClient:
             raise MCPTransportError(
                 "MCP client must be used as an async context manager or receive an HTTP client"
             )
-        message: dict[str, Any] = {"jsonrpc": "2.0", "id": self._id(), "method": method}
+        request_id = self._id()
+        self._inflight_request_id = request_id
+        message: dict[str, Any] = {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": method,
+        }
         if params is not None:
             message["params"] = params
         try:
@@ -140,6 +147,9 @@ class MCPClient:
             raise
         except (httpx.HTTPError, ValueError) as exc:
             raise MCPTransportError("MCP server request failed") from exc
+        finally:
+            if self._inflight_request_id == request_id:
+                self._inflight_request_id = None
         try:
             payload = json.loads(body)
         except (ValueError, json.JSONDecodeError) as exc:
@@ -249,16 +259,21 @@ class MCPClient:
             raise MCPToolError("MCP tool returned an error")
         return result
 
-    async def cancel(self, request_id: str) -> None:
+    async def cancel(self, request_id: str | int) -> None:
         if self._http is None:
             return
+        effective_id = (
+            self._inflight_request_id
+            if self._inflight_request_id is not None
+            else request_id
+        )
         try:
             await self._http.post(
                 self.endpoint,
                 json={
                     "jsonrpc": "2.0",
                     "method": "notifications/cancelled",
-                    "params": {"requestId": request_id, "reason": "run cancelled"},
+                    "params": {"requestId": effective_id, "reason": "run cancelled"},
                 },
                 headers={
                     "Accept": "application/json, text/event-stream",

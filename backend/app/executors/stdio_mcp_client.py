@@ -108,8 +108,14 @@ class StdioMCPClient:
 
         self._process: asyncio.subprocess.Process | None = None
         self._next_id = 0
+        self._inflight_request_id: int | None = None
         self._stderr_task: asyncio.Task[None] | None = None
         self._stderr_bytes = bytearray()
+
+    @property
+    def is_alive(self) -> bool:
+        """子进程是否仍存活（未关闭且尚未退出）。"""
+        return self._process is not None and self._process.returncode is None
 
     # ---------- 生命周期 ----------
 
@@ -117,13 +123,16 @@ class StdioMCPClient:
         env = {k: os.environ[k] for k in ENV_ALLOWLIST if k in os.environ}
         env.update(self.env_overrides)
         try:
-            # 刻意不用 shell：参数数组直接 exec
+            # 刻意不用 shell：参数数组直接 exec。
+            # 显式传入 StreamReader limit（高于 max_response_bytes）：Python 默认 64 KiB
+            # 会在 >64 KiB 单行 JSON-RPC 响应时直接抛 LimitOverrunError/ValueError。
             self._process = await asyncio.create_subprocess_exec(
                 self.command,
                 *self.args,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                limit=max(65536, self.max_response_bytes + 4096),
                 env=env,
                 cwd=self.cwd,
             )
@@ -193,7 +202,12 @@ class StdioMCPClient:
             raise MCPTransportError("进程未启动")
         # 一行一条消息；跳过 server 主动发的 notification（没有 id）
         while True:
-            line = await asyncio.wait_for(process.stdout.readline(), timeout=timeout)
+            try:
+                line = await asyncio.wait_for(
+                    process.stdout.readline(), timeout=timeout
+                )
+            except (asyncio.LimitOverrunError, ValueError) as exc:
+                raise MCPTransportError("响应超过大小上限") from exc
             if not line:
                 raise MCPTransportError(
                     f"server 已退出（stderr 尾部：{self.stderr_tail[-300:] or '空'}）"
@@ -215,15 +229,20 @@ class StdioMCPClient:
         self, method: str, params: dict[str, Any] | None = None, *, timeout: float
     ) -> dict[str, Any]:
         request_id = self._id()
-        await self._write(
-            {
-                "jsonrpc": "2.0",
-                "id": request_id,
-                "method": method,
-                "params": params or {},
-            }
-        )
-        response = await self._read_message(timeout)
+        self._inflight_request_id = request_id
+        try:
+            await self._write(
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": method,
+                    "params": params or {},
+                }
+            )
+            response = await self._read_message(timeout)
+        finally:
+            if self._inflight_request_id == request_id:
+                self._inflight_request_id = None
         if response.get("id") != request_id:
             raise MCPProtocolError("响应 id 与请求不匹配")
         error = response.get("error")
@@ -284,10 +303,15 @@ class StdioMCPClient:
         return result
 
     async def cancel(self, request_id: str | int) -> None:
+        effective_id = (
+            self._inflight_request_id
+            if self._inflight_request_id is not None
+            else request_id
+        )
         await self._write(
             {
                 "jsonrpc": "2.0",
                 "method": "notifications/cancelled",
-                "params": {"requestId": request_id},
+                "params": {"requestId": effective_id},
             }
         )

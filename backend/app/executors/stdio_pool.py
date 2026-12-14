@@ -36,7 +36,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Self
 
-from app.executors.mcp_client import MCPTransportError
+from app.executors.mcp_client import MCPProtocolError, MCPTransportError
 from app.executors.stdio_mcp_client import (
     DEFAULT_ALLOWED_COMMANDS,
     StdioMCPClient,
@@ -135,6 +135,8 @@ class _Entry:
     # 跑不了（Event loop is closed）→ 进程永久泄漏。见 _get_entry 的重建逻辑。
     loop: asyncio.AbstractEventLoop
     last_used: float = field(default_factory=time.monotonic)
+    initialized: bool = False
+    init_result: dict[str, Any] = field(default_factory=dict)
 
     def expired(self) -> bool:
         return (time.monotonic() - self.last_used) > IDLE_TTL_SECONDS
@@ -293,7 +295,7 @@ class PooledStdioClient:
             await _drop_entry(self.spec)
         entry.lock.release()
 
-    # ---------- 转发（任何传输错误都标记 broken） ----------
+    # ---------- 转发（任何破坏流同步/传输的异常均标记 broken 驱逐重建） ----------
 
     async def _call(self, method: str, *args: Any, **kwargs: Any) -> Any:
         entry = self._entry
@@ -301,12 +303,31 @@ class PooledStdioClient:
             raise MCPTransportError("连接尚未建立")
         try:
             return await getattr(entry.client, method)(*args, **kwargs)
-        except MCPTransportError:
+        except (
+            MCPTransportError,
+            MCPProtocolError,
+            TimeoutError,
+            asyncio.CancelledError,
+            ValueError,
+            OSError,
+        ):
+            # S-01：不仅进程退出要驱逐，超时/取消/协议帧错位同样会在 stdout 管道留下
+            # 未读迟到响应，若放回池中会导致后续请求 ID 永久错位（off-by-one）。
             self._broken = True
             raise
 
     async def initialize(self) -> dict[str, Any]:
-        return await self._call("initialize")
+        entry = self._entry
+        if entry is None:
+            raise MCPTransportError("连接尚未建立")
+        # S-01：同一常驻 stdio 会话仅在首次握手时发送 initialize；
+        # 若底层子进程依然存活且已完成握手，直接幂等返回缓存结果，避免违反 MCP 单次初始化规范。
+        if entry.initialized and entry.client.is_alive:
+            return dict(entry.init_result)
+        result = await self._call("initialize")
+        entry.initialized = True
+        entry.init_result = dict(result) if isinstance(result, dict) else {}
+        return result
 
     async def list_tools(self) -> list[Any]:
         return await self._call("list_tools")
@@ -321,6 +342,8 @@ class PooledStdioClient:
         return await self._call("call_tool", name, arguments or {}, timeout=timeout)
 
     async def cancel(self, request_id: str | int) -> None:
+        # 取消在途调用意味着远端迟到响应可能随时写入管道，归还时必须销毁重建该进程
+        self._broken = True
         await self._call("cancel", request_id)
 
 
