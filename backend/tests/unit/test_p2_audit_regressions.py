@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Self
 
 import pytest
 
@@ -242,3 +242,211 @@ async def test_b04_add_dependency_acquires_pg_advisory_lock_before_cycle_check(
         "load_adjacency",
         "insert_edge",
     ]
+
+
+# ---------- S-06：登录跨 IP 全局邮箱限流、反代头信任开关与宽限期 Refresh Token 精确撤销 ----------
+
+
+async def test_s06_login_limiter_blocks_distributed_ip_brute_force_on_single_email(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S-06：攻击者每 IP 只试 2 次绕过单 IP+邮箱阈值（5），累计达全局邮箱阈值后仍触发 429，且成功后清零。"""
+    from app.api.errors import AppError
+    from app.core import login_limiter
+
+    store: dict[str, int] = {}
+
+    class _FakePipe:
+        def __init__(self) -> None:
+            self._ops: list[str] = []
+
+        async def __aenter__(self) -> Self:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        def incr(self, key: str) -> None:
+            self._ops.append(key)
+
+        def expire(self, _key: str, _ttl: int) -> None:
+            return None
+
+        async def execute(self) -> list[int]:
+            out: list[int] = []
+            for k in self._ops:
+                store[k] = store.get(k, 0) + 1
+                out.append(store[k])
+            return out
+
+    class _FakeRedis:
+        async def get(self, key: str) -> str | None:
+            return str(store[key]) if key in store else None
+
+        def pipeline(self, **_kwargs: Any) -> _FakePipe:
+            return _FakePipe()
+
+        async def delete(self, *keys: str) -> int:
+            removed = 0
+            for k in keys:
+                if k in store:
+                    del store[k]
+                    removed += 1
+            return removed
+
+    monkeypatch.setattr(login_limiter, "get_redis", lambda: _FakeRedis())
+    monkeypatch.setattr(login_limiter.settings, "login_max_fails_per_account", 5)
+    monkeypatch.setattr(login_limiter.settings, "login_max_fails_per_email_global", 6)
+    monkeypatch.setattr(login_limiter.settings, "login_max_fails_per_ip", 30)
+
+    # 3 个不同代理 IP 各失败 2 次（每个 IP 远低于单账号+IP 阈值 5）
+    for ip in ("198.51.100.1", "198.51.100.2", "198.51.100.3"):
+        for _ in range(2):
+            await login_limiter.check_login_allowed(email="Victim@Example.com", ip=ip)
+            await login_limiter.record_login_failure(email="victim@example.com", ip=ip)
+
+    # 第 4 个新代理 IP 再次尝试同一账号，被全局邮箱阈值 6 拦截
+    with pytest.raises(AppError) as exc_info:
+        await login_limiter.check_login_allowed(
+            email="victim@example.com", ip="198.51.100.4"
+        )
+    assert exc_info.value.code == "RATE_LIMITED"
+
+    # 合法登录重置后恢复放行
+    await login_limiter.reset_login_failures(
+        email="victim@example.com", ip="198.51.100.1"
+    )
+    await login_limiter.check_login_allowed(
+        email="victim@example.com", ip="198.51.100.4"
+    )
+
+
+def test_s06_client_ip_ignores_spoofed_headers_when_trust_proxy_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from starlette.requests import Request
+
+    from app.api import middleware
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/v1/auth/login",
+        "headers": [
+            (b"x-real-ip", b"1.2.3.4"),
+            (b"x-forwarded-for", b"5.6.7.8, 9.9.9.9"),
+        ],
+        "client": ("10.20.30.40", 54321),
+    }
+    req = Request(scope)
+
+    monkeypatch.setattr(middleware.settings, "trust_proxy_headers", True)
+    assert middleware.client_ip(req) == "1.2.3.4"
+
+    monkeypatch.setattr(middleware.settings, "trust_proxy_headers", False)
+    assert middleware.client_ip(req) == "10.20.30.40"
+
+
+async def test_s06_revoke_all_refresh_tokens_clears_grace_tokens_without_full_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S-06：刚在 30s 宽限期内消费过的 token 在改密撤销后立即失效，且空集合用户不会触发 scan_iter。"""
+    from app.core import token_store
+
+    kv: dict[str, str] = {}
+    sets: dict[str, set[str]] = {}
+    scan_called = False
+
+    class _FakePipe:
+        def __init__(self) -> None:
+            self._ops: list[Any] = []
+
+        async def __aenter__(self) -> Self:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        def set(self, k: str, v: str, ex: int | None = None) -> None:
+            _ = ex
+            self._ops.append(("set", k, v))
+
+        def sadd(self, k: str, member: str) -> None:
+            self._ops.append(("sadd", k, member))
+
+        def expire(self, _k: str, _ttl: int) -> None:
+            return None
+
+        async def execute(self) -> list[Any]:
+            for op, k, v in self._ops:
+                if op == "set":
+                    kv[k] = v
+                elif op == "sadd":
+                    sets.setdefault(k, set()).add(v)
+            return []
+
+    class _FakeRedisNoEval:
+        def pipeline(self, **_kwargs: Any) -> _FakePipe:
+            return _FakePipe()
+
+        async def exists(self, k: str) -> int:
+            return 1 if k in kv else 0
+
+        async def getdel(self, k: str) -> str | None:
+            return kv.pop(k, None)
+
+        async def set(self, k: str, v: str, ex: int | None = None) -> None:
+            _ = ex
+            kv[k] = v
+
+        async def sadd(self, k: str, member: str) -> None:
+            sets.setdefault(k, set()).add(member)
+
+        async def srem(self, k: str, member: str) -> None:
+            if k in sets:
+                sets[k].discard(member)
+
+        async def expire(self, _k: str, _ttl: int) -> None:
+            return None
+
+        async def smembers(self, k: str) -> set[str]:
+            return set(sets.get(k, set()))
+
+        async def delete(self, *keys: str) -> int:
+            removed = 0
+            for k in keys:
+                if kv.pop(k, None) is not None:
+                    removed += 1
+                sets.pop(k, None)
+            return removed
+
+        async def scan_iter(self, **_kwargs: Any) -> Any:
+            nonlocal scan_called
+            scan_called = True
+            if False:
+                yield ""
+
+    monkeypatch.setattr(token_store, "get_redis", lambda: _FakeRedisNoEval())
+    monkeypatch.setattr(token_store.settings, "refresh_legacy_scan_enabled", False)
+
+    # 1) 注册并带 30s 宽限期首次消费（进入 grace 窗口）
+    await token_store.register_refresh_token("jti-grace-1", "u-1", ttl_seconds=600)
+    assert (
+        await token_store.consume_refresh_token("jti-grace-1", grace_seconds=30) is True
+    )
+    # 撤销前处于宽限期内允许并发标签页第二次消费
+    assert (
+        await token_store.consume_refresh_token("jti-grace-1", grace_seconds=30) is True
+    )
+
+    # 2) 用户改密触发全量撤销：宽限期内的旧 token 也必须立即被吊销
+    revoked = await token_store.revoke_all_refresh_tokens("u-1")
+    assert revoked == 1
+    assert (
+        await token_store.consume_refresh_token("jti-grace-1", grace_seconds=30)
+        is False
+    )
+
+    # 3) 对无任何活跃 token 的用户调用撤销时，默认绝不回退全库 SCAN
+    assert await token_store.revoke_all_refresh_tokens("u-never-logged-in") == 0
+    assert scan_called is False

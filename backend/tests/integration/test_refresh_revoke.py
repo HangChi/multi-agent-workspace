@@ -70,8 +70,9 @@ async def test_revoke_all_on_clean_user_is_noop():
     assert await token_store.revoke_all_refresh_tokens(user_id) == 0
 
 
-async def test_legacy_token_without_index_is_still_revoked():
-    """升级前的 token 没有用户索引：索引为空时回退 SCAN，保证撤销不漏。"""
+async def test_legacy_token_without_index_is_still_revoked(monkeypatch):
+    """显式开启旧版兼容开关时，无用户索引的 token 回退分批 MGET 扫描撤销。"""
+    monkeypatch.setattr(token_store.settings, "refresh_legacy_scan_enabled", True)
     legacy_jti, user_id = _ids()
     client = token_store.get_redis()
     await client.set(f"refresh:{legacy_jti}", user_id, ex=60)  # 只写主记录，不写索引

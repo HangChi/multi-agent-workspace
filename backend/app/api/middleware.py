@@ -22,6 +22,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from app.core import metrics
+from app.core.config import settings
 
 logger = structlog.get_logger("access")
 
@@ -45,17 +46,20 @@ def route_template(request: Request) -> str:
 
 
 def client_ip(request: Request) -> str:
-    """客户端 IP：优先反代传来的 X-Real-IP / X-Forwarded-For 首跳。
+    """客户端 IP：仅在受信任反代模式下读取 X-Real-IP / X-Forwarded-For 首跳。
 
     公开供登录限流复用：限流键与访问日志必须用同一个口径取 IP，
     否则会出现「日志里是一个 IP、限流按另一个 IP 计数」的错位。
+    若部署未经过受控反代（`TRUST_PROXY_HEADERS=false`），直接取底层连接对端地址，
+    防止客户端伪造转发头绕过登录限流。
     """
-    forwarded = request.headers.get("x-real-ip")
-    if forwarded:
-        return forwarded.strip()[:_MAX_CLIENT_ID_LEN]
-    chain = request.headers.get("x-forwarded-for")
-    if chain:
-        return chain.split(",", 1)[0].strip()[:_MAX_CLIENT_ID_LEN]
+    if settings.trust_proxy_headers:
+        forwarded = request.headers.get("x-real-ip")
+        if forwarded:
+            return forwarded.strip()[:_MAX_CLIENT_ID_LEN]
+        chain = request.headers.get("x-forwarded-for")
+        if chain:
+            return chain.split(",", 1)[0].strip()[:_MAX_CLIENT_ID_LEN]
     return request.client.host if request.client else "-"
 
 

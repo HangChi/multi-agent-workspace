@@ -67,11 +67,19 @@ class Settings(BaseSettings):
 
     # 登录防爆破（见 core/login_limiter.py）。
     # 只对失败计数，登录成功清零；Redis 不可用时放行。
-    # 账号维度阈值故意设小（定向爆破单账号），IP 维度设大（撞库要换很多账号才触发）。
+    # 账号维度阈值故意设小（定向爆破单账号），全局邮箱维度挡代理池分布式爆破，
+    # IP 维度设大（撞库要换很多账号才触发）。
     login_max_fails_per_account: int = 5
+    login_max_fails_per_email_global: int = 15
     login_max_fails_per_ip: int = 30
-    # 计数窗口 = 锁定时长（分钟），两个维度共用
+    # 计数窗口 = 锁定时长（分钟），三个维度共用
     login_lockout_minutes: int = 15
+    # 是否信任反向代理传入的 X-Real-IP / X-Forwarded-For 头。
+    # 标准 Compose 部署由 Caddy/Nginx 统一反代并覆写头时保持 True；
+    # 若直接对外裸露 uvicorn 端口（无前置受控反代），必须设为 False 防止伪造头绕过限流。
+    trust_proxy_headers: bool = True
+    # 是否启用无用户索引旧 refresh token 的兼容 SCAN 回退（默认关闭，避免空集合用户触发全库扫描）
+    refresh_legacy_scan_enabled: bool = False
 
     # MinIO
     minio_endpoint: str = "localhost:9000"
@@ -327,6 +335,16 @@ class Settings(BaseSettings):
             or len(self.mcp_credential_key) < 32
         ):
             problems.append("MCP_CREDENTIAL_KEY（需 ≥32 字符且非默认值）")
+        if "aw-dev-password" in self.database_url:
+            problems.append("DATABASE_URL（不得使用默认开发密码 aw-dev-password）")
+        if (
+            self.minio_access_key == "minioadmin"
+            or self.minio_secret_key == "minioadmin"
+            or len(self.minio_secret_key) < 12
+        ):
+            problems.append(
+                "MINIO_ACCESS_KEY/MINIO_SECRET_KEY（不得使用默认值 minioadmin 且密钥需 ≥12 字符）"
+            )
         if problems:
             raise ValueError(
                 f"APP_ENV={self.app_env} 下必须显式配置安全项：" + "、".join(problems)

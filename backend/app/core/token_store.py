@@ -16,6 +16,7 @@
 
 import structlog
 
+from app.core.config import settings
 from app.core.redis import get_redis
 
 logger = structlog.get_logger(__name__)
@@ -24,6 +25,8 @@ _KEY_PREFIX = "refresh:"
 _GRACE_PREFIX = "refresh_grace:"
 # 每个用户一个 jti 索引集合：撤销时按集合删除，不必全库 SCAN
 _USER_PREFIX = "refresh_user:"
+# 处于并发刷新宽限期（如 30s）的 jti 索引：确保改密/禁用账号时连宽限期内的旧 token 一并立即吊销
+_USER_GRACE_PREFIX = "refresh_user_grace:"
 
 
 def _key(jti: str) -> str:
@@ -36,6 +39,10 @@ def _grace_key(jti: str) -> str:
 
 def _user_key(user_id: str) -> str:
     return f"{_USER_PREFIX}{user_id}"
+
+
+def _user_grace_key(user_id: str) -> str:
+    return f"{_USER_GRACE_PREFIX}{user_id}"
 
 
 async def register_refresh_token(jti: str, user_id: str, ttl_seconds: int) -> None:
@@ -67,6 +74,7 @@ local grace_key = KEYS[2]
 local jti = ARGV[1]
 local grace_ttl = tonumber(ARGV[2])
 local user_prefix = ARGV[3]
+local user_grace_prefix = ARGV[4]
 
 if grace_ttl > 0 and redis.call('exists', grace_key) == 1 then
     return 1
@@ -78,6 +86,9 @@ end
 redis.call('srem', user_prefix .. owner, jti)
 if grace_ttl > 0 then
     redis.call('set', grace_key, '1', 'EX', grace_ttl)
+    local ug_key = user_grace_prefix .. owner
+    redis.call('sadd', ug_key, jti)
+    redis.call('expire', ug_key, grace_ttl)
 end
 return 1
 """
@@ -103,6 +114,7 @@ async def consume_refresh_token(jti: str, *, grace_seconds: int = 0) -> bool:
                 jti,
                 max(0, int(grace_seconds)),
                 _USER_PREFIX,
+                _USER_GRACE_PREFIX,
             )
             return bool(int(res))
 
@@ -114,6 +126,8 @@ async def consume_refresh_token(jti: str, *, grace_seconds: int = 0) -> bool:
         await client.srem(_user_key(str(owner)), jti)
         if grace_seconds > 0:
             await client.set(_grace_key(jti), "1", ex=grace_seconds)
+            await client.sadd(_user_grace_key(str(owner)), jti)
+            await client.expire(_user_grace_key(str(owner)), grace_seconds)
         return True
     except Exception as exc:  # noqa: BLE001
         logger.warning(
@@ -125,24 +139,49 @@ async def consume_refresh_token(jti: str, *, grace_seconds: int = 0) -> bool:
 async def revoke_all_refresh_tokens(user_id: str) -> int:
     """撤销某用户的全部 refresh token（改密/禁用账号时调用），返回撤销数量。
 
-    主路径走用户索引集合 `refresh_user:{user_id}`：一次 SMEMBERS + 一次 DEL，
-    同时清除可能处于宽限期内的 `refresh_grace:{jti}` 标记。
+    主路径走用户索引集合 `refresh_user:{user_id}` 与宽限期集合 `refresh_user_grace:{user_id}`：
+    精确 O(K) 删除该用户活跃及处于 30s 宽限期内的 token，绝不在空集合时默认退化为全库 SCAN。
     """
     client = get_redis()
     revoked = 0
     try:
         jtis = {str(jti) for jti in await client.smembers(_user_key(user_id))}
+        grace_jtis = {
+            str(jti) for jti in await client.smembers(_user_grace_key(user_id))
+        }
         if jtis:
-            revoked = int(await client.delete(*[_key(jti) for jti in jtis]))
-            await client.delete(*[_grace_key(jti) for jti in jtis])
-        await client.delete(_user_key(user_id))
-        if jtis:
+            revoked += int(await client.delete(*[_key(jti) for jti in jtis]))
+        all_grace = jtis | grace_jtis
+        if all_grace:
+            grace_only = grace_jtis - jtis
+            if grace_only:
+                revoked += int(
+                    await client.delete(*[_grace_key(jti) for jti in grace_only])
+                )
+            remaining_grace = all_grace - grace_only
+            if remaining_grace:
+                await client.delete(*[_grace_key(jti) for jti in remaining_grace])
+        await client.delete(_user_key(user_id), _user_grace_key(user_id))
+        if jtis or grace_jtis or not settings.refresh_legacy_scan_enabled:
             return revoked
-        # 兼容升级前签发的 token（那时还没有用户索引）：只在索引为空时回退到 SCAN
+        # 仅在显式开启旧版迁移兼容开关时，分批 MGET 清理无索引历史 token
+        batch: list[str] = []
         async for key in client.scan_iter(match=f"{_KEY_PREFIX}*", count=200):
-            if await client.get(key) == user_id:
-                jti = str(key).removeprefix(_KEY_PREFIX)
-                await client.delete(key, _grace_key(jti))
+            batch.append(str(key))
+            if len(batch) >= 200:
+                owners = await client.mget(batch)
+                matched = [k for k, owner in zip(batch, owners) if owner == user_id]
+                for k in matched:
+                    jti = k.removeprefix(_KEY_PREFIX)
+                    await client.delete(k, _grace_key(jti))
+                    revoked += 1
+                batch.clear()
+        if batch:
+            owners = await client.mget(batch)
+            matched = [k for k, owner in zip(batch, owners) if owner == user_id]
+            for k in matched:
+                jti = k.removeprefix(_KEY_PREFIX)
+                await client.delete(k, _grace_key(jti))
                 revoked += 1
     except Exception as exc:  # noqa: BLE001
         logger.warning(

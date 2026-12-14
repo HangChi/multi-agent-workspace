@@ -28,12 +28,18 @@ from app.core.redis import get_redis
 logger = structlog.get_logger(__name__)
 
 _ACCOUNT_PREFIX = "login_fail:acct:"
+_GLOBAL_EMAIL_PREFIX = "login_fail:email:"
 _IP_PREFIX = "login_fail:ip:"
 
 
 def _account_key(email: str, ip: str) -> str:
     """邮箱统一小写，避免 A@x.com / a@x.com 各记一份绕过阈值。"""
     return f"{_ACCOUNT_PREFIX}{email.strip().lower()}|{ip}"
+
+
+def _global_email_key(email: str) -> str:
+    """跨 IP 的单邮箱全局失败计数键，防御代理池分布式爆破单账号。"""
+    return f"{_GLOBAL_EMAIL_PREFIX}{email.strip().lower()}"
 
 
 def _ip_key(ip: str) -> str:
@@ -59,6 +65,17 @@ async def check_login_allowed(*, email: str, ip: str) -> None:
                 f"该账号登录失败次数过多，请 {settings.login_lockout_minutes} 分钟后再试",
             )
 
+        email_raw = await client.get(_global_email_key(email))
+        if (
+            email_raw is not None
+            and int(email_raw) >= settings.login_max_fails_per_email_global
+        ):
+            logger.warning("login_rate_limited", scope="email_global", ip=ip[:64])
+            raise AppError(
+                "RATE_LIMITED",
+                f"该账号登录失败次数过多，请 {settings.login_lockout_minutes} 分钟后再试",
+            )
+
         ip_raw = await client.get(_ip_key(ip))
         if ip_raw is not None and int(ip_raw) >= settings.login_max_fails_per_ip:
             logger.warning("login_rate_limited", scope="ip", ip=ip[:64])
@@ -78,16 +95,21 @@ async def check_login_allowed(*, email: str, ip: str) -> None:
 
 
 async def record_login_failure(*, email: str, ip: str) -> None:
-    """记录一次登录失败（两个计数器各 +1，并设置过期）。"""
+    """记录一次登录失败（三个维度计数器各 +1，并设置过期）。"""
     client = get_redis()
     ttl = settings.login_lockout_minutes * 60
+    acct_k = _account_key(email, ip)
+    email_k = _global_email_key(email)
+    ip_k = _ip_key(ip)
     try:
-        # pipeline 一次往返完成两组 INCR+EXPIRE
+        # pipeline 一次往返完成三组 INCR+EXPIRE
         async with client.pipeline(transaction=False) as pipe:
-            pipe.incr(_account_key(email, ip))
-            pipe.expire(_account_key(email, ip), ttl)
-            pipe.incr(_ip_key(ip))
-            pipe.expire(_ip_key(ip), ttl)
+            pipe.incr(acct_k)
+            pipe.expire(acct_k, ttl)
+            pipe.incr(email_k)
+            pipe.expire(email_k, ttl)
+            pipe.incr(ip_k)
+            pipe.expire(ip_k, ttl)
             await pipe.execute()
     except Exception as exc:  # noqa: BLE001
         logger.warning(
@@ -96,9 +118,9 @@ async def record_login_failure(*, email: str, ip: str) -> None:
 
 
 async def reset_login_failures(*, email: str, ip: str) -> None:
-    """登录成功后清掉该账号+IP 的失败计数（IP 级总计数不清，避免掩蔽撞库）。"""
+    """登录成功后清掉该账号（含跨 IP 全局邮箱计数）的失败计数；IP 级总计数不清，避免掩蔽撞库。"""
     try:
-        await get_redis().delete(_account_key(email, ip))
+        await get_redis().delete(_account_key(email, ip), _global_email_key(email))
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "login_limiter_unavailable", op="reset", error=type(exc).__name__
