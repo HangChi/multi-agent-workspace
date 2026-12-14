@@ -18,6 +18,7 @@ import { ErrorBanner } from '../ui/ErrorBanner'
 import { Icon } from '../ui/Icons'
 import { Skeleton } from '../ui/Skeleton'
 import { cn } from '../ui/cn'
+import { computeBudgetUsagePct, sanitizeCsvCell } from './billingUtils'
 
 type Dimension = 'project' | 'department' | 'model'
 
@@ -44,10 +45,8 @@ function exportBillingCsv(report: BillingReport) {
     for (const item of list) {
       const yuan = formatCostYuan(item.cost_cents, item.cost_micros)
       const budgetYuan = item.budget_cents != null ? (item.budget_cents / 100).toFixed(2) : '不限'
-      const ratio =
-        item.budget_cents && item.budget_cents > 0
-          ? `${((item.cost_cents / item.budget_cents) * 100).toFixed(1)}%`
-          : '—'
+      const rawPct = computeBudgetUsagePct(item.cost_cents, item.cost_micros, item.budget_cents)
+      const ratio = rawPct !== null ? `${rawPct.toFixed(1)}%` : '—'
       rows.push([
         report.month,
         scopeLabel,
@@ -75,8 +74,7 @@ function exportBillingCsv(report: BillingReport) {
     ])
   }
 
-  const escapeCell = (v: string) => `"${v.replace(/"/g, '""')}"`
-  const csvContent = '\uFEFF' + rows.map((r) => r.map(escapeCell).join(',')).join('\r\n')
+  const csvContent = '\uFEFF' + rows.map((r) => r.map(sanitizeCsvCell).join(',')).join('\r\n')
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
@@ -230,14 +228,13 @@ export function BillingReportSection() {
                 </thead>
                 <tbody className="divide-y divide-line-subtle">
                   {rows.map((row) => {
-                    const pct =
-                      row.budget_cents && row.budget_cents > 0
-                        ? Math.min(100, (row.cost_cents / row.budget_cents) * 100)
-                        : null
-                    const over =
-                      row.budget_cents != null &&
-                      row.budget_cents > 0 &&
-                      row.cost_cents >= row.budget_cents
+                    const rawPct = computeBudgetUsagePct(
+                      row.cost_cents,
+                      row.cost_micros,
+                      row.budget_cents
+                    )
+                    const pct = rawPct !== null ? Math.min(100, rawPct) : null
+                    const over = rawPct !== null && rawPct >= 100
                     return (
                       <tr key={row.id ?? row.name}>
                         <td className="py-2.5 pr-3 font-medium text-ink">{row.name}</td>

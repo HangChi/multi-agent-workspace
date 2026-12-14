@@ -7,7 +7,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { extractError } from '../../api/client'
 import {
@@ -16,13 +16,16 @@ import {
   fetchRequestComments,
   fetchUserOptions,
 } from '../../api/endpoints'
+import { dictKeys } from '../../api/queryKeys'
 import { RequestSocketEvent, useRequestSocket } from '../../hooks/useRequestSocket'
+import { useAuthStore } from '../../stores/authStore'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { ErrorBanner } from '../ui/ErrorBanner'
 import { Textarea } from '../ui/Field'
 import { Icon } from '../ui/Icons'
 import { useToast } from '../ui/useToast'
+import { filterActiveMentionedIds } from './commentMentionUtils'
 
 function renderHighlightedBody(text: string) {
   const parts = text.split(/(@[A-Za-z0-9._%+-]+(?:@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?)/g)
@@ -53,11 +56,31 @@ export function RequestCommentsSection({
 }) {
   const qc = useQueryClient()
   const toast = useToast()
+  const currentUserRole = useAuthStore((s) => s.user?.role)
   const [body, setBody] = useState('')
   const [mentionedIds, setMentionedIds] = useState<string[]>([])
   const [pickerOpen, setPickerOpen] = useState(false)
   const [filterText, setFilterText] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const pickerRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!pickerOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPickerOpen(false)
+    }
+    const onPointerDown = (e: MouseEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+        setPickerOpen(false)
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('mousedown', onPointerDown)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('mousedown', onPointerDown)
+    }
+  }, [pickerOpen])
 
   const { data: commentList, isLoading } = useQuery({
     queryKey: ['requestComments', requestId],
@@ -75,7 +98,7 @@ export function RequestCommentsSection({
   useRequestSocket(requestId, handleSocketEvent)
 
   const { data: userOptions } = useQuery({
-    queryKey: ['userOptions'],
+    queryKey: dictKeys.userOptions,
     queryFn: fetchUserOptions,
     enabled: !readOnly,
     staleTime: 60_000,
@@ -88,11 +111,15 @@ export function RequestCommentsSection({
   )
 
   const createMut = useMutation({
-    mutationFn: () =>
-      createRequestComment(requestId, {
-        body: body.trim(),
-        mentioned_user_ids: mentionedIds,
-      }),
+    mutationFn: () => {
+      const trimmedBody = body.trim()
+      // F-04：按当前正文真实保留的 `@` 标记过滤，防止用户删掉 `@bob` 后仍发送幽灵提及通知
+      const activeMentions = filterActiveMentionedIds(trimmedBody, mentionedIds, colleagues)
+      return createRequestComment(requestId, {
+        body: trimmedBody,
+        mentioned_user_ids: activeMentions,
+      })
+    },
     onSuccess: (created) => {
       setBody('')
       setMentionedIds([])
@@ -149,7 +176,10 @@ export function RequestCommentsSection({
         <ul className="mb-3 max-h-60 space-y-2 overflow-y-auto pr-1">
           {comments.map((c) => {
             const canDelete =
-              !readOnly && (c.author_id === currentUserId || requestOwnerId === currentUserId)
+              !readOnly &&
+              (c.author_id === currentUserId ||
+                requestOwnerId === currentUserId ||
+                currentUserRole === 'admin')
             return (
               <li
                 key={c.id}
@@ -201,7 +231,7 @@ export function RequestCommentsSection({
           />
 
           <div className="relative flex flex-wrap items-center justify-between gap-2">
-            <div className="relative">
+            <div ref={pickerRef} className="relative">
               <Button
                 type="button"
                 size="xs"

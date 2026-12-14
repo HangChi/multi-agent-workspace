@@ -14,7 +14,9 @@
 
 import { useEffect, useRef } from 'react'
 
+import { refreshAccessToken } from '../api/client'
 import { useAuthStore } from '../stores/authStore'
+import { isWsForbiddenClose, isWsUnauthorizedClose, type WsCloseInfo } from './wsAuthClose'
 
 const BEARER_PROTOCOL = 'aw.bearer'
 const MAX_RETRIES = 5
@@ -88,16 +90,28 @@ export function useNotificationSocket(onEvent: () => void): void {
         }
       }
 
-      socket.onclose = () => {
+      socket.onclose = (ev?: WsCloseInfo) => {
         if (heartbeat) {
           clearInterval(heartbeat)
           heartbeat = null
         }
-        if (closed) return
-        retries += 1
-        if (retries > MAX_RETRIES) return // 放弃：轮询兜底仍然在跑
-        const delay = Math.min(BASE_DELAY_MS * 2 ** (retries - 1), 30_000)
-        retryTimer = setTimeout(connect, delay)
+        if (closed || isWsForbiddenClose(ev)) return
+        const scheduleRetry = () => {
+          if (closed) return
+          retries += 1
+          if (retries > MAX_RETRIES) return // 放弃：轮询兜底仍然在跑
+          const delay = Math.min(BASE_DELAY_MS * 2 ** (retries - 1), 30_000)
+          retryTimer = setTimeout(connect, delay)
+        }
+        if (isWsUnauthorizedClose(ev)) {
+          void refreshAccessToken().then((fresh) => {
+            if (closed || !fresh) return
+            tokenRef.current = fresh
+            scheduleRetry()
+          })
+          return
+        }
+        scheduleRetry()
       }
     }
 

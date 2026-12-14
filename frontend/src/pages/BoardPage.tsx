@@ -173,20 +173,49 @@ export function BoardPage() {
   const closeAssign = useBoardStore((s) => s.closeAssign)
 
   // 007：看板范围（relevant 默认 = 我创建的 + 分派给我的；mine = 仅我创建的）
+  // F-02：默认每页拉取 100 条（后端上限 100，替代原先未传参命中 20 条静默截断），并支持按需加载更多页
+  const BOARD_PAGE_SIZE = 100
   const [scope, setScope] = useState<'relevant' | 'mine'>('relevant')
+  const [loadedPages, setLoadedPages] = useState(1)
+  useEffect(() => {
+    setLoadedPages(1)
+  }, [scope, project])
+
   const {
     data,
     isLoading,
+    isFetching: isFetchingRequests,
     isError: listError,
     refetch: refetchRequests,
   } = useQuery({
-    queryKey: ['requests', scope, project],
-    queryFn: () =>
-      fetchRequests({
+    queryKey: ['requests', scope, project, loadedPages],
+    queryFn: async () => {
+      const baseParams = {
         scope,
         project_id: project && project !== 'none' ? project : undefined,
-        project: project === 'none' ? 'none' : undefined,
-      }),
+        project: project === 'none' ? ('none' as const) : undefined,
+        page_size: BOARD_PAGE_SIZE,
+      }
+      if (loadedPages <= 1) {
+        return fetchRequests({ ...baseParams, page: 1 })
+      }
+      const pages = await Promise.all(
+        Array.from({ length: loadedPages }, (_, idx) =>
+          fetchRequests({ ...baseParams, page: idx + 1 })
+        )
+      )
+      const seen = new Set<string>()
+      const merged = []
+      for (const p of pages) {
+        for (const item of p.items ?? []) {
+          if (!seen.has(item.id)) {
+            seen.add(item.id)
+            merged.push(item)
+          }
+        }
+      }
+      return { items: merged, total: pages[pages.length - 1]?.total ?? merged.length }
+    },
   })
 
   // 007：员工拖放目标（第三类落点——转交处理责任）
@@ -651,6 +680,8 @@ export function BoardPage() {
   })
 
   const requests = data?.items ?? []
+  const totalRequests = data?.total ?? requests.length
+  const hasMoreRequests = totalRequests > requests.length
   const activeAgents = agents?.items ?? []
   const allGroups = groups?.items ?? []
 
@@ -893,6 +924,26 @@ export function BoardPage() {
           />
         )}
       </Suspense>
+
+      {hasMoreRequests && (
+        <div
+          data-testid="board-load-more"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface px-4 py-2.5 text-xs text-ink-muted"
+        >
+          <span>
+            当前已加载 <strong className="font-mono text-ink">{requests.length}</strong> / 共{' '}
+            <strong className="font-mono text-ink">{totalRequests}</strong> 条需求
+          </span>
+          <Button
+            size="xs"
+            variant="secondary"
+            loading={isFetchingRequests}
+            onClick={() => setLoadedPages((p) => p + 1)}
+          >
+            加载更多需求
+          </Button>
+        </div>
+      )}
 
       {/* 分配 / 分派确认弹窗 */}
       {pending && (

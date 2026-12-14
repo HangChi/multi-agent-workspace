@@ -8,6 +8,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import * as apiClientMod from '../api/client'
 import { useRunSocket } from './useRunSocket'
 import { useAuthStore } from '../stores/authStore'
 
@@ -26,7 +27,7 @@ class MockWebSocket {
 
   onopen: (() => void) | null = null
   onmessage: ((e: { data: string }) => void) | null = null
-  onclose: (() => void) | null = null
+  onclose: ((ev?: { code?: number; reason?: string }) => void) | null = null
   onerror: (() => void) | null = null
 
   constructor(url: string, protocols?: string[]) {
@@ -39,11 +40,11 @@ class MockWebSocket {
     this.sent.push(data)
   }
 
-  close() {
+  close(code?: number, reason?: string) {
     if (this.closed) return
     this.closed = true
     this.readyState = MockWebSocket.CLOSED
-    this.onclose?.()
+    this.onclose?.(code !== undefined ? { code, reason } : undefined)
   }
 
   // 测试辅助
@@ -270,5 +271,41 @@ describe('useRunSocket token 续期', () => {
     act(() => ws2.open())
     expect(result.current.connected).toBe(true)
     expect(result.current.status).toBe('connected')
+  })
+
+  it('收到 1008 forbidden 时立即置为 failed 并终止无意义退避重试（F-03）', () => {
+    vi.useFakeTimers()
+    const { result } = setup()
+    const ws = MockWebSocket.instances[0]
+    act(() => ws.close(1008, 'forbidden'))
+
+    expect(result.current.status).toBe('failed')
+    vi.advanceTimersByTime(60_000)
+    expect(MockWebSocket.instances).toHaveLength(1)
+  })
+
+  it('收到 1008 unauthorized 时先调用 refreshAccessToken 换取新票再重连（F-03）', async () => {
+    vi.useFakeTimers()
+    const refreshSpy = vi
+      .spyOn(apiClientMod, 'refreshAccessToken')
+      .mockResolvedValue('fresh-rotated-jwt')
+
+    try {
+      setup()
+      const ws1 = MockWebSocket.instances[0]
+      await act(async () => {
+        ws1.close(1008, 'unauthorized')
+        await Promise.resolve()
+      })
+
+      expect(refreshSpy).toHaveBeenCalledTimes(1)
+      act(() => {
+        vi.advanceTimersByTime(1000)
+      })
+      expect(MockWebSocket.instances).toHaveLength(2)
+      expect(MockWebSocket.instances[1].protocols).toEqual(['aw.bearer', 'fresh-rotated-jwt'])
+    } finally {
+      refreshSpy.mockRestore()
+    }
   })
 })

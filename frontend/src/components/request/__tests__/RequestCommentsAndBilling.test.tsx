@@ -6,6 +6,7 @@ import * as endpoints from '../../../api/endpoints'
 import { useAuthStore } from '../../../stores/authStore'
 import { AdminLlmProviders } from '../../admin/AdminLlmProviders'
 import { BillingReportSection } from '../../stats/BillingReportSection'
+import { computeBudgetUsagePct, sanitizeCsvCell } from '../../stats/billingUtils'
 import { ConfirmContext } from '../../ui/useConfirm'
 import { ToastContext } from '../../ui/useToast'
 import { RequestCommentsSection } from '../RequestCommentsSection'
@@ -255,5 +256,49 @@ describe('034 #9/#10/#11 UI components', () => {
       useAuthStore.setState({ accessToken: null })
       vi.unstubAllGlobals()
     }
+  })
+
+  it('removes ghost @mention IDs when user deletes @colleague text before sending (F-04)', async () => {
+    vi.mocked(endpoints.createRequestComment).mockResolvedValue({
+      id: 'c-3',
+      request_id: 'req-1',
+      author_id: 'u-me',
+      author_email: 'me@company.com',
+      body: '不用打扰同事了，我自己改完再同步',
+      mentioned_user_ids: [],
+      created_at: '2026-12-13T10:10:00Z',
+    })
+
+    wrap(<RequestCommentsSection requestId="req-1" currentUserId="u-me" />)
+    expect(await screen.findByText(/初版原型已上传/)).toBeInTheDocument()
+
+    // 先从浮层点选 @bob@company.com，随后将输入框里的 @bob@company.com 删掉改成纯文本
+    fireEvent.click(screen.getByRole('button', { name: /@同事/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /bob@company\.com/ }))
+
+    const input = screen.getByPlaceholderText(/输入评论讨论内容/)
+    fireEvent.change(input, {
+      target: { value: '不用打扰同事了，我自己改完再同步' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '发送评论' }))
+
+    await waitFor(() => {
+      expect(endpoints.createRequestComment).toHaveBeenCalledWith('req-1', {
+        body: '不用打扰同事了，我自己改完再同步',
+        mentioned_user_ids: [],
+      })
+    })
+  })
+
+  it('neutralizes CSV formula injection prefixes and computes micro-cent budget ratios (F-04)', () => {
+    expect(sanitizeCsvCell("=CMD|' /C calc'!A0")).toBe("\"'=CMD|' /C calc'!A0\"")
+    expect(sanitizeCsvCell('+SUM(A1:A2)')).toBe('"\'+SUM(A1:A2)"')
+    expect(sanitizeCsvCell('-1+2')).toBe('"\'-1+2"')
+    expect(sanitizeCsvCell('@IMPORTXML()')).toBe('"\'@IMPORTXML()"')
+    expect(sanitizeCsvCell('官网改版 "二期"')).toBe('"官网改版 ""二期"""')
+
+    // 0.4 分 = 400,000 微分（四舍五入 cost_cents 为 0），预算 1 分 → 应为 40% 而非 0%
+    expect(computeBudgetUsagePct(0, 400_000, 1)).toBeCloseTo(40, 2)
+    expect(computeBudgetUsagePct(50, 0, null)).toBeNull()
   })
 })

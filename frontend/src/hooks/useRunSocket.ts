@@ -18,7 +18,9 @@
 
 import { useEffect, useRef, useState } from 'react'
 
+import { refreshAccessToken } from '../api/client'
 import { useAuthStore } from '../stores/authStore'
+import { isWsForbiddenClose, isWsUnauthorizedClose, type WsCloseInfo } from './wsAuthClose'
 
 export interface RunSocketEvent {
   type: string
@@ -157,21 +159,44 @@ export function useRunSocket(
         }
       }
 
-      ws.onclose = () => {
+      ws.onclose = (ev?: WsCloseInfo) => {
         stopHeartbeat()
         setConnected(false)
         if (closedByUnmount || terminalRef.current) return
-        if (retriesRef.current < MAX_RETRIES) {
-          const nextRetries = retriesRef.current + 1
-          retriesRef.current = nextRetries
-          setRetryCount(nextRetries)
-          setStatus('reconnecting')
-          const delay = BASE_DELAY_MS * 2 ** (nextRetries - 1)
-          timerRef.current = window.setTimeout(connect, delay)
-        } else {
-          // 退避耗尽：不再自动重连，等用户手动（页面此时应降级轮询）
+        // F-03：1008 forbidden 表示无访问权，立即停止无意义退避重试
+        if (isWsForbiddenClose(ev)) {
           setStatus('failed')
+          return
         }
+        const scheduleReconnect = () => {
+          if (closedByUnmount || terminalRef.current) return
+          if (retriesRef.current < MAX_RETRIES) {
+            const nextRetries = retriesRef.current + 1
+            retriesRef.current = nextRetries
+            setRetryCount(nextRetries)
+            setStatus('reconnecting')
+            const delay = BASE_DELAY_MS * 2 ** (nextRetries - 1)
+            timerRef.current = window.setTimeout(connect, delay)
+          } else {
+            // 退避耗尽：不再自动重连，等用户手动（页面此时应降级轮询）
+            setStatus('failed')
+          }
+        }
+        // F-03：1008 unauthorized 表示 access_token 已过期，先静默换新票再重连，避免拿旧票空转 5 次
+        if (isWsUnauthorizedClose(ev)) {
+          setStatus('reconnecting')
+          void refreshAccessToken().then((fresh) => {
+            if (closedByUnmount || terminalRef.current) return
+            if (!fresh) {
+              setStatus('failed')
+              return
+            }
+            tokenRef.current = fresh
+            scheduleReconnect()
+          })
+          return
+        }
+        scheduleReconnect()
       }
 
       ws.onerror = () => {

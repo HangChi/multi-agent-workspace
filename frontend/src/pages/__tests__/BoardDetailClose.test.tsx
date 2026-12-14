@@ -150,4 +150,32 @@ describe('BoardPage 深链详情弹层', () => {
       expect(screen.queryByRole('dialog')).toBeNull()
     })
   })
+
+  it('默认按 page_size=100 拉取看板并在总数超出一页时支持点击「加载更多需求」（F-02）', async () => {
+    const req2 = { ...REQUEST, id: 'req-page-2', title: '第二页的历史需求' }
+    vi.mocked(fetchRequests).mockImplementation(async (params) => {
+      if (params?.page === 2) {
+        return { items: [req2], total: 2 } as never
+      }
+      return { items: [REQUEST], total: 2 } as never
+    })
+
+    renderBoard(['/'])
+
+    await waitFor(() => {
+      expect(fetchRequests).toHaveBeenCalledWith(
+        expect.objectContaining({ page: 1, page_size: 100 })
+      )
+    })
+
+    const loadMoreBtn = await screen.findByRole('button', { name: '加载更多需求' })
+    fireEvent.click(loadMoreBtn)
+
+    await waitFor(() => {
+      expect(fetchRequests).toHaveBeenCalledWith(
+        expect.objectContaining({ page: 2, page_size: 100 })
+      )
+      expect(screen.queryByTestId('board-load-more')).toBeNull()
+    })
+  })
 })
