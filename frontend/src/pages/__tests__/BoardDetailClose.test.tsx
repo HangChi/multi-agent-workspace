@@ -32,6 +32,11 @@ vi.mock('../../api/endpoints', async (importOriginal) => {
     fetchGroups: vi.fn(),
     fetchProjects: vi.fn(),
     fetchUserOptions: vi.fn(),
+    fetchRuns: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    fetchDependencies: vi.fn().mockResolvedValue({ items: [] }),
+    fetchDependents: vi.fn().mockResolvedValue({ items: [] }),
+    fetchDependencyGraph: vi.fn().mockResolvedValue({ nodes: [], edges: [] }),
+    fetchRequestComments: vi.fn().mockResolvedValue({ items: [], total: 0 }),
     createRequest: vi.fn(),
   }
 })

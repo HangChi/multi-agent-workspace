@@ -66,7 +66,12 @@ class MockWebSocket {
 
 vi.mock('../../api/endpoints', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/endpoints')>()
-  return { ...actual, fetchRun: vi.fn() }
+  return {
+    ...actual,
+    fetchRun: vi.fn(),
+    fetchRequest: vi.fn().mockResolvedValue(null),
+    fetchAgents: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+  }
 })
 
 import { fetchRun } from '../../api/endpoints'

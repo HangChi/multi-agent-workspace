@@ -14,6 +14,8 @@ vi.mock('../../api/endpoints', async (importOriginal) => ({
   fetchAgentTemplates: vi.fn(),
   updateAgentTemplate: vi.fn(),
   deleteAgentTemplate: vi.fn(),
+  fetchTools: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+  fetchAvailableModels: vi.fn().mockResolvedValue([]),
 }))
 
 const builtin: AgentTemplate = {

@@ -20,7 +20,7 @@ import type { ComponentProps } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 
-import { fetchRequests, fetchScheduleTriggers } from '../api/endpoints'
+import { fetchRequest, fetchRequests, fetchScheduleTriggers } from '../api/endpoints'
 import { ScheduleForm } from '../components/schedule/ScheduleForm'
 import { TriggerHistory } from '../components/schedule/TriggerHistory'
 import { ConfirmProvider } from '../components/ui/ConfirmDialog'
@@ -51,9 +51,16 @@ vi.mock('../api/endpoints', async (importOriginal) => ({
   fetchSchedules: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   fetchScheduleTriggers: vi.fn(),
   fetchRequests: vi.fn().mockResolvedValue({ items: [], total: 0 }),
-  fetchRequest: vi.fn(),
+  fetchRequest: vi.fn().mockResolvedValue(null),
   fetchAgents: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   fetchGroups: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+  fetchProjects: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+  fetchUserOptions: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+  fetchRuns: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+  fetchDependencies: vi.fn().mockResolvedValue({ items: [] }),
+  fetchDependents: vi.fn().mockResolvedValue({ items: [] }),
+  fetchDependencyGraph: vi.fn().mockResolvedValue({ nodes: [], edges: [] }),
+  fetchRequestComments: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   previewCron: vi.fn().mockResolvedValue({ next_runs: [], error: null }),
 }))
 
@@ -273,24 +280,23 @@ describe('BoardPage · 深链打开需求', () => {
    * 需求既没被选中也没有任何提示。这条测试专门守这个闭环的最后一环。
    */
   it('按 ?request= 打开对应需求的详情', async () => {
-    vi.mocked(fetchRequests).mockResolvedValue({ items: [], total: 0 })
+    const req1 = {
+      id: 'req-1',
+      owner_id: 'u1',
+      title: '每日进度汇总',
+      description: '汇总昨日完成与阻塞',
+      expected_output: null,
+      priority: 'normal' as const,
+      status: 'running' as const,
+      attachments: [],
+      source_schedule_id: 's1',
+      source_schedule_name: '每日晨报',
+      created_at: '2026-11-17T01:00:00Z',
+      updated_at: '2026-11-17T01:00:00Z',
+    }
+    vi.mocked(fetchRequest).mockResolvedValue(req1)
     vi.mocked(fetchRequests).mockResolvedValue({
-      items: [
-        {
-          id: 'req-1',
-          owner_id: 'u1',
-          title: '每日进度汇总',
-          description: '汇总昨日完成与阻塞',
-          expected_output: null,
-          priority: 'normal',
-          status: 'running',
-          attachments: [],
-          source_schedule_id: 's1',
-          source_schedule_name: '每日晨报',
-          created_at: '2026-11-17T01:00:00Z',
-          updated_at: '2026-11-17T01:00:00Z',
-        },
-      ],
+      items: [req1],
       total: 1,
     })
 
