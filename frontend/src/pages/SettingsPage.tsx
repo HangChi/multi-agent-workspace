@@ -7,18 +7,27 @@
  * 3. 工作台版本与运行环境信息（不再重复渲染左侧二级导航与顶栏仪表盘入口）。
  */
 
+import { useState } from 'react'
+
+import { extractError } from '../api/client'
+import { changePassword } from '../api/endpoints'
 import { useAuth } from '../hooks/useAuth'
 import { Badge } from '../components/ui/Badge'
 import type { BadgeTone } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Card, IconTile } from '../components/ui/Card'
+import { ErrorBanner } from '../components/ui/ErrorBanner'
+import { Input } from '../components/ui/Field'
 import { Icon } from '../components/ui/Icons'
 import type { IconName } from '../components/ui/Icons'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
 import { cn } from '../components/ui/cn'
+import { useToast } from '../components/ui/useToast'
 import { useThemeStore } from '../stores/themeStore'
 import type { ThemeMode } from '../stores/themeStore'
+
+const PASSWORD_RE = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/
 
 const ROLE_LABEL: Record<string, string> = {
   admin: '管理员',
@@ -92,9 +101,54 @@ const THEME_OPTIONS: { value: ThemeMode; label: string; hint: string; icon: Icon
 ]
 
 export function SettingsPage() {
-  const { user, logout } = useAuth()
+  const { user, logout, setSession } = useAuth()
+  const toast = useToast()
   const mode = useThemeStore((s) => s.mode)
   const setMode = useThemeStore((s) => s.setMode)
+
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [pwError, setPwError] = useState<string | null>(null)
+  const [pwBusy, setPwBusy] = useState(false)
+
+  const onUpdatePassword = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setPwError(null)
+    if (!currentPassword) {
+      setPwError('请输入当前密码')
+      return
+    }
+    if (!PASSWORD_RE.test(newPassword)) {
+      setPwError('新密码至少 8 位且同时包含字母与数字')
+      return
+    }
+    if (newPassword === currentPassword) {
+      setPwError('新密码不能与当前密码相同')
+      return
+    }
+    if (newPassword !== confirmPassword) {
+      setPwError('两次输入的新密码不一致')
+      return
+    }
+
+    setPwBusy(true)
+    try {
+      const updated = await changePassword({
+        current_password: currentPassword,
+        new_password: newPassword,
+      })
+      setSession?.(updated)
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmPassword('')
+      toast.success('密码已更新', '其他设备与浏览器的历史会话已立即失效')
+    } catch (err) {
+      setPwError(extractError(err))
+    } finally {
+      setPwBusy(false)
+    }
+  }
 
   return (
     <Page>
@@ -196,6 +250,60 @@ export function SettingsPage() {
           </div>
         </Card>
       </div>
+
+      <Card padding="lg">
+        <div className="flex items-start gap-2.5">
+          <IconTile tone="slate" size="sm">
+            <Icon name="lock" className="h-3.5 w-3.5" />
+          </IconTile>
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-ink">账号安全 · 修改密码</h2>
+            <p className="mt-0.5 text-ui leading-relaxed text-ink-muted">
+              密码需至少 8 位且同时包含字母与数字。修改成功后其他设备上的旧凭证将立即吊销，当前会话自动续接。
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={onUpdatePassword} className="mt-4 space-y-3" noValidate>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Input
+              id="settings-current-pw"
+              label="当前密码"
+              type="password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              placeholder="输入当前登录密码"
+              autoComplete="current-password"
+            />
+            <Input
+              id="settings-new-pw"
+              label="新密码"
+              type="password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="至少 8 位，含字母与数字"
+              autoComplete="new-password"
+            />
+            <Input
+              id="settings-confirm-pw"
+              label="确认新密码"
+              type="password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              placeholder="再次输入新密码"
+              autoComplete="new-password"
+            />
+          </div>
+
+          {pwError && <ErrorBanner error={pwError} onDismiss={() => setPwError(null)} />}
+
+          <div className="flex justify-end">
+            <Button type="submit" variant="primary" size="sm" loading={pwBusy}>
+              更新密码
+            </Button>
+          </div>
+        </form>
+      </Card>
 
       <Card padding="lg" tone="slate">
         <div className="flex items-start gap-2.5">

@@ -28,6 +28,7 @@ import {
 } from '../api/endpoints'
 import { extractError } from '../api/client'
 import { AdminLlmProviders } from '../components/admin/AdminLlmProviders'
+import { AdminUsersSection } from '../components/admin/AdminUsersSection'
 import { ExternalToolServers } from '../components/admin/ExternalToolServers'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
@@ -47,7 +48,7 @@ import { formatBytes } from '../utils/formatBytes'
 
 const PAGE_SIZE = 20
 
-type SecurityTab = 'audit' | 'mcp' | 'egress' | 'models'
+type SecurityTab = 'audit' | 'users' | 'mcp' | 'egress' | 'models'
 
 const TABS: {
   key: SecurityTab
@@ -60,6 +61,12 @@ const TABS: {
     label: '操作审计',
     icon: 'activity',
     description: '查看全站用户登录、资源变更与任务派发审计日志，支持按用户与动作筛选。',
+  },
+  {
+    key: 'users',
+    label: '用户与配额',
+    icon: 'users',
+    description: '管理全站用户角色、账号在职/停用状态、个人月度成本配额覆盖与临时密码重置。',
   },
   {
     key: 'mcp',
@@ -82,7 +89,7 @@ const TABS: {
 ]
 
 function parseTab(raw: string | null): SecurityTab {
-  if (raw === 'mcp' || raw === 'egress' || raw === 'models') return raw
+  if (raw === 'users' || raw === 'mcp' || raw === 'egress' || raw === 'models') return raw
   return 'audit'
 }
 
@@ -334,6 +341,7 @@ export function AdminPage() {
 
   const handleRefresh = () => {
     setReloadKey((k) => k + 1)
+    void qc.invalidateQueries({ queryKey: ['adminUsers'] })
     void qc.invalidateQueries({ queryKey: ['llmProviders'] })
     void qc.invalidateQueries({ queryKey: ['availableLlmModels'] })
     void qc.invalidateQueries({ queryKey: ['external-tool-servers'] })
@@ -934,6 +942,7 @@ export function AdminPage() {
         </div>
       )}
 
+      {activeTab === 'users' && <AdminUsersSection />}
       {activeTab === 'models' && <AdminLlmProviders />}
     </Page>
   )

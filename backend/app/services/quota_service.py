@@ -118,20 +118,29 @@ def assert_quota_available(usage_cents: int, quota_cents: int) -> None:
         raise QuotaExceeded(usage_cents, quota_cents)
 
 
+def resolve_user_monthly_quota(user: User | None) -> int:
+    """解析用户生效月度配额（分）：优先个人覆盖值（含 0 冻结），未设置时继承全局默认。"""
+    if user is not None and getattr(user, "monthly_quota_cents", None) is not None:
+        return int(user.monthly_quota_cents)  # type: ignore[arg-type]
+    return MONTHLY_QUOTA_CENTS
+
+
 async def assert_user_quota(db: AsyncSession, owner_id: str) -> None:
-    """便捷入口：查用量 + 熔断（分配/执行入口共用）。
+    """便捷入口：查用量 + 熔断（分配/重试/追问/执行入口共用）。
 
     Raises:
         QuotaExceeded: 月配额已用尽（429）
     """
+    user = await db.get(User, owner_id) if hasattr(db, "get") else None
+    quota_limit = resolve_user_monthly_quota(user)
     usage = await get_month_usage(db, owner_id)
     logger.info(
         "quota_check",
         user_id=owner_id[:8],
         usage_cents=usage,
-        quota_cents=MONTHLY_QUOTA_CENTS,
+        quota_cents=quota_limit,
     )
-    assert_quota_available(usage, MONTHLY_QUOTA_CENTS)
+    assert_quota_available(usage, quota_limit)
 
 
 def _effective_micros_expr():

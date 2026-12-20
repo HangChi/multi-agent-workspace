@@ -8,10 +8,12 @@
  * - 受保护深链登录后回跳原目标（守卫在 location.state.from 里带了地址）。
  */
 
-import { useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 
 import { extractError } from '../api/client'
+import { completeSsoCallback, fetchSsoAuthorizeUrl, fetchSsoConfig } from '../api/endpoints'
 import { AuthShell } from '../components/layout/AuthShell'
 import { Button, IconButton } from '../components/ui/Button'
 import { ErrorBanner } from '../components/ui/ErrorBanner'
@@ -28,17 +30,73 @@ interface FieldErrors {
 export function LoginPage() {
   const navigate = useNavigate()
   const location = useLocation()
-  const { login } = useAuth()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const { login, setSession } = useAuth()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [loading, setLoading] = useState(false)
+  const [ssoBusy, setSsoBusy] = useState(false)
+  const handledSsoCodeRef = useRef<string | null>(null)
 
   /** 深链回跳：未登录访问受保护页时，守卫把原地址（含 query 参数）放在 state.from。 */
   const fromLoc = (location.state as { from?: { pathname?: string; search?: string } } | null)?.from
   const from = fromLoc?.pathname ? `${fromLoc.pathname}${fromLoc.search ?? ''}` : undefined
+
+  const { data: ssoConfig } = useQuery({
+    queryKey: ['ssoConfig'],
+    queryFn: fetchSsoConfig,
+    staleTime: 300_000,
+    retry: false,
+  })
+
+  // 处理标准 OIDC 授权码回跳：/login?code=...&state=... 或 ?error=...
+  useEffect(() => {
+    const idpErr = searchParams.get('error')
+    if (idpErr) {
+      const desc = searchParams.get('error_description')
+      setError(desc ? `单点登录失败：${desc}` : `单点登录未完成（${idpErr}）`)
+      setSearchParams({}, { replace: true })
+      return
+    }
+    const code = searchParams.get('code')
+    const state = searchParams.get('state')
+    if (!code || !state) return
+    const key = `${state}:${code}`
+    if (handledSsoCodeRef.current === key) return
+    handledSsoCodeRef.current = key
+
+    setSsoBusy(true)
+    setError(null)
+    const redirectUri = `${window.location.origin}${location.pathname}`
+    void completeSsoCallback({ code, state, redirect_uri: redirectUri })
+      .then((res) => {
+        setSession?.(res)
+        navigate(from ?? '/', { replace: true })
+      })
+      .catch((err) => {
+        setError(extractError(err))
+        setSearchParams({}, { replace: true })
+      })
+      .finally(() => {
+        setSsoBusy(false)
+      })
+  }, [from, location.pathname, navigate, searchParams, setSearchParams, setSession])
+
+  const startSsoLogin = async () => {
+    setError(null)
+    setSsoBusy(true)
+    try {
+      const redirectUri = `${window.location.origin}${location.pathname}`
+      const { authorize_url } = await fetchSsoAuthorizeUrl(redirectUri)
+      window.location.assign(authorize_url)
+    } catch (err) {
+      setError(extractError(err))
+      setSsoBusy(false)
+    }
+  }
 
   const clear = (key: keyof FieldErrors) =>
     setFieldErrors((v) => (v[key] ? { ...v, [key]: undefined } : v))
@@ -135,10 +193,33 @@ export function LoginPage() {
           size="lg"
           fullWidth
           loading={loading}
+          disabled={ssoBusy}
           className="mt-2"
         >
           {loading ? '登录中…' : '登录'}
         </Button>
+
+        {ssoConfig?.enabled && (
+          <div className="space-y-3 pt-1">
+            <div className="flex items-center gap-3 text-micro text-ink-faint">
+              <span className="h-px flex-1 bg-line" />
+              <span>或企业认证</span>
+              <span className="h-px flex-1 bg-line" />
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              size="lg"
+              fullWidth
+              leftIcon="key"
+              loading={ssoBusy}
+              disabled={loading}
+              onClick={() => void startSsoLogin()}
+            >
+              {ssoBusy ? '正在验证企业身份…' : `使用 ${ssoConfig.provider_name} 登录`}
+            </Button>
+          </div>
+        )}
       </form>
     </AuthShell>
   )

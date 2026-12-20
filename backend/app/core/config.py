@@ -65,6 +65,23 @@ class Settings(BaseSettings):
     # 邀请码
     invite_code: str = "CHANGE-ME-ADMIN-CODE"
 
+    # ===== 企业单点登录（035，标准 OIDC，可选）=====
+    # 默认关闭：登录页隐藏单点登录按钮，零外部认证依赖。
+    # 开启后需提供 OIDC_CLIENT_ID 以及 OIDC_ISSUER_URL（支持 .well-known 自动发现）
+    # 或显式指定 OIDC_AUTHORIZE_URL + OIDC_TOKEN_URL（兼容飞书/企微网关/Keycloak/Okta 等）。
+    oidc_enabled: bool = False
+    oidc_provider_name: str = "企业单点登录"
+    oidc_issuer_url: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""
+    oidc_redirect_uri: str = ""
+    oidc_scopes: str = "openid email profile"
+    oidc_authorize_url: str = ""
+    oidc_token_url: str = ""
+    oidc_userinfo_url: str = ""
+    oidc_auto_register: bool = False
+    oidc_default_role: str = "member"
+
     # 登录防爆破（见 core/login_limiter.py）。
     # 只对失败计数，登录成功清零；Redis 不可用时放行。
     # 账号维度阈值故意设小（定向爆破单账号），全局邮箱维度挡代理池分布式爆破，
@@ -246,6 +263,16 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.app_env.lower() in _PRODUCTION_ENVS
+
+    @property
+    def is_oidc_configured(self) -> bool:
+        if not self.oidc_enabled or not self.oidc_client_id.strip():
+            return False
+        has_issuer = bool(self.oidc_issuer_url.strip())
+        has_explicit = bool(
+            self.oidc_authorize_url.strip() and self.oidc_token_url.strip()
+        )
+        return has_issuer or has_explicit
 
     @model_validator(mode="after")
     def _guard_sandbox_config(self) -> "Settings":

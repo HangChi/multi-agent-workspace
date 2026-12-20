@@ -35,6 +35,7 @@ interface AuthState {
   logout: () => void
   init: () => Promise<void>
   setTokens: (tokens: api.TokenPair) => void
+  setSession: (auth: api.AuthResponse) => void
 }
 
 export const useAuthStore = create<AuthState>()(
@@ -46,6 +47,7 @@ export const useAuthStore = create<AuthState>()(
 
       // 只留 access：refresh 在 cookie 里，前端不该也不需要有它
       setTokens: (tokens) => set({ accessToken: tokens.access }),
+      setSession: ({ user, tokens }) => set({ user, accessToken: tokens.access }),
 
       login: async (email, password) => {
         const { user, tokens } = await api.login({ email, password })

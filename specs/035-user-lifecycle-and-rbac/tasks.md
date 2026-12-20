@@ -17,12 +17,12 @@
 
 ## Phase 3：账号全生命周期管理、改密与标准 OIDC 单点登录（TDD）
 
-- [ ] T007 [P] 编写后端单元与集成测试 `backend/tests/integration/test_035_user_lifecycle_and_oidc.py`（覆盖自助改密、旧 `access/refresh` 凭证即时吊销、管理员用户筛选/角色变更/停用自锁防护/重置密码、个人月配额覆盖熔断、OIDC 配置探测/PKCE 状态校验/回调绑定与停用拦截）
-- [ ] T008 实现 `token_version` 会话即时吊销（`security.py`、`deps.py`、`ws.py`、`auth_service.py`）与 `POST /api/v1/auth/password` 自助修改密码接口
-- [ ] T009 实现管理员用户管理服务与路由（`admin_user_service.py`、`api/v1/admin_users.py`：`GET /admin/users`、`PATCH /admin/users/{id}`、`POST /admin/users/{id}/reset-password`）及 `quota_service.py` / `stats_service.py` 个人月配额覆盖生效
-- [ ] T010 实现可配置标准 OIDC 单点登录服务与路由（`config.py`、`oidc_service.py`、`auth.py`：`GET /auth/sso/config`、`GET /auth/sso/authorize`、`POST /auth/sso/callback`）
-- [ ] T011 [P] 编写前端测试 `frontend/src/pages/__tests__/UserLifecycleAndSso.test.tsx`（覆盖通用设置修改密码、登录页 OIDC 动态展示与回调处理、管理后台「用户与配额」页签操作）
-- [ ] T012 实现前端账户与后台界面（`SettingsPage.tsx` 修改密码卡片、`LoginPage.tsx` OIDC 登录按钮与回调消费、`AdminUsersSection.tsx` 嵌入 `AdminPage.tsx`）
+- [X] T007 [P] 编写后端单元与集成测试 `backend/tests/integration/test_035_user_lifecycle_and_oidc.py`（覆盖自助改密、旧 `access/refresh` 凭证即时吊销、管理员用户筛选/角色变更/停用自锁防护/重置密码、个人月配额覆盖熔断、OIDC 配置探测/PKCE 状态校验/回调绑定与停用拦截）
+- [X] T008 实现 `token_version` 会话即时吊销（`security.py`、`deps.py`、`ws.py`、`auth_service.py`）与 `POST /api/v1/auth/password` 自助修改密码接口
+- [X] T009 实现管理员用户管理服务与路由（`admin_user_service.py`、`api/v1/admin_users.py`：`GET /admin/users`、`PATCH /admin/users/{id}`、`POST /admin/users/{id}/reset-password`）及 `quota_service.py` / `stats_service.py` 个人月配额覆盖生效
+- [X] T010 实现可配置标准 OIDC 单点登录服务与路由（`config.py`、`oidc_service.py`、`auth.py`：`GET /auth/sso/config`、`GET /auth/sso/authorize`、`POST /auth/sso/callback`）
+- [X] T011 [P] 编写前端测试 `frontend/src/pages/__tests__/UserLifecycleAndSso.test.tsx`（覆盖通用设置修改密码、登录页 OIDC 动态展示与回调处理、管理后台「用户与配额」页签操作）
+- [X] T012 实现前端账户与后台界面（`SettingsPage.tsx` 修改密码卡片、`LoginPage.tsx` OIDC 登录按钮与回调消费、`AdminUsersSection.tsx` 嵌入 `AdminPage.tsx`）
 
 ## Phase 4：文档同步与全量质量门禁验收
 

@@ -52,6 +52,8 @@ async def get_current_user(
     user = await db.get(User, user_id)
     if user is None or user.status != "active":
         raise _unauthorized()
+    if int(payload.get("tv", 0)) != int(user.token_version or 0):
+        raise _unauthorized()
     return user
 
 

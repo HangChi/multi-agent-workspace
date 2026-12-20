@@ -14,7 +14,11 @@ from app.core.security import (
     hash_password_async,
     verify_password_async,
 )
-from app.core.token_store import consume_refresh_token, register_refresh_token
+from app.core.token_store import (
+    consume_refresh_token,
+    register_refresh_token,
+    revoke_all_refresh_tokens,
+)
 from app.models.invite_code import InviteCode
 from app.models.user import User
 
@@ -53,8 +57,10 @@ def _refresh_jti(token: str) -> str | None:
 
 
 async def _issue_tokens(user: User) -> dict[str, str]:
-    """签发 token 对，并登记 refresh jti（轮换用）。"""
-    tokens = create_token_pair(user.id, user.role)
+    """签发 token 对（嵌入当前 user.token_version），并登记 refresh jti（轮换用）。"""
+    tokens = create_token_pair(
+        user.id, user.role, token_version=int(user.token_version or 0)
+    )
     jti = _refresh_jti(tokens["refresh"])
     if jti:
         await register_refresh_token(jti, user.id, _REFRESH_TTL_SECONDS)
@@ -201,4 +207,34 @@ async def refresh(db: AsyncSession, *, refresh_token: str) -> dict[str, str]:
     user = await db.get(User, user_id)
     if user is None or user.status != "active":
         raise AppError("UNAUTHORIZED", "用户不存在或已禁用")
+    if int(payload.get("tv", 0)) != int(user.token_version or 0):
+        raise AppError("UNAUTHORIZED", "凭证已失效，请重新登录")
     return await _issue_tokens(user)
+
+
+async def change_password(
+    db: AsyncSession,
+    *,
+    user: User,
+    current_password: str,
+    new_password: str,
+) -> User:
+    """已登录用户自助修改密码（035 FR-004）。
+
+    只做校验 + 改哈希 + 递增 token_version 并 flush；
+    事务提交与 Redis 侧旧 refresh 清理、新 token 签发由端点在审计落库后统一完成。
+    """
+    if not await verify_password_async(current_password, user.password_hash):
+        raise AppError("FORBIDDEN", "当前密码不正确")
+    if new_password == current_password:
+        raise AppError("INVALID_INPUT", "新密码不能与当前密码相同")
+
+    user.password_hash = await hash_password_async(new_password)
+    user.token_version = int(user.token_version or 0) + 1
+    await db.flush()
+    return user
+
+
+async def revoke_user_sessions(user_id: str) -> None:
+    """清理指定用户在 Redis 中的全部活跃及宽限期 refresh token。"""
+    await revoke_all_refresh_tokens(user_id)

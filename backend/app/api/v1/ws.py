@@ -88,27 +88,48 @@ def _authorize(token: str | None) -> str | None:
     return user_id
 
 
-async def _load_active_user(db: AsyncSession, user_id: str) -> User | None:
+def _extract_token_version(token: str | None) -> int | None:
+    """解析 token 中的凭证版本号 tv（缺省按 0 处理）。"""
+    if not token:
+        return None
+    try:
+        payload = decode_token(token)
+        return int(payload.get("tv", 0))
+    except (JWTError, TypeError, ValueError):
+        return None
+
+
+async def _load_active_user(
+    db: AsyncSession, user_id: str, *, token_version: int | None = None
+) -> User | None:
     user = await db.get(User, user_id)
     if user is None or user.status != "active":
+        return None
+    if token_version is not None and int(user.token_version or 0) != token_version:
         return None
     return user
 
 
-async def _is_active_user(user_id: str) -> bool:
+async def _is_active_user(user_id: str, *, token_version: int | None = None) -> bool:
     async with AsyncSession(_ws_engine, expire_on_commit=False) as db:
-        return (await _load_active_user(db, user_id)) is not None
+        return (
+            await _load_active_user(db, user_id, token_version=token_version)
+        ) is not None
 
 
-async def _can_access_run(run_id: str, user_id: str) -> tuple[bool, bool]:
+async def _can_access_run(
+    run_id: str, user_id: str, *, token_version: int | None = None
+) -> tuple[bool, bool]:
     """返回 (user_is_active, allowed)。"""
     if not _is_valid_uuid(run_id):
         async with AsyncSession(_ws_engine, expire_on_commit=False) as db:
-            active_user = await _load_active_user(db, user_id)
+            active_user = await _load_active_user(
+                db, user_id, token_version=token_version
+            )
         return (active_user is not None, False)
 
     async with AsyncSession(_ws_engine, expire_on_commit=False) as db:
-        user = await _load_active_user(db, user_id)
+        user = await _load_active_user(db, user_id, token_version=token_version)
         if user is None:
             return (False, False)
         run = await db.get(Run, run_id)
@@ -128,15 +149,19 @@ async def _can_access_run(run_id: str, user_id: str) -> tuple[bool, bool]:
         return (True, False)
 
 
-async def _can_access_request(request_id: str, user_id: str) -> tuple[bool, bool]:
+async def _can_access_request(
+    request_id: str, user_id: str, *, token_version: int | None = None
+) -> tuple[bool, bool]:
     """返回 (user_is_active, allowed)。"""
     if not _is_valid_uuid(request_id):
         async with AsyncSession(_ws_engine, expire_on_commit=False) as db:
-            active_user = await _load_active_user(db, user_id)
+            active_user = await _load_active_user(
+                db, user_id, token_version=token_version
+            )
         return (active_user is not None, False)
 
     async with AsyncSession(_ws_engine, expire_on_commit=False) as db:
-        user = await _load_active_user(db, user_id)
+        user = await _load_active_user(db, user_id, token_version=token_version)
         if user is None:
             return (False, False)
         request = await db.get(Request, request_id)
@@ -250,11 +275,14 @@ async def ws_request_events(websocket: WebSocket, request_id: str) -> None:
     """订阅 request:{request_id} 频道并转发分派类事件（007）。"""
     token, subprotocol = _credential(websocket)
     user_id = _authorize(token)
+    tv = _extract_token_version(token)
     if user_id is None:
         await websocket.close(*_CLOSE_UNAUTHORIZED)
         return
 
-    is_active, allowed = await _can_access_request(request_id, user_id)
+    is_active, allowed = await _can_access_request(
+        request_id, user_id, token_version=tv
+    )
     if not is_active:
         await websocket.close(*_CLOSE_UNAUTHORIZED)
         return
@@ -278,11 +306,12 @@ async def ws_run_events(websocket: WebSocket, run_id: str) -> None:
     """订阅 run:{run_id} 频道并转发事件；ping → pong 保活。"""
     token, subprotocol = _credential(websocket)
     user_id = _authorize(token)
+    tv = _extract_token_version(token)
     if user_id is None:
         await websocket.close(*_CLOSE_UNAUTHORIZED)
         return
 
-    is_active, allowed = await _can_access_run(run_id, user_id)
+    is_active, allowed = await _can_access_run(run_id, user_id, token_version=tv)
     if not is_active:
         await websocket.close(*_CLOSE_UNAUTHORIZED)
         return
@@ -312,7 +341,8 @@ async def ws_notifications(websocket: WebSocket) -> None:
     """订阅 user:{id}:notifications 频道，实时下发站内通知（015）。"""
     token, subprotocol = _credential(websocket)
     user_id = _authorize(token)
-    if user_id is None or not await _is_active_user(user_id):
+    tv = _extract_token_version(token)
+    if user_id is None or not await _is_active_user(user_id, token_version=tv):
         await websocket.close(*_CLOSE_UNAUTHORIZED)
         return
 

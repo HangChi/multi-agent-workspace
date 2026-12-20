@@ -28,16 +28,20 @@ from app.core import login_limiter
 from app.core.audit import write_audit
 from app.core.config import settings
 from app.schemas.auth import (
+    ChangePasswordRequest,
     LoginRequest,
     LoginResponse,
     RefreshRequest,
     RefreshResponse,
     RegisterRequest,
     RegisterResponse,
+    SsoAuthorizeResponse,
+    SsoCallbackRequest,
+    SsoConfigResponse,
     TokenPair,
     UserOut,
 )
-from app.services import auth_service
+from app.services import auth_service, oidc_service
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -174,3 +178,75 @@ async def logout(
 @router.get("/me", response_model=UserOut)
 async def me(user: CurrentUser):
     return UserOut.model_validate(user)
+
+
+@router.post("/password", response_model=LoginResponse)
+async def change_password(
+    payload: ChangePasswordRequest,
+    response: Response,
+    user: CurrentUser,
+    db: DB,
+):
+    """已登录用户自助修改密码：校验旧密码 → 递增凭证版本 → 吊销旧会话 → 签发新凭证。"""
+    updated = await auth_service.change_password(
+        db,
+        user=user,
+        current_password=payload.current_password,
+        new_password=payload.new_password,
+    )
+    await write_audit(
+        db,
+        user_id=updated.id,
+        action="user_password_change",
+        target_type="user",
+        target_id=updated.id,
+        detail={"token_version": updated.token_version},
+        strict=True,
+    )
+    await db.commit()
+    await auth_service.revoke_user_sessions(updated.id)
+    tokens = await auth_service.issue_tokens(updated)
+    _set_refresh_cookie(response, tokens["refresh"])
+    return {"user": UserOut.model_validate(updated), "tokens": TokenPair(**tokens)}
+
+
+@router.get("/sso/config", response_model=SsoConfigResponse)
+async def sso_config():
+    """查询标准企业单点登录（OIDC）是否启用及展示名。"""
+    return {
+        "enabled": settings.is_oidc_configured,
+        "provider_name": settings.oidc_provider_name,
+    }
+
+
+@router.get("/sso/authorize", response_model=SsoAuthorizeResponse)
+async def sso_authorize(redirect_uri: str | None = None):
+    """发起标准 OIDC 单点登录（PKCE S256 + 一次性 state）。"""
+    return await oidc_service.build_authorize_redirect(redirect_uri=redirect_uri)
+
+
+@router.post("/sso/callback", response_model=LoginResponse)
+async def sso_callback(
+    payload: SsoCallbackRequest,
+    response: Response,
+    db: DB,
+):
+    """处理标准 OIDC 授权码回调：消费一次性 state 并签发会话凭证。"""
+    user, tokens = await oidc_service.complete_callback(
+        db,
+        code=payload.code,
+        state=payload.state,
+        redirect_uri=payload.redirect_uri,
+    )
+    await write_audit(
+        db,
+        user_id=user.id,
+        action="user_sso_login",
+        target_type="user",
+        target_id=user.id,
+        detail={"issuer": user.oidc_issuer},
+        strict=True,
+    )
+    await db.commit()
+    _set_refresh_cookie(response, tokens["refresh"])
+    return {"user": UserOut.model_validate(user), "tokens": TokenPair(**tokens)}

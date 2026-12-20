@@ -8,6 +8,13 @@ from pydantic import BaseModel, EmailStr, Field, field_validator
 _PASSWORD_RE = re.compile(r"^(?=.*[A-Za-z])(?=.*\d).{8,}$")
 
 
+def validate_password_strength(value: str) -> str:
+    """统一密码强度校验：至少 8 位且同时包含字母与数字。"""
+    if not _PASSWORD_RE.match(value):
+        raise ValueError("密码至少 8 位且同时包含字母与数字")
+    return value
+
+
 class RegisterRequest(BaseModel):
     """注册请求：邮箱 + 密码 + 邀请码。"""
 
@@ -18,9 +25,41 @@ class RegisterRequest(BaseModel):
     @field_validator("password")
     @classmethod
     def _check_password_strength(cls, v: str) -> str:
-        if not _PASSWORD_RE.match(v):
-            raise ValueError("密码至少 8 位且同时包含字母与数字")
-        return v
+        return validate_password_strength(v)
+
+
+class ChangePasswordRequest(BaseModel):
+    """已登录用户自助修改密码请求（035 FR-004）。"""
+
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def _check_new_password_strength(cls, v: str) -> str:
+        return validate_password_strength(v)
+
+
+class SsoConfigResponse(BaseModel):
+    """单点登录公开配置（供登录页动态判断是否显示 SSO 入口）。"""
+
+    enabled: bool
+    provider_name: str
+
+
+class SsoAuthorizeResponse(BaseModel):
+    """单点登录发起授权响应。"""
+
+    authorize_url: str
+    state: str
+
+
+class SsoCallbackRequest(BaseModel):
+    """单点登录授权码回调请求。"""
+
+    code: str = Field(min_length=1, max_length=2048)
+    state: str = Field(min_length=8, max_length=512)
+    redirect_uri: str | None = Field(default=None, max_length=1024)
 
 
 class LoginRequest(BaseModel):

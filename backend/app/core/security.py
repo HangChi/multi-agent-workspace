@@ -57,6 +57,7 @@ def _create_token(
     role: str,
     token_type: Literal["access", "refresh"],
     ttl: timedelta,
+    token_version: int = 0,
 ) -> str:
     now = datetime.now(UTC)
     token_id = uuid4().hex
@@ -67,29 +68,33 @@ def _create_token(
         "type": token_type,
         # jti：refresh token 的轮换标识（服务端一次性消费，用后失效）
         "jti": token_id,
+        # tv：用户凭证版本号（改密/重置密码/停用账号时递增，使历史 access/refresh 立即失效）
+        "tv": int(token_version),
         "iat": now,
         "exp": now + ttl,
     }
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
-def create_access_token(user_id: str, role: str) -> str:
+def create_access_token(user_id: str, role: str, *, token_version: int = 0) -> str:
     """签发 access token（短时，默认 30 分钟）。"""
     return _create_token(
         user_id=user_id,
         role=role,
         token_type="access",
         ttl=timedelta(minutes=settings.jwt_access_ttl_minutes),
+        token_version=token_version,
     )
 
 
-def create_refresh_token(user_id: str, role: str) -> str:
+def create_refresh_token(user_id: str, role: str, *, token_version: int = 0) -> str:
     """签发 refresh token（长时，默认 7 天）。"""
     return _create_token(
         user_id=user_id,
         role=role,
         token_type="refresh",
         ttl=timedelta(days=settings.jwt_refresh_ttl_days),
+        token_version=token_version,
     )
 
 
@@ -98,10 +103,12 @@ def decode_token(token: str) -> dict[str, Any]:
     return jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
 
 
-def create_token_pair(user_id: str, role: str) -> dict[str, str]:
+def create_token_pair(
+    user_id: str, role: str, *, token_version: int = 0
+) -> dict[str, str]:
     """签发 access + refresh 对。"""
     return {
-        "access": create_access_token(user_id, role),
-        "refresh": create_refresh_token(user_id, role),
+        "access": create_access_token(user_id, role, token_version=token_version),
+        "refresh": create_refresh_token(user_id, role, token_version=token_version),
         "token_type": "bearer",
     }

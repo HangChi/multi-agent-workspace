@@ -64,3 +64,43 @@ export async function fetchMe(): Promise<UserOut> {
   const { data } = await apiClient.get<UserOut>('/auth/me')
   return data
 }
+
+export interface ChangePasswordPayload {
+  current_password: string
+  new_password: string
+}
+
+/** 已登录用户自助修改密码（成功后返回新凭证对，旧会话全部失效）。 */
+export async function changePassword(payload: ChangePasswordPayload): Promise<AuthResponse> {
+  const { data } = await apiClient.post<AuthResponse>('/auth/password', payload)
+  return data
+}
+
+export interface SsoConfig {
+  enabled: boolean
+  provider_name: string
+}
+
+export async function fetchSsoConfig(): Promise<SsoConfig> {
+  const { data } = await apiClient.get<SsoConfig>('/auth/sso/config')
+  return data
+}
+
+export async function fetchSsoAuthorizeUrl(
+  redirectUri?: string
+): Promise<{ authorize_url: string; state: string }> {
+  const { data } = await apiClient.get<{ authorize_url: string; state: string }>(
+    '/auth/sso/authorize',
+    { params: redirectUri ? { redirect_uri: redirectUri } : undefined }
+  )
+  return data
+}
+
+export async function completeSsoCallback(payload: {
+  code: string
+  state: string
+  redirect_uri?: string
+}): Promise<AuthResponse> {
+  const { data } = await apiClient.post<AuthResponse>('/auth/sso/callback', payload)
+  return data
+}
