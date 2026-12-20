@@ -19,6 +19,8 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    # 0029 的 revision 字符串长度为 35（超过 Alembic 默认 VARCHAR(32)），需先扩容版本表列宽
+    op.execute("ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(128)")
     op.add_column("projects", sa.Column("instructions", sa.Text(), nullable=True))
     op.create_table(
         "project_knowledge_docs",

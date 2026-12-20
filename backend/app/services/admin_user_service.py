@@ -143,9 +143,7 @@ async def list_users(
 
     total = int(
         (
-            await db.execute(
-                select(func.count()).select_from(User).where(*filters)
-            )
+            await db.execute(select(func.count()).select_from(User).where(*filters))
         ).scalar_one()
     )
     rows = list(
@@ -188,7 +186,9 @@ async def update_user(
     changes: dict[str, Any] = {}
     revoke_sessions = False
 
-    next_status = payload.status if "status" in fields_set and payload.status else target.status
+    next_status = (
+        payload.status if "status" in fields_set and payload.status else target.status
+    )
     next_role = payload.role if "role" in fields_set and payload.role else target.role
 
     # FR-006：防自锁（管理员不能停用自己或降级自己）
@@ -221,24 +221,34 @@ async def update_user(
         if other_active_admins == 0:
             raise AppError("CONFLICT", "系统至少需保留一名在职管理员")
 
-    if "role" in fields_set and payload.role is not None and payload.role != target.role:
+    if (
+        "role" in fields_set
+        and payload.role is not None
+        and payload.role != target.role
+    ):
         changes["role"] = {"from": target.role, "to": payload.role}
         target.role = payload.role
         revoke_sessions = True
 
-    if "status" in fields_set and payload.status is not None and payload.status != target.status:
+    if (
+        "status" in fields_set
+        and payload.status is not None
+        and payload.status != target.status
+    ):
         changes["status"] = {"from": target.status, "to": payload.status}
         target.status = payload.status
         if payload.status == "disabled":
             revoke_sessions = True
 
-    if "monthly_quota_cents" in fields_set:
-        if payload.monthly_quota_cents != target.monthly_quota_cents:
-            changes["monthly_quota_cents"] = {
-                "from": target.monthly_quota_cents,
-                "to": payload.monthly_quota_cents,
-            }
-            target.monthly_quota_cents = payload.monthly_quota_cents
+    if (
+        "monthly_quota_cents" in fields_set
+        and payload.monthly_quota_cents != target.monthly_quota_cents
+    ):
+        changes["monthly_quota_cents"] = {
+            "from": target.monthly_quota_cents,
+            "to": payload.monthly_quota_cents,
+        }
+        target.monthly_quota_cents = payload.monthly_quota_cents
 
     if "department_id" in fields_set:
         new_dept_id = str(payload.department_id) if payload.department_id else None

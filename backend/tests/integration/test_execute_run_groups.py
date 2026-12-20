@@ -140,6 +140,7 @@ async def test_router_decision_cost_is_booked(db_session, events, monkeypatch):
 
         def __init__(self) -> None:
             self.authorize_tool = None
+            self.executors: dict[str, object] = {}
 
         async def run(self, *args, **kwargs):
             return "completed"

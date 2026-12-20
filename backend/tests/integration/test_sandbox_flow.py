@@ -8,6 +8,7 @@ import io
 import json
 import tarfile
 import uuid
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -130,13 +131,17 @@ def fake_docker(monkeypatch: pytest.MonkeyPatch) -> FakeDockerClient:
 
 
 @pytest.fixture
-def fake_object_store(monkeypatch: pytest.MonkeyPatch) -> MemoryObjectStore:
+def fake_object_store(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryObjectStore]:
     """Fake only the MinIO SDK boundary; keep artifact_service.put_bytes real."""
     store = MemoryObjectStore()
+    artifact_service._minio_client.cache_clear()
     monkeypatch.setattr(
         "app.services.artifact_service.Minio", lambda *args, **kwargs: store
     )
-    return store
+    try:
+        yield store
+    finally:
+        artifact_service._minio_client.cache_clear()
 
 
 async def test_real_execute_persists_stdout_audit_and_artifact(

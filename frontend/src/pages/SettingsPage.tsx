@@ -259,7 +259,8 @@ export function SettingsPage() {
           <div className="min-w-0">
             <h2 className="text-sm font-semibold text-ink">账号安全 · 修改密码</h2>
             <p className="mt-0.5 text-ui leading-relaxed text-ink-muted">
-              密码需至少 8 位且同时包含字母与数字。修改成功后其他设备上的旧凭证将立即吊销，当前会话自动续接。
+              密码需至少 8
+              位且同时包含字母与数字。修改成功后其他设备上的旧凭证将立即吊销，当前会话自动续接。
             </p>
           </div>
         </div>

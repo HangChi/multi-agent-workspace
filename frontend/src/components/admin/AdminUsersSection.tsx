@@ -81,13 +81,8 @@ export function AdminUsersSection() {
   }
 
   const updateMut = useMutation({
-    mutationFn: ({
-      id,
-      payload,
-    }: {
-      id: string
-      payload: Parameters<typeof updateAdminUser>[1]
-    }) => updateAdminUser(id, payload),
+    mutationFn: ({ id, payload }: { id: string; payload: Parameters<typeof updateAdminUser>[1] }) =>
+      updateAdminUser(id, payload),
     onSuccess: () => {
       invalidate()
       setError(null)
@@ -324,9 +319,7 @@ export function AdminUsersSection() {
                           disabled={isSelf || updateMut.isPending}
                           controlSize="sm"
                           wrapperClassName="w-32"
-                          onChange={(e) =>
-                            void onChangeRole(u, e.target.value as AdminUserRole)
-                          }
+                          onChange={(e) => void onChangeRole(u, e.target.value as AdminUserRole)}
                         >
                           <option value="admin">管理员</option>
                           <option value="member">成员</option>
@@ -345,7 +338,9 @@ export function AdminUsersSection() {
                           ¥{formatYuanFromCents(u.month_usage_cents)}
                         </span>
                         <span className="text-ink-faint"> / </span>
-                        <span className={hasOverride ? 'font-semibold text-accent' : 'text-ink-soft'}>
+                        <span
+                          className={hasOverride ? 'font-semibold text-accent' : 'text-ink-soft'}
+                        >
                           ¥{formatYuanFromCents(u.effective_monthly_quota_cents)}
                         </span>
                         <span className="ml-1.5 font-sans text-micro text-ink-faint">

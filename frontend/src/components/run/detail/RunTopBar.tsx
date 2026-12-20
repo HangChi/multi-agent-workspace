@@ -106,16 +106,16 @@ export function RunTopBar({
 
         {!readOnly &&
           (run.status === 'failed' || run.status === 'timeout' || run.status === 'cancelled') && (
-          <Button
-            size="xs"
-            variant="primary"
-            leftIcon="refresh"
-            loading={acting === 'retry'}
-            onClick={onRetry}
-          >
-            {run.status === 'cancelled' ? '重新运行' : '重试'}
-          </Button>
-        )}
+            <Button
+              size="xs"
+              variant="primary"
+              leftIcon="refresh"
+              loading={acting === 'retry'}
+              onClick={onRetry}
+            >
+              {run.status === 'cancelled' ? '重新运行' : '重试'}
+            </Button>
+          )}
       </div>
     </div>
   )

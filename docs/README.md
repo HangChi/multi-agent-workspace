@@ -20,10 +20,7 @@
 
 ## 功能规格（Spec Kit，`../specs/`）
 
-二十八个特性都按 SDD + TDD 走完，每个目录结构一致：
-`spec.md`（WHAT/WHY）→ `plan.md` / `research.md` / `data-model.md` /
-`contracts/api.md` → `checklists/requirements.md` → `tasks.md`（逐条勾选 + 实测记录）
-→ `quickstart.md`（真实栈验收）。
+三十五个特性都按 SDD + TDD 走完，每个目录包含 `spec.md`（WHAT/WHY）、`tasks.md`（逐条勾选）及配套设计/验收文档。
 
 | 特性 | 内容 | 状态 |
 |---|---|---|
@@ -55,6 +52,13 @@
 | [026-template-market](../specs/026-template-market/spec.md) | 模板市场：团队模板浏览（带作者）+ 复制为私有副本 | ✅（后端 2119 例 + 真实栈 3/3） |
 | [027-invite-approval](../specs/027-invite-approval/spec.md) | 邀请码申请与审批：申请 → 批准即发码（继承部门配额）→ 通知 | ✅（后端 2123 例 + 真实栈 4/4） |
 | [028-deploy-smoke](../specs/028-deploy-smoke/spec.md) | 部署 smoke（7/7）+ PITR 恢复演练（PASS）；**目标主机部署仍未做** | ✅ 本机（后端 2123 例 / e2e 24 例） |
+| [029-request-attachment-inputs](../specs/029-request-attachment-inputs/spec.md) | 需求附件直通 Agent 上下文（受界文本预览/多模态视觉）与沙箱只读 `/workspace/inputs/` | ✅ 10/10 |
+| [030-followup-and-artifact-preview](../specs/030-followup-and-artifact-preview/spec.md) | 已完成运行多轮上下文追问（`POST /runs/{id}/followup`）与受界制品页内预览 | ✅ 9/9 |
+| [031-workflow-map-reduce](../specs/031-workflow-map-reduce/spec.md) | `map_reduce` 并行分治 + 汇聚总结编排策略与工作流画布汇聚控制节点 | ✅ 9/9 |
+| [032-stdio-mcp-and-upstream-chaining](../specs/032-stdio-mcp-and-upstream-chaining/spec.md) | 管理端 HTTP/stdio MCP 可视化注册与探测 + 上游阶段制品只读挂载与前置依赖结论自动注入 | ✅ 9/9 |
+| [033-project-knowledge-cards-approval](../specs/033-project-knowledge-cards-approval/spec.md) | 项目共享指令与知识库自动注入 + 飞书/企微/钉钉/Slack 原生通知卡片 + 高风险工具人工审批门禁 | ✅ |
+| [034-comments-providers-billing](../specs/034-comments-providers-billing/spec.md) | 需求评论讨论流与 `@同事` 提及 + 多模型供应商加密管理探针路由 + 部门/项目预算与多维账单报表 | ✅ 11/11 |
+| [035-user-lifecycle-and-rbac](../specs/035-user-lifecycle-and-rbac/spec.md) | 全局 `viewer` 只读权限对齐 + 自助改密与会话即时吊销 + 用户与个人配额后台 + 标准 OIDC 单点登录 | ✅ 14/14 |
 
 > `research.md` 是每个特性里最值得先读的文件：它记录每个关键决策「为什么更简单的做法不行」，
 > 例如 005 的「内置模板唯一性必须用部分唯一索引」（PostgreSQL 唯一约束遇 NULL 不生效）。

@@ -273,7 +273,13 @@ export function DependencySection({
  * 自动启动默认关：它会真的花配额（分配即建 Run）。开关 + agent 预置放在
  * 同一处，是因为「打开但没选 agent」是一个说不通的中间态。
  */
-function DependencyChain({ requestId, readOnly = false }: { requestId: string; readOnly?: boolean }) {
+function DependencyChain({
+  requestId,
+  readOnly = false,
+}: {
+  requestId: string
+  readOnly?: boolean
+}) {
   const qc = useQueryClient()
   const toast = useToast()
   const [error, setError] = useState<string | null>(null)

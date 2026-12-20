@@ -107,9 +107,7 @@ async def list_projects(
 
 
 @router.get("/{project_id}", response_model=ProjectOut)
-async def get_project(
-    project_id: ResourceId, user: CurrentUser, db: DB
-):
+async def get_project(project_id: ResourceId, user: CurrentUser, db: DB):
     """项目详情 + 可见需求数 + 成员数（010：owner ∪ 成员可读）。"""
     project, count, member_count = await project_service.get_project(
         db, project_id, user.id
@@ -192,9 +190,7 @@ async def transfer_project(
 
 
 @router.get("/{project_id}/knowledge", response_model=KnowledgeDocList)
-async def list_knowledge(
-    project_id: ResourceId, user: CurrentUser, db: DB
-):
+async def list_knowledge(project_id: ResourceId, user: CurrentUser, db: DB):
     """项目知识库文档列表（owner ∪ 成员可读）。"""
     docs = await project_context_service.list_docs(db, project_id, user.id)
     return {"items": docs, "total": len(docs)}

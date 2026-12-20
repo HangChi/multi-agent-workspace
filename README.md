@@ -30,7 +30,7 @@
 | **实时反馈** | WebSocket 推送状态流转、分步流式输出、评论讨论与成本累计；支持心跳保活与终态自动关闭 |
 | **人工介入** | Agent 需要补充信息或触发高风险工具门禁时进入 `needs_input`，用户回复或批准后继续执行 |
 | **可观测** | 请求级 `request_id` 贯穿 API 与 Worker，生产环境结构化 JSON 日志 + 字段自动脱敏 |
-| **安全** | 三角色 RBAC（admin/member/viewer）、资源归属校验（创建者或当前接收人）、敏感操作审计日志、生产环境弱密钥启动熔断 |
+| **安全与账号治理（035）** | 三角色 RBAC（admin/member/viewer，全局 `viewer` 对齐为共享项目与看板只读协作者）、自助改密与 `token_version` 会话即时吊销、管理后台用户状态/角色/个人月配额覆盖/临时密码重置、可配置标准 OIDC 企业单点登录、资源归属校验、敏感操作审计日志、生产环境弱密钥启动熔断 |
 
 ## 页面
 
@@ -43,14 +43,14 @@
 | `/agents` | Agent 管理 | 名称、描述、系统提示词、模型、温度、最大步数、工具集、成本上限；「从模板创建」一键预填，「克隆」复制配置，「存为模板」沉淀配置 |
 | `/groups` | Agent 组 | 成员增删排序 + 默认路由策略，卡片上直接看编排顺序 |
 | `/runs/:runId` | 运行详情 | 状态时间线、分步日志、成本、制品下载、取消/重试/回复 |
-| `/settings` | 设置 | 低频配置的统一入口：通用（外观/账号/系统）、Agent 模板、定时调度、工具市场、管理后台 |
-| `/settings/templates` | Agent 模板 | 内置（只读）+ 我的（可改）+ **团队共享**（可用不可改）；每张模板可「历史 / 共享」（版本列表 + 回滚 + 共享开关 + 导出 JSON），支持导入 JSON（023） |
+| `/settings` | 设置 | 低频配置的统一入口：通用（外观/账号/自助改密/系统）、通知渠道、定时调度、工具市场、邀请与准入、组织架构、安全与审计 |
+| `/settings/templates` | Agent 模板 | 内置（只读）+ 我的（可改）+ **团队共享**（可用不可改）；每张模板可「历史 / 共享」（版本列表 + 回滚 + 共享开关 + 导出 JSON），支持导入 JSON（023，已整合至 `/agents?tab=templates`） |
 | `/settings/schedules` | 定时调度 | cron 周期规则 + 目标（Agent/组）+ 建单模板；触发历史与错过记录（仅 member/admin） |
-| `/settings/marketplace` | 工具市场 | 外部 MCP 工具的发布列表与我的安装（003） |
-| `/settings/invite-requests` | 邀请码申请 | 成员提交申请 + 看审批结果与发到的码；admin 额外看待审批队列（批准即发码 / 拒绝）（027） |
-| `/settings/notifications` | 通知渠道 | Webhook 通道：URL / 事件订阅 / 启用停用 / 最近投递 / 发送测试 / 重置签名密钥（018） |
-| `/settings/organization` | 组织架构 | 部门树（缩进 + 成员数）/ 新建与改名 / 三档分派范围 / 人员归属（均仅 admin，020） |
-| `/settings/admin` | 管理后台 | 邀请码发放（单张/批量、可选归属部门）/ 吊销 / 运营概览（发出与已用名额、按部门本月进度与配额）/ 审计日志（均仅 admin） |
+| `/settings/marketplace` | 工具市场 | 外部 MCP 工具的发布列表与我的安装（003，仅 member/admin） |
+| `/settings/invite-requests` | 邀请与准入 | 成员提交邀请码申请并查看结果；admin 统一管理邀请码发放/吊销、部门名额统计与待审批队列（022/027） |
+| `/settings/notifications` | 通知渠道 | Webhook 与飞书/企微/钉钉/Slack 原生卡片通道：事件订阅 / 启用停用 / 最近投递 / 发送测试 / 重置签名密钥（018/033） |
+| `/settings/organization` | 组织架构 | 部门树（缩进 + 成员数 + 部门月预算）/ 新建与改名 / 三档分派范围 / 人员归属（均仅 admin，020/034） |
+| `/settings/admin` | 安全与审计 | 五大治理页签：操作审计日志 / 用户与配额（角色、停用踢下线、个人月配额覆盖、临时密码重置，035）/ 外部 MCP 管控 / 出站网络策略 / 多模型供应商（均仅 admin） |
 
 > 2026-11-18 起导航收敛：顶栏横栏只放看板、仪表盘、Agent、Agent 组四个业务入口，
 > 模板/调度/工具市场/管理后台收进右上角「个人菜单」（头像下拉）里的设置分组。
@@ -203,6 +203,7 @@ created ──拖到员工──▶ pending ──员工接收──▶ accepted
 | `direct` | 直接指定单个 Agent | 1 个 Run |
 | `fan_out` | 组内成员并行执行同一需求 | 父 Run + N 个子 Run |
 | `pipeline` | 按 `position` 顺序串联，前一段产出作为后一段输入 | 父 Run + N 个顺序子 Run（`runs.sequence` 排序） |
+| `map_reduce` | 前 N-1 个成员并行分治，全员完成后最后 1 个成员汇聚总结（031） | 父 Run + N-1 个并行 Map 子 Run + 1 个 Reduce 汇聚子 Run |
 | `router` | LLM 按需求内容选最合适的成员 | 父 Run 自执行，决策写入 `result.routing`，路由成本计入 Run |
 
 `pipeline` 只入队第一阶段，父 Run 不直接入队（否则会立刻"完成"）；某段失败会取消剩余段并把父 Run 标 failed。
@@ -235,7 +236,7 @@ frontend/
     hooks/          # useAuth / useRequests / useRunSocket
 deploy/             # docker-compose / Caddyfile / .env.example / mock-llm / verify
 docs/               # 架构文档（入口见 docs/README.md）
-specs/              # Spec Kit 规格（001–028，SDD + TDD 工作流）
+specs/              # Spec Kit 规格（001–035，SDD + TDD 工作流）
 ```
 
 ---
@@ -248,7 +249,12 @@ specs/              # Spec Kit 规格（001–028，SDD + TDD 工作流）
 POST   /auth/register                      邀请码注册（自动登录）
 POST   /auth/login                         邮箱 + 密码 → access + refresh
 POST   /auth/refresh                       refresh 轮换（带宽限期）
+POST   /auth/logout                        登出（撤销 refresh 并清 cookie）
 GET    /auth/me                            当前用户
+POST   /auth/password                      035：自助修改密码（吊销旧会话并签发新凭证）
+GET    /auth/sso/config                    035：查询标准 OIDC 单点登录启用状态与名称
+GET    /auth/sso/authorize                 035：发起标准 OIDC 授权（PKCE S256 + 一次性 state）
+POST   /auth/sso/callback                  035：消费 OIDC 回调并签发平台凭证
 
 GET|POST      /agents                      列表（?status=&q=）/ 创建
 PATCH|DELETE  /agents/{id}                 编辑 / 删除（被组引用时 409，只能归档）
@@ -299,6 +305,11 @@ GET           /external-tools/observability                 调用观测（管�
 GET|POST      /admin/egress-blacklist                       全局黑名单（仅 admin）
 DELETE        /admin/egress-blacklist/{domain}              移除黑名单条目
 GET           /admin/egress-accesses                        出站访问查询（仅 admin）
+GET           /admin/users                                  035：全站用户列表与当月用量/配额（仅 admin）
+PATCH         /admin/users/{id}                             035：修改用户角色/状态/个人月配额/部门（仅 admin）
+POST          /admin/users/{id}/reset-password              035：重置成员临时密码并踢下线（仅 admin）
+GET|POST      /llm-providers                                034：多模型供应商列表 / 注册（仅 admin）
+POST          /llm-providers/{id}/probe                     034：模型供应商连通性探针（仅 admin）
 
 GET|POST      /requests                    看板列表（?scope=relevant|mine&status=&q=&priority=&page=）/ 创建
 GET           /requests/{id}               详情（含分派指针 assignee_* 与经手链 dispatch_history）
@@ -328,21 +339,24 @@ POST          /notifications/read          007：批量已读（ids 缺省 = 全
 GET           /runs/{id}                   详情（状态、步骤、成本、错误）
 POST          /runs/{id}/cancel            取消
 POST          /runs/{id}/retry             重试
+POST          /runs/{id}/approve           033：高风险工具人工审批（approve / reject）
 POST          /runs/{id}/reply             补充信息后继续
+POST          /runs/{id}/followup          030：已完成运行多轮追问
 GET           /runs/{id}/artifacts/{aid}   制品下载（302 → 预签名 URL）
 
 WS            /ws/runs/{id}?token=...      实时状态 + 分步日志 + 成本
-WS            /ws/requests/{id}?token=...   007：分派类状态变更（仅创建者/当前接收人可订阅）
+WS            /ws/requests/{id}?token=...   007：分派类状态变更（仅创建者/当前接收人/项目参与者可订阅）
 GET           /stats/overview              仪表盘聚合（运行中/排队/今日完成失败/7 日成功率与成本）
+GET           /stats/billing               034：按项目/部门子树/模型月度账单报表
 GET           /audit-logs                  审计日志（仅 admin，支持分页与筛选）
 GET           /health, /health/ready       存活 / 就绪探针
 ```
 
-**认证细节**：access token 默认 30 分钟，refresh 一次性消费（真轮换，旧 token 立即失效）；
-`REFRESH_GRACE_SECONDS` 给多标签页并发刷新留宽限期，避免互相踢下线。
+**认证细节**：access token 默认 30 分钟（内嵌 `token_version`），refresh 一次性消费（真轮换，旧 token 立即失效）；
+`REFRESH_GRACE_SECONDS` 给多标签页并发刷新留宽限期，避免互相踢下线；改密、管理员重置密码或停用账号会立即使全部旧 access/refresh 凭证失效。
 
 > 以上是概览。完整的请求/响应 schema、错误码与边界语义在各特性的
-> `specs/NNN-*/contracts/api.md`（001–028 二十八份），运行时以 `/docs` 的 OpenAPI 为准。
+> `specs/NNN-*/`（001–035 三十五份），运行时以 `/docs` 的 OpenAPI 为准。
 
 ### 内置工具
 
@@ -505,7 +519,27 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
 | [012-error-message-passthrough](specs/012-error-message-passthrough/spec.md) | ErrorBanner 字符串直通：后端错误消息直达用户（修 011 抓出的系统性 bug） | ✅ 10/10（s12 B4 复跑转 ✅） |
 | [013-s12-findings-fix](specs/013-s12-findings-fix/spec.md) | s12 挂账三项全修：viewer 项目入口/共享项目前端可见/依赖弹层刷新 | ✅ 11/11（s12 **15/15** 全绿） |
 | [014-test-data-hygiene](specs/014-test-data-hygiene/spec.md) | 测试数据卫生：一键清理验收账号（FK 安全两阶段删）+ 分配目标面板重设计 | ✅ 12/12（实测 303→1 用户；s12 15/15 保持） |
-| [015-ui-refresh](specs/015-ui-refresh/spec.md) | 前端全模块 UI 整改：14 个模块逐次重做 + 焦点/表单/缓存键三类基建收敛 + 三轮定点视觉迭代 | ✅ 22/22（17 提交 69 文件；143 例 + s12 15/15） |
+| [015-ui-refresh](specs/015-ui-refresh/spec.md) | 前端全模块 UI 整改：14 个模块逐次重做 + 焦点/表单/缓存键三类基建收敛 + 三轮定点视觉迭代 | ✅ 24/24 |
+| [016-error-code-unification](specs/016-error-code-unification/spec.md) | 错误码语义统一：非相关人 403 → 404（防存在性枚举），参与者缺权限仍 403 | ✅ 14/14 |
+| [017-project-ownership-transfer](specs/017-project-ownership-transfer/spec.md) | 项目所有权移交：交给现有成员、`keep_as_member` 决定去留、六步校验与同名冲突回滚 | ✅ |
+| [018-external-notification-channels](specs/018-external-notification-channels/spec.md) | 外部通知渠道：Webhook 通道、事件订阅、HMAC 签名、退避重试、SSRF 守卫 | ✅ |
+| [019-project-member-roles](specs/019-project-member-roles/spec.md) | 项目成员角色：`editor / viewer` 两档读写与只读协作边界 | ✅ |
+| [020-departments](specs/020-departments/spec.md) | 组织架构与分派范围：部门树（物化路径）+ 三档分派范围 + 人员归属 | ✅ |
+| [021-dependency-graph](specs/021-dependency-graph/spec.md) | 依赖图谱：下游子图 + 拓扑序 + 关键路径 + 前置完成后自动启动 | ✅ |
+| [022-invite-ops](specs/022-invite-ops/spec.md) | 邀请码运营：部门月度名额配额 + 运营统计 | ✅ |
+| [023-template-sharing](specs/023-template-sharing/spec.md) | 模板团队共享 + 版本历史快照/回滚 + JSON 导入导出 | ✅ |
+| [024-mcp-stdio](specs/024-mcp-stdio/spec.md) | MCP stdio 本地子进程传输 + 常驻进程池 + 命令与环境变量安全底线 | ✅ |
+| [025-visual-baseline](specs/025-visual-baseline/spec.md) | 视觉回归基线：三静态页 Pillow 像素比对（2% 容差） | ✅ |
+| [026-template-market](specs/026-template-market/spec.md) | 模板市场：团队模板浏览（带作者）+ 一键复制为私有副本 | ✅ |
+| [027-invite-approval](specs/027-invite-approval/spec.md) | 邀请码申请与审批：成员申请 → 管理员批准即发码（继承部门配额）→ 通知 | ✅ |
+| [028-deploy-smoke](specs/028-deploy-smoke/spec.md) | 本机部署 smoke（7/7）+ PITR 恢复演练（PASS） | ✅ 本机 |
+| [029-request-attachment-inputs](specs/029-request-attachment-inputs/spec.md) | 需求附件直通 Agent 上下文（文本预览/多模态视觉）与沙箱只读 `/workspace/inputs/` | ✅ 10/10 |
+| [030-followup-and-artifact-preview](specs/030-followup-and-artifact-preview/spec.md) | 已完成运行多轮上下文追问与受界制品页内预览 | ✅ 9/9 |
+| [031-workflow-map-reduce](specs/031-workflow-map-reduce/spec.md) | `map_reduce` 并行分治 + 汇聚总结编排策略与工作流画布汇聚节点 | ✅ 9/9 |
+| [032-stdio-mcp-and-upstream-chaining](specs/032-stdio-mcp-and-upstream-chaining/spec.md) | 管理端 HTTP/stdio MCP 可视化注册探测 + 上游阶段制品挂载与前置结论自动注入 | ✅ 9/9 |
+| [033-project-knowledge-cards-approval](specs/033-project-knowledge-cards-approval/spec.md) | 项目共享指令与知识库自动注入 + 飞书/企微/钉钉/Slack 原生通知卡片 + 高风险工具人工审批门禁 | ✅ |
+| [034-comments-providers-billing](specs/034-comments-providers-billing/spec.md) | 需求评论讨论流与 `@同事` 提及 + 多模型供应商加密管理与探针路由 + 部门/项目成本预算与多维账单报表 | ✅ 11/11 |
+| [035-user-lifecycle-and-rbac](specs/035-user-lifecycle-and-rbac/spec.md) | 全局 `viewer` 只读权限对齐 + 自助改密与会话即时吊销 + 用户与个人配额管理后台 + 可配置标准 OIDC 单点登录 | ✅ 14/14 |
 
 分支约定：特性开发走 `feat/<name>`，每个 Phase 一次提交，完成后 fast-forward 合并回
 `master` 并删除特性分支。宪法见 [.specify/memory/constitution.md](.specify/memory/constitution.md)。
@@ -527,10 +561,8 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
   * **角色不足**（viewer 调用 member/admin 端点）→ **403**，角色判定先于归属判定，
     否则 viewer 可以用状态码探测资源是否存在。
     完整矩阵与「必须保持 403」的白名单见 `specs/016-error-code-unification/contracts/api.md`。
-- 邀请码：发放与吊销在 `/settings/admin`（015 之前只能改库）；**没有**用量统计报表、
-  批量发码、按部门限额，也没有「申请-审批」流程。码泄露的处置只有吊销 + 重发。
-- 项目容器（008）：项目**创建者即 owner**；成员与共享由 010 补齐（owner 全权 +
-  成员项目内读写，两层模型，无 role 列）。删除项目是物理删除 + 需求归属清空
+- 账号与认证治理（035）：已支持个人自助改密（递增 `token_version` 即时吊销历史会话）、管理员后台用户管理（角色调整、停用强制下线、防自锁保护、个人月配额覆盖、重置临时密码）以及可配置的标准 OIDC 企业单点登录（PKCE `S256` + 一次性 `state`）。**不做物理删用户**（离职员工统一走停用账号保留审计与成本证据链），也**不做依赖外部 SMTP 的邮件自助找回密码**（统一走管理员重置临时密码或企业单点登录）。
+- 项目容器（008 + 010 + 019）：项目**创建者即 owner**；owner 全权 + 成员按项目内角色协作（`editor` 读写、`viewer` 只读）；全局 `users.role='viewer'`（035）被加入共享项目后亦可只读浏览项目、看板需求、评论、依赖图谱与运行详情。删除项目是物理删除 + 需求归属清空
   （迁移 downgrade 同样会丢项目实体，已记入回滚面）。
 - 需求依赖（009 + 021）：门禁是**分配时的前置校验**而非需求状态（不加 blocked 态）。
   021 补齐流水线视图与自动化：详情里的「下游链」（拓扑序 + 关键路径，按跳数算）
@@ -562,18 +594,16 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
   027 补了**申请-审批流**：成员提申请（待审批上限 3 条）→ admin 批准即发码
   （走 022 的发码路径，部门配额照旧生效；配额不足时申请保持 pending）→ 结果发通知
   并可按事件订阅。不做多级审批、不与 HC/编制挂钩。
-- 组织（020）：部门树 + 三档分派范围（全公司 / 本部门及下级 / 仅本部门）。
-  **默认不收紧**——`assign_scope` 默认 `all`，且未归属部门的成员不受限制，
+- 组织（020 + 034）：部门树 + 三档分派范围（全公司 / 本部门及下级 / 仅本部门）+ 部门子树月度成本预算与账单汇总（034）。
+  **分派范围默认不收紧**——`assign_scope` 默认 `all`，且未归属部门的成员不受限制，
   升级后无人受影响；管理员建树、设范围、把人归档后才逐步生效。
-  不做部门负责人 / 部门级自治、按部门配额或成本核算、跨部门派单审批，
+  不做部门负责人 / 部门级自治、跨部门派单审批，
   也不做部门级可见性隔离（可见性仍按创建者 ∪ 接收人 ∪ 项目参与者）。
 - `Agent.tools` 已按工具目录过滤实际注入 LLM 的工具集；未授权目录工具会返回 `denied` 结构并写入审计日志。
 - `run_python` / `run_shell` 已接入 Docker 一次性容器，支持超时、取消、资源限制、输出截断与制品回收；原生 Linux 的 iptables/nftables 出网验收已在 CI 的原生 VM 上通过（`iptables-save` / `ip6tables-save` / `nft` 残留全 0，域名矩阵 18/18）。唯一例外是 `public HTTPS with DNS attribution`：它依赖宿主公网，按非门禁用例运行并在产物里留证。
 - 出网规则管理、Agent 限制模式和访问查询端点已接入；TLS 解密、URL 路径/请求体级记录仍不在范围内。
 - 定时调度已实现：`/schedules` 页面可建规则的周期（cron）、目标（Agent 或组）与建单模板，Celery Beat 每分钟扫描到期的规则自动建单并分配执行。错过的计划时刻**不补跑**，合并记一条 `missed` 并注明次数。周期表达式的「日期」与「星期」同时限定时按**交集**求值（`0 9 1 * 1` 只在既是 1 号又是周一那天触发），页面上已明示。beat 的资源限额按实测定（1.0 CPU / 512MB，峰值 268 MiB、无 `max` 事件、CPU 节流 12%）。
 - 运行自动重试已实现（`006`）：仅对**瞬时类失败**（网关 5xx、连接失败、超时、限流）自动重试，默认「首次 + 2 次重试」共 3 次尝试，指数退避 2s→4s 带 full jitter、60s 封顶；业务类失败（配额/成本/步数/超时/取消/策略拒绝）与未知异常一律不重试。重试等待中以 `retrying` 中间态呈现，僵尸回收不会误杀它。**成本跨重试累计**（手动重试同口径）：重试花的 token 照计入配额与熔断，不再因重试重置——这让看板数字对得上真实支出，也堵住了「每次各花 490 分、上限 500 分」绕过熔断的洞。重复执行由 Redis 锁 + 状态校验双重防线拦截。
-- Agent 模板与一键克隆已实现（`005`）：模板是**个人私有**的配置快照库，从模板创建、一键克隆、另存为模板三条路径；内置模板由 `scripts/seed_agent_templates.py` 幂等注入（模型跟随 `LLM_MODEL`）。**不含**跨用户共享/模板市场、版本历史、导入导出与使用统计。
-- 外部 MCP 工具已实现（`003`，65/65 任务）：仅支持 Streamable HTTP 传输，stdio 传输与工具市场之外的自定义 UI 不在范围内。
 - **指标与告警**：`/metrics`（Prometheus 文本格式，零依赖实现）已接入，覆盖 HTTP/WS/LLM/沙箱/队列深度/成本；
   Celery 进程通过 Redis 快照合并进同一端点。`deploy/observability/` 有抓取配置与 8 条告警规则，
   但**阈值尚未在真实流量下验证**（这也是 003 发布状态里未闭环的那一项）。
@@ -602,8 +632,7 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
   没起栈或缺邀请码时全部 skip 而不是报红；失败自动落截图与页面文本到 `e2e/.artifacts/`。
   008/009/010 的 15 项历史清单仍由 `deploy/verify/s12_browser_walkthrough.py` 承载。
   CI 另有独立的手动 / 每周触发的 e2e job（`.github/workflows/e2e.yml`，**尚未在远端实测**）。
-- **视觉回归（像素级截图对比）仍未做**：015 的 T024 保持未勾——跨平台字体渲染差异大，
-  维护基线图的成本高于收益。现在 e2e 基建已具备，需要时可把关键页接 `toHaveScreenshot`。
+- **视觉回归基线（025）**：已覆盖 `/login`、新账号看板空态、新账号模板空态三个稳定页面的 Pillow 像素比对（2% 容差）；带随机动态业务数据的列表/详情页不做像素快照，避免跨环境字体渲染与动态文案产生假红。
 - **测试稳定性（如实记录）**：CI 现在在 **Python 3.12 与 3.15 两个版本**上跑全量测试。
   3.15 上有 2~3 个集成用例对异步时序/列表顺序敏感——单跑必过、全量偶发红，且
   每次失败的用例都不一样（三次实测分别红 6 / 3 / 2 个，互不重复）。处理方式：
@@ -636,5 +665,5 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
 | [docs/llm-pricing.md](docs/llm-pricing.md) | LLM 单价表口径（成本核算与熔断的基准） |
 | [docs/load-test-2026-11-17.md](docs/load-test-2026-11-17.md) | 100/200 并发压测记录 |
 | [docs/code-audit-2026-11-17.md](docs/code-audit-2026-11-17.md) | 2026-11-17 全量代码审查报告（含修复进度） |
-| [specs/](specs/) | 001–028 二十八个特性的规格四件套 + 任务清单 + 实测记录 |
+| [specs/](specs/) | 001–035 三十五个特性的规格、任务清单与实测记录 |
 | [.specify/memory/constitution.md](.specify/memory/constitution.md) | 项目宪法（SDD + TDD、质量门禁、安全边界） |

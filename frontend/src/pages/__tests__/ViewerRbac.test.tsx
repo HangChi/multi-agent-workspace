@@ -22,7 +22,9 @@ vi.mock('../../api/endpoints', async (importOriginal) => {
     fetchProjectMembers: vi.fn().mockResolvedValue({ items: [], total: 0 }),
     fetchUserOptions: vi.fn(),
     fetchRuns: vi.fn().mockResolvedValue({ items: [], total: 0 }),
-    fetchDependencyGraph: vi.fn().mockResolvedValue({ nodes: [], edges: [], topo_order: [], critical_path: [] }),
+    fetchDependencyGraph: vi
+      .fn()
+      .mockResolvedValue({ nodes: [], edges: [], topo_order: [], critical_path: [] }),
     fetchRequestComments: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   }
 })
@@ -62,7 +64,6 @@ describe('035 Global viewer RBAC frontend alignment', () => {
         email: 'viewer@example.com',
         role: 'viewer',
         status: 'active',
-        created_at: '2026-12-01T00:00:00Z',
       },
     })
   })

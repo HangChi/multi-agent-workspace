@@ -181,10 +181,10 @@ describe('Board 项目筛选下拉', () => {
   })
 })
 
-// ---------- viewer 无入口（T019 的契约） ----------
+// ---------- viewer 只读浏览（035 演进） ----------
 
 describe('ProjectsPage 角色门', () => {
-  it('viewer 渲染 403 态且不发列表请求', async () => {
+  it('viewer 以只读模式拉取共享项目且隐藏新建入口', async () => {
     auth.role = 'viewer'
     const { fetchProjects } = await import('../api/endpoints')
     vi.mocked(fetchProjects).mockClear()
@@ -192,9 +192,9 @@ describe('ProjectsPage 角色门', () => {
     const { ProjectsPage } = await import('../pages/ProjectsPage')
     wrap(<ProjectsPage />)
 
-    expect(await screen.findByText('无权访问')).toBeDefined()
-    // 明知 403 就不发请求（同 SchedulesPage 纪律：少一条红色噪声）
-    expect(fetchProjects).not.toHaveBeenCalled()
+    expect(await screen.findByText('暂无共享项目')).toBeDefined()
+    expect(fetchProjects).toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: '新建项目' })).toBeNull()
 
     auth.role = 'member' // 复位，避免污染同文件其他用例
   })

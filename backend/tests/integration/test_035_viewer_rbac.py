@@ -105,9 +105,7 @@ async def test_global_viewer_can_browse_shared_project_and_requests(
     assert cmt_resp.status_code == 201
 
     # 2) 全局 viewer 读取共享项目列表、详情、成员、知识库
-    proj_list = await client.get(
-        "/api/v1/projects?scope=relevant", headers=viewer_h
-    )
+    proj_list = await client.get("/api/v1/projects?scope=relevant", headers=viewer_h)
     assert proj_list.status_code == 200
     assert [p["id"] for p in proj_list.json()["items"]] == [proj_id]
 
@@ -128,15 +126,11 @@ async def test_global_viewer_can_browse_shared_project_and_requests(
     assert docs_resp.json()["total"] == 1
 
     # 3) 全局 viewer 读取看板需求列表、详情、评论、前置依赖、反向依赖、下游依赖图谱
-    req_list = await client.get(
-        "/api/v1/requests?scope=relevant", headers=viewer_h
-    )
+    req_list = await client.get("/api/v1/requests?scope=relevant", headers=viewer_h)
     assert req_list.status_code == 200
     assert {r["id"] for r in req_list.json()["items"]} == {req_a["id"], req_b["id"]}
 
-    req_detail = await client.get(
-        f"/api/v1/requests/{req_b['id']}", headers=viewer_h
-    )
+    req_detail = await client.get(f"/api/v1/requests/{req_b['id']}", headers=viewer_h)
     assert req_detail.status_code == 200
 
     comments_list = await client.get(
@@ -273,4 +267,6 @@ async def test_global_viewer_blocked_from_all_mutations_and_member_workspaces(
 
     for method, url, body in forbidden_calls:
         resp = await client.request(method, url, json=body, headers=viewer_h)
-        assert resp.status_code == 403, f"{method} {url} expected 403, got {resp.status_code}"
+        assert resp.status_code == 403, (
+            f"{method} {url} expected 403, got {resp.status_code}"
+        )

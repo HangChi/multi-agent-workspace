@@ -75,9 +75,7 @@ async def add_dependency(
 
 
 @router.get("", response_model=DependencyEdgeList)
-async def list_dependencies(
-    request_id: ResourceId, user: CurrentUser, db: DB
-):
+async def list_dependencies(request_id: ResourceId, user: CurrentUser, db: DB):
     """我依赖谁（前置列表，带标题与状态）。"""
     await dependency_service._load_editable_request(
         db, request_id, user.id, require_write=False

@@ -106,7 +106,8 @@ async def _resolve_endpoints() -> dict[str, str]:
 
     if authz and token:
         return {
-            "issuer": issuer or urlsplit(authz)._replace(path="", query="", fragment="").geturl(),
+            "issuer": issuer
+            or urlsplit(authz)._replace(path="", query="", fragment="").geturl(),
             "authorization_endpoint": authz,
             "token_endpoint": token,
             "userinfo_endpoint": userinfo,
@@ -128,7 +129,9 @@ async def _resolve_endpoints() -> dict[str, str]:
             resp.raise_for_status()
             doc = resp.json()
     except (httpx.HTTPError, ValueError) as exc:
-        raise AppError("INTERNAL_ERROR", f"无法读取单点登录服务发现配置: {exc}") from exc
+        raise AppError(
+            "INTERNAL_ERROR", f"无法读取单点登录服务发现配置: {exc}"
+        ) from exc
 
     resolved = {
         "issuer": str(doc.get("issuer") or issuer).rstrip("/"),
@@ -143,7 +146,9 @@ async def _resolve_endpoints() -> dict[str, str]:
     return resolved
 
 
-async def build_authorize_redirect(*, redirect_uri: str | None = None) -> dict[str, str]:
+async def build_authorize_redirect(
+    *, redirect_uri: str | None = None
+) -> dict[str, str]:
     """生成 PKCE S256 挑战与一次性 state，返回第三方授权跳转 URL。"""
     _require_configured()
     safe_redirect = validate_redirect_uri(redirect_uri)
@@ -164,10 +169,14 @@ async def build_authorize_redirect(*, redirect_uri: str | None = None) -> dict[s
     try:
         redis = get_redis()
         await redis.set(f"{_STATE_PREFIX}{state}", state_payload, ex=_STATE_TTL_SECONDS)
-    except Exception as exc:  # noqa: BLE001
-        raise AppError("INTERNAL_ERROR", "单点登录状态存储暂不可用，请稍后重试") from exc
+    except Exception as exc:
+        raise AppError(
+            "INTERNAL_ERROR", "单点登录状态存储暂不可用，请稍后重试"
+        ) from exc
 
-    scopes = " ".join(s for s in settings.oidc_scopes.split() if s) or "openid email profile"
+    scopes = (
+        " ".join(s for s in settings.oidc_scopes.split() if s) or "openid email profile"
+    )
     params = {
         "response_type": "code",
         "client_id": settings.oidc_client_id.strip(),
@@ -190,7 +199,7 @@ async def _consume_state(state: str) -> dict[str, str]:
     try:
         redis = get_redis()
         raw = await redis.getdel(f"{_STATE_PREFIX}{state}")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise AppError("INTERNAL_ERROR", "单点登录状态存储暂不可用") from exc
 
     if not raw:
@@ -257,7 +266,11 @@ async def _exchange_code_for_claims(
                     )
 
             access_token = token_data.get("access_token")
-            if endpoints["userinfo_endpoint"] and isinstance(access_token, str) and access_token:
+            if (
+                endpoints["userinfo_endpoint"]
+                and isinstance(access_token, str)
+                and access_token
+            ):
                 await _guard_idp_url(endpoints["userinfo_endpoint"])
                 ui_resp = await http.get(
                     endpoints["userinfo_endpoint"],
@@ -275,8 +288,10 @@ async def _exchange_code_for_claims(
                 claims.update(ui_claims)
     except AppError:
         raise
-    except Exception as exc:  # noqa: BLE001
-        raise AppError("UNAUTHORIZED", f"单点登录令牌校验未通过: {type(exc).__name__}") from exc
+    except Exception as exc:
+        raise AppError(
+            "UNAUTHORIZED", f"单点登录令牌校验未通过: {type(exc).__name__}"
+        ) from exc
 
     claims.setdefault("iss", endpoints["issuer"])
     return claims
@@ -293,7 +308,11 @@ async def complete_callback(
     _require_configured()
     saved = await _consume_state(state)
     expected_redirect = saved["redirect_uri"]
-    if redirect_uri and redirect_uri.strip() and redirect_uri.strip() != expected_redirect:
+    if (
+        redirect_uri
+        and redirect_uri.strip()
+        and redirect_uri.strip() != expected_redirect
+    ):
         raise AppError("UNAUTHORIZED", "单点登录回调地址与发起时不一致")
 
     claims = await _exchange_code_for_claims(
@@ -311,7 +330,9 @@ async def complete_callback(
     if not issuer or not subject:
         raise AppError("UNAUTHORIZED", "单点登录响应缺少有效的身份标识（iss/sub）")
     if not email or "@" not in email:
-        raise AppError("FORBIDDEN", "单点登录未返回企业邮箱，请检查身份源 email 权限范围")
+        raise AppError(
+            "FORBIDDEN", "单点登录未返回企业邮箱，请检查身份源 email 权限范围"
+        )
     try:
         email = str(_EMAIL_ADAPTER.validate_python(email)).lower()
     except PydanticValidationError as exc:

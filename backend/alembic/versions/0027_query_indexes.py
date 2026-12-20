@@ -27,19 +27,32 @@ def upgrade() -> None:
         "ix_runs_owner_created",
         "runs",
         ["owner_id", sa.text("created_at DESC")],
+        if_not_exists=True,
     )
-    op.create_index("ix_users_department_id", "users", ["department_id"])
-    op.create_index("ix_group_members_agent_id", "group_members", ["agent_id"])
+    op.create_index(
+        "ix_users_department_id",
+        "users",
+        ["department_id"],
+        if_not_exists=True,
+    )
+    op.create_index(
+        "ix_group_members_agent_id",
+        "group_members",
+        ["agent_id"],
+        if_not_exists=True,
+    )
     op.create_index(
         "ix_notifications_user_created",
         "notifications",
         ["user_id", sa.text("created_at DESC")],
+        if_not_exists=True,
     )
     op.create_index(
         "ix_departments_path_pattern",
         "departments",
         ["path"],
         postgresql_ops={"path": "varchar_pattern_ops"},
+        if_not_exists=True,
     )
     op.create_index(
         "uq_departments_root_name",
@@ -47,46 +60,64 @@ def upgrade() -> None:
         ["name"],
         unique=True,
         postgresql_where=sa.text("parent_id IS NULL"),
+        if_not_exists=True,
     )
     op.create_index(
         "ix_marketplace_listings_tool_version_id",
         "marketplace_listings",
         ["tool_version_id"],
+        if_not_exists=True,
     )
     op.create_index(
         "ix_external_tool_installations_listing_id",
         "external_tool_installations",
         ["listing_id"],
+        if_not_exists=True,
     )
     op.create_index(
         "ix_external_tool_grants_installation_id",
         "external_tool_grants",
         ["installation_id"],
+        if_not_exists=True,
     )
     op.create_index(
         "ix_external_tool_grants_tool_version_id",
         "external_tool_grants",
         ["tool_version_id"],
+        if_not_exists=True,
     )
 
 
 def downgrade() -> None:
     op.drop_index(
-        "ix_external_tool_grants_tool_version_id", table_name="external_tool_grants"
+        "ix_external_tool_grants_tool_version_id",
+        table_name="external_tool_grants",
+        if_exists=True,
     )
     op.drop_index(
-        "ix_external_tool_grants_installation_id", table_name="external_tool_grants"
+        "ix_external_tool_grants_installation_id",
+        table_name="external_tool_grants",
+        if_exists=True,
     )
     op.drop_index(
         "ix_external_tool_installations_listing_id",
         table_name="external_tool_installations",
+        if_exists=True,
     )
     op.drop_index(
-        "ix_marketplace_listings_tool_version_id", table_name="marketplace_listings"
+        "ix_marketplace_listings_tool_version_id",
+        table_name="marketplace_listings",
+        if_exists=True,
     )
-    op.drop_index("uq_departments_root_name", table_name="departments")
-    op.drop_index("ix_departments_path_pattern", table_name="departments")
-    op.drop_index("ix_notifications_user_created", table_name="notifications")
-    op.drop_index("ix_group_members_agent_id", table_name="group_members")
-    op.drop_index("ix_users_department_id", table_name="users")
-    op.drop_index("ix_runs_owner_created", table_name="runs")
+    op.drop_index("uq_departments_root_name", table_name="departments", if_exists=True)
+    op.drop_index(
+        "ix_departments_path_pattern", table_name="departments", if_exists=True
+    )
+    op.drop_index(
+        "ix_notifications_user_created", table_name="notifications", if_exists=True
+    )
+    op.drop_index(
+        "ix_group_members_agent_id", table_name="group_members", if_exists=True
+    )
+    # ix_users_department_id 由 0020_departments 创建并负责回收，此处不越界删除
+    op.drop_index("ix_runs_owner_created", table_name="runs", if_exists=True)

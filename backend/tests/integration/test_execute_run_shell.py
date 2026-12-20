@@ -244,7 +244,10 @@ def test_quota_exceeded_marks_run_failed(shell, monkeypatch):
     assert er.execute_run(run.id) == RunStatus.FAILED.value
     assert executed == []
     assert run.status == RunStatus.FAILED.value
-    assert run.error == "月配额已用尽，任务被拒绝执行"
+    assert (
+        run.error
+        == "月配额已用尽（本月已用 12000 分 / 上限 10000 分），请下月再试或联系管理员"
+    )
     assert events == [("failed", run.error)]
 
 

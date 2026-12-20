@@ -55,9 +55,7 @@ async def test_self_service_password_change_revokes_old_access_and_refresh_token
     old_headers = {"Authorization": f"Bearer {old_access}"}
 
     # 先触发一次 refresh 让 old_refresh 进入宽限期集合，验证改密连宽限期凭证也一并吊销
-    rot = await client.post(
-        "/api/v1/auth/refresh", json={"refresh_token": old_refresh}
-    )
+    rot = await client.post("/api/v1/auth/refresh", json={"refresh_token": old_refresh})
     assert rot.status_code == 200
     rotated_refresh = rot.json()["tokens"]["refresh"]
 
@@ -160,9 +158,7 @@ async def test_admin_user_lifecycle_disable_role_self_lock_and_reset_password(
     ).status_code == 403
 
     # 管理员按关键词检索用户
-    listing = await client.get(
-        "/api/v1/admin/users?q=target-emp", headers=admin_h
-    )
+    listing = await client.get("/api/v1/admin/users?q=target-emp", headers=admin_h)
     assert listing.status_code == 200
     data = listing.json()
     assert data["total"] == 1

@@ -60,9 +60,7 @@ async def add_member(
 
 
 @router.get("", response_model=ProjectMemberList)
-async def list_members(
-    project_id: ResourceId, user: CurrentUser, db: DB
-):
+async def list_members(project_id: ResourceId, user: CurrentUser, db: DB):
     """成员列表（owner + 成员；成员可见，陌生人 404）。"""
     rows = await project_member_service.list_members(db, project_id, user.id)
     return {

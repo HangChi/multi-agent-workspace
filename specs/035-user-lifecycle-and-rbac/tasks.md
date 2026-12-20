@@ -26,5 +26,5 @@
 
 ## Phase 4：文档同步与全量质量门禁验收
 
-- [ ] T013 同步更新 `README.md`、`docs/README.md` 与 `deploy/.env.example`（补齐 `029`–`035` 特性表、新增接口与 OIDC 环境变量说明，清理已解决的历史已知限制）
-- [ ] T014 运行前后端全套 CI 等价质量门禁（`ruff check app tests alembic`、`ruff format --check .`、`mypy app`、`alembic upgrade head`、`pytest`、`eslint`、`prettier --check`、`tsc --noEmit`、`vitest`、`vite build`），回勾 `tasks.md` 并完成分支提交
+- [X] T013 同步更新 `README.md`、`docs/README.md` 与 `deploy/.env.example`（补齐 `029`–`035` 特性表、新增接口与 OIDC 环境变量说明，清理已解决的历史已知限制）
+- [X] T014 运行前后端全套 CI 等价质量门禁（`ruff check app tests alembic`、`ruff format --check .`、`mypy app`、`alembic upgrade head`、`pytest`、`eslint`、`prettier --check`、`tsc --noEmit`、`vitest`、`vite build`），回勾 `tasks.md` 并完成分支提交

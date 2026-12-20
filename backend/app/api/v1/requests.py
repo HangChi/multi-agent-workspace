@@ -385,9 +385,7 @@ async def reject_request(
 
 
 @router.get("/{request_id}/dependency-graph", response_model=dict)
-async def get_dependency_graph(
-    request_id: ResourceId, user: CurrentUser, db: DB
-):
+async def get_dependency_graph(request_id: ResourceId, user: CurrentUser, db: DB):
     """依赖图谱（021）：下游子图 + 拓扑序 + 关键路径。
 
     读权限与需求详情一致（owner ∪ assignee ∪ 项目参与者）；子图里可能包含
@@ -567,9 +565,7 @@ async def assign_request(
 
 
 @router.get("/{request_id}/comments", response_model=CommentList)
-async def list_request_comments(
-    request_id: ResourceId, user: CurrentUser, db: DB
-):
+async def list_request_comments(request_id: ResourceId, user: CurrentUser, db: DB):
     """需求评论列表（按时间正序；创建者、接收人或所属项目参与者可见）。"""
     items = await request_comment_service.list_comments(
         db, request_id=request_id, user_id=user.id
