@@ -42,14 +42,13 @@ export const SETTINGS_SECTIONS: { key: SettingsSectionKey; label: string }[] = [
 export const MAIN_NAV: NavItem[] = [
   { to: '/', label: '需求看板', shortLabel: '看板', icon: 'grid', end: true },
   { to: '/dashboard', label: '仪表盘', icon: 'activity' },
-  { to: '/agents', label: 'Agent 管理', shortLabel: 'Agent', icon: 'bot' },
-  { to: '/groups', label: 'Agent 组', shortLabel: '组', icon: 'users' },
+  { to: '/agents', label: 'Agent 管理', shortLabel: 'Agent', icon: 'bot', memberOnly: true },
+  { to: '/groups', label: 'Agent 组', shortLabel: '组', icon: 'users', memberOnly: true },
   {
     to: '/projects',
     label: '项目管理',
     shortLabel: '项目',
     icon: 'layers',
-    memberOnly: true,
   },
 ]
 
@@ -86,6 +85,7 @@ export const SETTINGS_NAV: NavItem[] = [
     label: '工具市场',
     shortLabel: '工具',
     icon: 'plug',
+    memberOnly: true,
     section: 'workspace',
     description: '浏览并安装已审核的第三方 MCP 工具',
   },

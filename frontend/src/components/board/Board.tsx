@@ -99,6 +99,8 @@ interface Props {
   onOpenDetail?: (request: WorkRequest) => void
   /** 空看板时的引导动作（通常是「新建需求」） */
   emptyAction?: React.ReactNode
+  /** 035：全局 viewer 只读模式（禁用卡片拖拽并隐藏底部派发坞） */
+  readOnly?: boolean
 }
 
 /** 键盘拖拽的中文播报：dnd-kit 默认英文，读屏用户听不懂。
@@ -139,6 +141,7 @@ export function Board({
   onAssignStart,
   onOpenDetail,
   emptyAction,
+  readOnly = false,
 }: Props) {
   const [q, setQ] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
@@ -387,8 +390,12 @@ export function Board({
         <EmptyState
           icon="grid"
           title="看板还是空的"
-          description="创建第一张需求卡片，然后把它拖到上方的 Agent、组或同事身上——拖到 Agent 是启动执行，拖到同事是转交处理责任。"
-          action={emptyAction}
+          description={
+            readOnly
+              ? '当前范围内暂无可见需求。当你被加入共享项目后，项目下的需求卡片会显示在这里。'
+              : '创建第一张需求卡片，然后把它拖到上方的 Agent、组或同事身上——拖到 Agent 是启动执行，拖到同事是转交处理责任。'
+          }
+          action={readOnly ? undefined : emptyAction}
           className="mt-2"
         />
       ) : (
@@ -473,7 +480,7 @@ export function Board({
                             <div role="listitem" key={r.id}>
                               <RequestCard
                                 request={r}
-                                draggable={DRAGGABLE_STATUSES.has(r.status)}
+                                draggable={!readOnly && DRAGGABLE_STATUSES.has(r.status)}
                                 latestRunId={latestRun?.id}
                                 latestRunStatus={latestRun?.status}
                                 latestAgentName={
@@ -502,30 +509,32 @@ export function Board({
             />
           </div>
 
-          {/* 派发坞：底部吸附，拖动卡片时亮起群青描边承接落点 */}
-          <div
-            className={cn(
-              'sticky bottom-3 z-sticky mt-4 rounded-xl border bg-surface/95 px-3 py-1.5 backdrop-blur-md transition-[border-color,box-shadow] duration-150',
-              active
-                ? 'border-brand-600 shadow-pop ring-2 ring-brand-500/20'
-                : 'border-line shadow-panel'
-            )}
-          >
-            <div className="mb-1 flex items-center justify-between border-b border-line-subtle pb-1">
-              <span className="label-caps">派发坞</span>
-              <span
-                className={cn(
-                  'text-micro transition-colors',
-                  active ? 'font-medium text-accent' : 'text-ink-faint'
-                )}
-              >
-                {active
-                  ? `正在派发「${active.title}」— 拖到目标松手`
-                  : '把待处理/已接收卡片拖到同事转交，或拖到 Agent/组执行'}
-              </span>
+          {/* 派发坞：底部吸附，拖动卡片时亮起群青描边承接落点（只读角色不渲染） */}
+          {!readOnly && (
+            <div
+              className={cn(
+                'sticky bottom-3 z-sticky mt-4 rounded-xl border bg-surface/95 px-3 py-1.5 backdrop-blur-md transition-[border-color,box-shadow] duration-150',
+                active
+                  ? 'border-brand-600 shadow-pop ring-2 ring-brand-500/20'
+                  : 'border-line shadow-panel'
+              )}
+            >
+              <div className="mb-1 flex items-center justify-between border-b border-line-subtle pb-1">
+                <span className="label-caps">派发坞</span>
+                <span
+                  className={cn(
+                    'text-micro transition-colors',
+                    active ? 'font-medium text-accent' : 'text-ink-faint'
+                  )}
+                >
+                  {active
+                    ? `正在派发「${active.title}」— 拖到目标松手`
+                    : '把待处理/已接收卡片拖到同事转交，或拖到 Agent/组执行'}
+                </span>
+              </div>
+              <AssignTargets agents={agents} groups={groups} users={users} />
             </div>
-            <AssignTargets agents={agents} groups={groups} users={users} />
-          </div>
+          )}
 
           {/* 拖拽预览：脱离列容器渲染，避免被裁切/被侧栏遮挡 */}
           <DragOverlay dropAnimation={{ duration: 160, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }}>

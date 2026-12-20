@@ -62,18 +62,19 @@ export function CommandPalette({ open, onClose }: Props) {
   // 多按一次 Tab 才能开始打字
   useFocusTrap(open, onClose, panelRef, inputRef)
 
-  // 打开时才拉数据：面板不常驻，没必要为它提前发三个请求
+  // 打开时才拉数据：面板不常驻，没必要为它提前发三个请求；全局 viewer 不请求个人 Agent/组
   const enabled = open
+  const isViewer = role === 'viewer'
   const { data: agents, isLoading: agentsLoading } = useQuery({
     queryKey: dictKeys.activeAgents,
     queryFn: () => fetchAgents({ status: 'active', all: true }),
-    enabled,
+    enabled: enabled && !isViewer,
     staleTime: 60_000,
   })
   const { data: groups, isLoading: groupsLoading } = useQuery({
     queryKey: dictKeys.allGroups,
     queryFn: () => fetchGroups({ all: true }),
-    enabled,
+    enabled: enabled && !isViewer,
     staleTime: 60_000,
   })
   const { data: requests, isLoading: requestsLoading } = useQuery({
@@ -123,22 +124,26 @@ export function CommandPalette({ open, onClose }: Props) {
     }
 
     const actionItems: Item[] = [
-      {
-        id: 'act:new-request',
-        label: '新建需求',
-        hint: '在看板创建一张卡片',
-        group: '动作',
-        icon: 'plus',
-        run: () => go('/'),
-      },
-      {
-        id: 'act:new-agent',
-        label: '新建 Agent',
-        hint: '配置提示词、模型与工具',
-        group: '动作',
-        icon: 'bot',
-        run: () => go('/agents'),
-      },
+      ...(!isViewer
+        ? [
+            {
+              id: 'act:new-request',
+              label: '新建需求',
+              hint: '在看板创建一张卡片',
+              group: '动作',
+              icon: 'plus' as IconName,
+              run: () => go('/'),
+            },
+            {
+              id: 'act:new-agent',
+              label: '新建 Agent',
+              hint: '配置提示词、模型与工具',
+              group: '动作',
+              icon: 'bot' as IconName,
+              run: () => go('/agents'),
+            },
+          ]
+        : []),
       {
         id: 'act:theme',
         label: '切换主题',

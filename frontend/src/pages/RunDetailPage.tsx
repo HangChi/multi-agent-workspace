@@ -41,6 +41,7 @@ import { Page } from '../components/ui/Page'
 import { Skeleton } from '../components/ui/Skeleton'
 import { useConfirm } from '../components/ui/useConfirm'
 import { useToast } from '../components/ui/useToast'
+import { useAuth } from '../hooks/useAuth'
 import { useRunLiveState } from '../hooks/useRunLiveState'
 import { useRunSocket } from '../hooks/useRunSocket'
 
@@ -49,6 +50,8 @@ export function RunDetailPage() {
   const qc = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
+  const { user } = useAuth()
+  const isViewer = user?.role === 'viewer'
 
   const {
     run,
@@ -160,7 +163,7 @@ export function RunDetailPage() {
   const { data: activeAgentsData } = useQuery({
     queryKey: dictKeys.activeAgents,
     queryFn: () => api.fetchAgents({ status: 'active', all: true }),
-    enabled: !!run && run.assignee_type === 'agent',
+    enabled: !isViewer && !!run && run.assignee_type === 'agent',
     staleTime: 60_000,
     retry: false,
   })
@@ -462,13 +465,14 @@ export function RunDetailPage() {
         socketStatus={socketStatus}
         socketBadgeLabel={socketBadgeLabel}
         acting={acting}
+        readOnly={isViewer}
         onCopyRunId={() => void copyText(run.id, '已复制运行 ID')}
         onReconnect={reconnect}
         onCancel={() => void handleCancel()}
         onRetry={() => void handleRetry()}
       />
 
-      {pendingApproval && (
+      {!isViewer && pendingApproval && (
         <RunApprovalCard
           pending={pendingApproval}
           note={approvalNote}
@@ -478,7 +482,7 @@ export function RunDetailPage() {
         />
       )}
 
-      {run.status === 'needs_input' && !pendingApproval && (
+      {!isViewer && run.status === 'needs_input' && !pendingApproval && (
         <RunNeedsInputCard
           prompt={needsInputPrompt}
           message={replyMessage}
@@ -553,7 +557,7 @@ export function RunDetailPage() {
               onDownloadArtifact={(id) => void downloadArtifact(id)}
             />
 
-            {canFollowup && activeTab === 'output' && !inspectedStep && (
+            {!isViewer && canFollowup && activeTab === 'output' && !inspectedStep && (
               <RunFollowupBar
                 message={followupMessage}
                 onMessageChange={setFollowupMessage}

@@ -61,7 +61,7 @@ async def add_member(
 
 @router.get("", response_model=ProjectMemberList)
 async def list_members(
-    project_id: ResourceId, user: CurrentUser, _m: MemberUser, db: DB
+    project_id: ResourceId, user: CurrentUser, db: DB
 ):
     """成员列表（owner + 成员；成员可见，陌生人 404）。"""
     rows = await project_member_service.list_members(db, project_id, user.id)
@@ -82,7 +82,11 @@ async def list_members(
 
 @router.delete("/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def remove_member(
-    project_id: ResourceId, user_id: ResourceId, user: CurrentUser, db: DB
+    project_id: ResourceId,
+    user_id: ResourceId,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
 ):
     """移除成员（owner 特权；不能移除自己；被移出者收到通知）。"""
     await project_member_service.remove_member(

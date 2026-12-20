@@ -71,9 +71,17 @@ interface Props {
     status: string
     terminal: boolean
   }[]
+  /** 035：只读模式（隐藏增删前置与自动启动编辑，不请求 Agent 字典） */
+  readOnly?: boolean
 }
 
-export function DependencySection({ requestId, blocked, dependencies, onChanged }: Props) {
+export function DependencySection({
+  requestId,
+  blocked,
+  dependencies,
+  onChanged,
+  readOnly = false,
+}: Props) {
   const qc = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
@@ -102,6 +110,7 @@ export function DependencySection({ requestId, blocked, dependencies, onChanged 
         page_size: 50,
         q: candidateQDebounced || undefined,
       }),
+    enabled: !readOnly,
   })
   const linkedIds = new Set(dependencies.map((d) => d.request_id))
   const options = (candidates?.items ?? []).filter(
@@ -166,84 +175,88 @@ export function DependencySection({ requestId, blocked, dependencies, onChanged 
               <Badge tone={STATUS_TONE[dep.status] ?? 'slate'}>
                 {STATUS_LABEL[dep.status] ?? dep.status}
               </Badge>
-              <button
-                type="button"
-                onClick={async () => {
-                  const ok = await confirm({
-                    title: '移除前置依赖？',
-                    description: `「${dep.title}」将不再作为本需求的前置条件——若它尚未完成，本需求会立即变为可分配。`,
-                    tone: 'warning',
-                    confirmText: '移除',
-                  })
-                  if (ok) removeMut.mutate(dep.request_id)
-                }}
-                aria-label={`移除前置 ${dep.title}`}
-                className="shrink-0 rounded-md p-1 text-ink-faint transition-colors hover:bg-surface-subtle hover:text-rose-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40"
-              >
-                <Icon name="x" className="h-3.5 w-3.5" />
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await confirm({
+                      title: '移除前置依赖？',
+                      description: `「${dep.title}」将不再作为本需求的前置条件——若它尚未完成，本需求会立即变为可分配。`,
+                      tone: 'warning',
+                      confirmText: '移除',
+                    })
+                    if (ok) removeMut.mutate(dep.request_id)
+                  }}
+                  aria-label={`移除前置 ${dep.title}`}
+                  className="shrink-0 rounded-md p-1 text-ink-faint transition-colors hover:bg-surface-subtle hover:text-rose-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40"
+                >
+                  <Icon name="x" className="h-3.5 w-3.5" />
+                </button>
+              )}
             </li>
           ))}
         </ul>
       )}
 
       {/* 添加器：先搜（服务端 q）再下拉选需求（默认带出标题；排除自己与已连的） */}
-      <div className="space-y-2">
-        <Input
-          value={candidateQ}
-          onChange={(e) => setCandidateQ(e.target.value)}
-          placeholder="搜索候选需求（标题 / 描述）"
-          leftIcon="search"
-          controlSize="sm"
-          aria-label="搜索候选前置需求"
-          wrapperClassName="w-full"
-          rightSlot={
-            candidateQ ? (
-              <Button
-                variant="ghost"
-                size="xs"
-                onClick={() => setCandidateQ('')}
-                aria-label="清除候选搜索"
-              >
-                清除
-              </Button>
-            ) : undefined
-          }
-        />
-        <div className="flex items-center gap-2">
-          <Select
-            value={picked}
-            onChange={(e) => setPicked(e.target.value)}
+      {!readOnly && (
+        <div className="space-y-2">
+          <Input
+            value={candidateQ}
+            onChange={(e) => setCandidateQ(e.target.value)}
+            placeholder="搜索候选需求（标题 / 描述）"
+            leftIcon="search"
             controlSize="sm"
-            aria-label="选择前置需求"
-            wrapperClassName="flex-1"
-          >
-            <option value="">
-              {candidateQDebounced ? '搜索结果里选择前置需求…' : '添加前置需求…'}
-            </option>
-            {options.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.title}
-                {r.blocked ? '（有未完成前置）' : ''}
+            aria-label="搜索候选前置需求"
+            wrapperClassName="w-full"
+            rightSlot={
+              candidateQ ? (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setCandidateQ('')}
+                  aria-label="清除候选搜索"
+                >
+                  清除
+                </Button>
+              ) : undefined
+            }
+          />
+          <div className="flex items-center gap-2">
+            <Select
+              value={picked}
+              onChange={(e) => setPicked(e.target.value)}
+              controlSize="sm"
+              aria-label="选择前置需求"
+              wrapperClassName="flex-1"
+            >
+              <option value="">
+                {candidateQDebounced ? '搜索结果里选择前置需求…' : '添加前置需求…'}
               </option>
-            ))}
-          </Select>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!picked || addMut.isPending}
-            loading={addMut.isPending}
-            onClick={() => picked && addMut.mutate(picked)}
-          >
-            添加
-          </Button>
+              {options.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.title}
+                  {r.blocked ? '（有未完成前置）' : ''}
+                </option>
+              ))}
+            </Select>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={!picked || addMut.isPending}
+              loading={addMut.isPending}
+              onClick={() => picked && addMut.mutate(picked)}
+            >
+              添加
+            </Button>
+          </div>
+          {candidateQDebounced && options.length === 0 && (
+            <p className="text-micro text-ink-faint">没有匹配「{candidateQDebounced}」的需求</p>
+          )}
         </div>
-        {candidateQDebounced && options.length === 0 && (
-          <p className="text-micro text-ink-faint">没有匹配「{candidateQDebounced}」的需求</p>
-        )}
-      </div>
+      )}
 
-      <DependencyChain requestId={requestId} />
+      <DependencyChain requestId={requestId} readOnly={readOnly} />
 
       {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
     </div>
@@ -260,7 +273,7 @@ export function DependencySection({ requestId, blocked, dependencies, onChanged 
  * 自动启动默认关：它会真的花配额（分配即建 Run）。开关 + agent 预置放在
  * 同一处，是因为「打开但没选 agent」是一个说不通的中间态。
  */
-function DependencyChain({ requestId }: { requestId: string }) {
+function DependencyChain({ requestId, readOnly = false }: { requestId: string; readOnly?: boolean }) {
   const qc = useQueryClient()
   const toast = useToast()
   const [error, setError] = useState<string | null>(null)
@@ -274,6 +287,7 @@ function DependencyChain({ requestId }: { requestId: string }) {
   const { data: agents } = useQuery({
     queryKey: ['agents', 'options'],
     queryFn: () => fetchAgents(),
+    enabled: !readOnly,
   })
 
   const rootNode = graph?.nodes.find((n) => n.id === requestId)
@@ -346,42 +360,44 @@ function DependencyChain({ requestId }: { requestId: string }) {
         </ol>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 border-t border-line-subtle pt-2">
-        <label className="flex cursor-pointer items-center gap-1.5 text-ui text-ink-soft">
-          <input
-            type="checkbox"
-            checked={autoStart}
-            onChange={(e) => setAutoStart(e.target.checked)}
-            className="h-4 w-4 cursor-pointer accent-brand-600"
-          />
-          前置全部完成后自动启动
-        </label>
-        {autoStart && (
-          <Select
-            value={agentId}
-            onChange={(e) => setAgentId(e.target.value)}
-            controlSize="sm"
-            aria-label="自动启动使用的 Agent"
-            wrapperClassName="w-48"
+      {!readOnly && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-line-subtle pt-2">
+          <label className="flex cursor-pointer items-center gap-1.5 text-ui text-ink-soft">
+            <input
+              type="checkbox"
+              checked={autoStart}
+              onChange={(e) => setAutoStart(e.target.checked)}
+              className="h-4 w-4 cursor-pointer accent-brand-600"
+            />
+            前置全部完成后自动启动
+          </label>
+          {autoStart && (
+            <Select
+              value={agentId}
+              onChange={(e) => setAgentId(e.target.value)}
+              controlSize="sm"
+              aria-label="自动启动使用的 Agent"
+              wrapperClassName="w-48"
+            >
+              <option value="">选择 Agent…</option>
+              {(agents?.items ?? []).map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </Select>
+          )}
+          <Button
+            size="sm"
+            variant="ghost"
+            loading={saveMut.isPending}
+            disabled={autoStart && !agentId}
+            onClick={() => saveMut.mutate()}
           >
-            <option value="">选择 Agent…</option>
-            {(agents?.items ?? []).map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </Select>
-        )}
-        <Button
-          size="sm"
-          variant="ghost"
-          loading={saveMut.isPending}
-          disabled={autoStart && !agentId}
-          onClick={() => saveMut.mutate()}
-        >
-          保存
-        </Button>
-      </div>
+            保存
+          </Button>
+        </div>
+      )}
 
       {error && <ErrorBanner error={error} variant="inline" />}
     </div>

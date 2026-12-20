@@ -56,11 +56,9 @@ export function ProjectsPage() {
   const [contextTarget, setContextTarget] = useState<Project | null>(null)
 
   const { data, isLoading } = useQuery({
-    // 010：默认 relevant（我创建的 + 共享给我的）——页面用「我的/共享的」
-    // 徽章区分归属（s12 的 C2 现场：只查 mine 时成员看不到共享项目）
+    // 010/035：默认 relevant（我创建的 + 共享给我的，含全局 viewer 被加入的共享项目）
     queryKey: ['projects', 'list', 'relevant', page],
     queryFn: () => fetchProjects({ scope: 'relevant', page, page_size: PAGE_SIZE }),
-    enabled: !isViewer,
     // 翻页时先留住上一页，避免列表闪成骨架屏（P7）。顺带避免下面那个
     // 「当页为空就退页」的 effect 在翻页瞬间被旧数据外的空数组误触发。
     placeholderData: keepPreviousData,
@@ -136,23 +134,6 @@ export function ProjectsPage() {
     if (ok) deleteMut.mutate(project.id)
   }
 
-  if (isViewer) {
-    return (
-      <Page>
-        <PageHeader
-          title="项目管理"
-          description="项目是需求的业务容器：建项目、给需求归类、按项目筛选看板。"
-          icon={<Icon name="layers" />}
-        />
-        <EmptyState
-          icon="lock"
-          title="无权访问"
-          description="项目管理的读写都需要 member 或 admin 角色。你可以在看板上查看分派给你的需求。"
-        />
-      </Page>
-    )
-  }
-
   return (
     <Page>
       <PageHeader
@@ -161,16 +142,18 @@ export function ProjectsPage() {
         description="项目是需求的业务容器：建项目、给需求归类、按项目筛选看板。"
         icon={<Icon name="layers" />}
         actions={
-          <Button
-            variant={showCreate ? 'secondary' : 'primary'}
-            leftIcon={showCreate ? 'chevron-up' : 'plus'}
-            onClick={() => {
-              setShowCreate((v) => !v)
-              setError(null)
-            }}
-          >
-            {showCreate ? '收起表单' : '新建项目'}
-          </Button>
+          !isViewer ? (
+            <Button
+              variant={showCreate ? 'secondary' : 'primary'}
+              leftIcon={showCreate ? 'chevron-up' : 'plus'}
+              onClick={() => {
+                setShowCreate((v) => !v)
+                setError(null)
+              }}
+            >
+              {showCreate ? '收起表单' : '新建项目'}
+            </Button>
+          ) : undefined
         }
       />
 
@@ -232,12 +215,18 @@ export function ProjectsPage() {
       ) : projects.length === 0 ? (
         <EmptyState
           icon="layers"
-          title="还没有项目"
-          description="建一个项目（如「官网改版」），之后建需求时就可以归类，看板也能按项目筛选。"
+          title={isViewer ? '暂无共享项目' : '还没有项目'}
+          description={
+            isViewer
+              ? '当项目创建者把你添加为项目成员后，共享给你的项目会出现在这里。'
+              : '建一个项目（如「官网改版」），之后建需求时就可以归类，看板也能按项目筛选。'
+          }
           action={
-            <Button variant="primary" leftIcon="plus" onClick={() => setShowCreate(true)}>
-              新建项目
-            </Button>
+            !isViewer ? (
+              <Button variant="primary" leftIcon="plus" onClick={() => setShowCreate(true)}>
+                新建项目
+              </Button>
+            ) : undefined
           }
         />
       ) : (

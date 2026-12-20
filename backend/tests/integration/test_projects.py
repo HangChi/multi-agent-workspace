@@ -118,14 +118,15 @@ async def test_others_project_404(db_session, client, make_headers):
 
 
 async def test_viewer_forbidden(db_session, client, make_headers):
-    """P-4：viewer 对所有项目端点 403（与 agents/groups 的 RBAC 一致）。"""
+    """P-4（035 演进）：全局 viewer 对项目写操作 403；只读列表允许查询（仅返回被加入的共享项目）。"""
     viewer = await _user(db_session, role="viewer")
     headers = await make_headers(viewer)
 
     resp = await client.post(PROJECTS_URL, json={"name": "viewer 的"}, headers=headers)
     assert resp.status_code == 403
-    listing = await client.get(PROJECTS_URL, headers=headers)
-    assert listing.status_code == 403
+    listing = await client.get(f"{PROJECTS_URL}?scope=relevant", headers=headers)
+    assert listing.status_code == 200
+    assert listing.json()["items"] == []
 
 
 # ---------- P-8：列表带计数 ----------

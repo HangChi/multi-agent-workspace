@@ -17,6 +17,7 @@ interface Props {
   socketStatus: SocketStatus
   socketBadgeLabel: string
   acting: 'cancel' | 'retry' | null
+  readOnly?: boolean
   onCopyRunId: () => void
   onReconnect: () => void
   onCancel: () => void
@@ -29,6 +30,7 @@ export function RunTopBar({
   socketStatus,
   socketBadgeLabel,
   acting,
+  readOnly = false,
   onCopyRunId,
   onReconnect,
   onCancel,
@@ -89,7 +91,7 @@ export function RunTopBar({
           <RetryProgress attempt={run.attempt} nextRetryAt={run.next_retry_at} />
         )}
 
-        {!terminal && run.status !== 'needs_input' && (
+        {!readOnly && !terminal && run.status !== 'needs_input' && (
           <Button
             size="xs"
             variant="secondary"
@@ -102,7 +104,8 @@ export function RunTopBar({
           </Button>
         )}
 
-        {(run.status === 'failed' || run.status === 'timeout' || run.status === 'cancelled') && (
+        {!readOnly &&
+          (run.status === 'failed' || run.status === 'timeout' || run.status === 'cancelled') && (
           <Button
             size="xs"
             variant="primary"

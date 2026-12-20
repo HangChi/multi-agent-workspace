@@ -78,7 +78,6 @@ async def _publish_request_event(request_id: str, payload: dict) -> None:
 @router.get("", response_model=RequestList)
 async def list_requests(
     user: CurrentUser,
-    _m: MemberUser,
     db: DB,
     scope: str = Query(
         default="relevant",
@@ -387,7 +386,7 @@ async def reject_request(
 
 @router.get("/{request_id}/dependency-graph", response_model=dict)
 async def get_dependency_graph(
-    request_id: ResourceId, user: CurrentUser, _m: MemberUser, db: DB
+    request_id: ResourceId, user: CurrentUser, db: DB
 ):
     """依赖图谱（021）：下游子图 + 拓扑序 + 关键路径。
 
@@ -404,6 +403,7 @@ async def get_dependency_graph(
 )
 async def upload_attachment(
     request_id: ResourceId,
+    _m: MemberUser,
     user: CurrentUser,
     db: DB,
     filename: str = Query(min_length=1, max_length=255),
@@ -568,7 +568,7 @@ async def assign_request(
 
 @router.get("/{request_id}/comments", response_model=CommentList)
 async def list_request_comments(
-    request_id: ResourceId, _m: MemberUser, user: CurrentUser, db: DB
+    request_id: ResourceId, user: CurrentUser, db: DB
 ):
     """需求评论列表（按时间正序；创建者、接收人或所属项目参与者可见）。"""
     items = await request_comment_service.list_comments(

@@ -204,7 +204,7 @@ async def test_others_request_edges_404(db_session, client, make_headers):
 
 
 async def test_viewer_forbidden(db_session, client, make_headers):
-    """D-10：viewer 对所有边端点 403。"""
+    """D-10（035 演进）：全局 viewer 对依赖边写操作（增/删）恒 403；读取非参与需求走 404 防枚举。"""
     viewer = await _user(db_session, role="viewer")
     owner = await _user(db_session)
     headers = await make_headers(viewer)
@@ -216,8 +216,12 @@ async def test_viewer_forbidden(db_session, client, make_headers):
         DEP_URL.format(rid=b["id"]), json={"dependency_id": a["id"]}, headers=headers
     )
     assert add.status_code == 403
+    delete = await client.delete(
+        f"{DEP_URL.format(rid=b['id'])}/{a['id']}", headers=headers
+    )
+    assert delete.status_code == 403
     listing = await client.get(DEP_URL.format(rid=b["id"]), headers=headers)
-    assert listing.status_code == 403
+    assert listing.status_code == 404
 
 
 # ---------- D-11：经手人可删边（R-06） ----------

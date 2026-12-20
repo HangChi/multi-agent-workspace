@@ -47,6 +47,7 @@ const STATUS_META: Record<
 export function MarketplacePage() {
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
+  const isViewer = user?.role === 'viewer'
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('')
   const [capability, setCapability] = useState('')
@@ -59,6 +60,7 @@ export function MarketplacePage() {
   const { data: installations, isError: installationsError } = useQuery({
     queryKey: ['marketplace-installations'],
     queryFn: fetchMarketplaceInstallations,
+    enabled: !isViewer,
   })
   const install = useMutation({
     mutationFn: (listingId: string) => installMarketplaceTool(listingId, 'pinned'),
@@ -230,22 +232,24 @@ export function MarketplacePage() {
                 </div>
                 <div className="mt-auto flex items-center justify-between border-t border-line-subtle pt-3 text-xs text-ink-faint">
                   <span className="font-mono">{listing.stable_name}</span>
-                  <Button
-                    size="sm"
-                    variant={installed ? 'secondary' : 'primary'}
-                    // 只禁当前卡片：此前任一安装中禁用全部卡片
-                    disabled={
-                      installed || (install.isPending && install.variables === listing.listing_id)
-                    }
-                    loading={install.isPending && install.variables === listing.listing_id}
-                    onClick={() => install.mutate(listing.listing_id)}
-                  >
-                    {installed
-                      ? '已安装'
-                      : install.isPending && install.variables === listing.listing_id
-                        ? '安装中…'
-                        : '安装'}
-                  </Button>
+                  {!isViewer && (
+                    <Button
+                      size="sm"
+                      variant={installed ? 'secondary' : 'primary'}
+                      // 只禁当前卡片：此前任一安装中禁用全部卡片
+                      disabled={
+                        installed || (install.isPending && install.variables === listing.listing_id)
+                      }
+                      loading={install.isPending && install.variables === listing.listing_id}
+                      onClick={() => install.mutate(listing.listing_id)}
+                    >
+                      {installed
+                        ? '已安装'
+                        : install.isPending && install.variables === listing.listing_id
+                          ? '安装中…'
+                          : '安装'}
+                    </Button>
+                  )}
                 </div>
               </Card>
             )

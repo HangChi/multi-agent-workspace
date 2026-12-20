@@ -79,6 +79,7 @@ export function BoardPage() {
   const qc = useQueryClient()
   const toast = useToast()
   const currentUser = useAuthStore((s) => s.user)
+  const isViewer = currentUser?.role === 'viewer'
   const [showForm, setShowForm] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [detail, setDetail] = useState<WorkRequest | null>(null)
@@ -212,10 +213,11 @@ export function BoardPage() {
     },
   })
 
-  // 007：员工拖放目标（第三类落点——转交处理责任）
+  // 007：员工拖放目标（第三类落点——转交处理责任；全局 viewer 只读不请求）
   const { data: userOptions } = useQuery({
     queryKey: dictKeys.userOptions,
     queryFn: fetchUserOptions,
+    enabled: !isViewer,
   })
 
   // 008：项目筛选下拉。scope=relevant——接收人的下拉必须含「派给他那件活
@@ -225,16 +227,18 @@ export function BoardPage() {
     queryFn: () => fetchProjects({ scope: 'relevant' }),
   })
 
-  // 分配目标：活跃 Agent + 全部组。
+  // 分配目标：活跃 Agent + 全部组（全局 viewer 只读不请求）。
   // ⚠️ 必须 all: true —— 这两个列表是**拖拽目标集合**，分页截断会让
   // 第 N 页之后的目标从右侧面板静默消失（用户以为 Agent 被删了）。
   const { data: agents } = useQuery({
     queryKey: dictKeys.activeAgents,
     queryFn: () => fetchAgents({ status: 'active', all: true }),
+    enabled: !isViewer,
   })
   const { data: groups } = useQuery({
     queryKey: dictKeys.allGroups,
     queryFn: () => fetchGroups({ all: true }),
+    enabled: !isViewer,
   })
 
   // 工作流画布与经典看板共用运行摘要（活跃运行时 2.5s 刷新，静默时 12s），让经典看板卡片与详情弹窗也能直达 Agent 运行详情
@@ -532,35 +536,37 @@ export function BoardPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* 工作流画布 ⇄ 经典看板 视图切换 */}
-          <div
-            role="group"
-            aria-label="视图模式"
-            className="inline-flex items-center gap-0.5 rounded-lg bg-surface-subtle p-0.5"
-          >
-            {(
-              [
-                ['workflow', '工作流画布'],
-                ['kanban', '经典看板'],
-              ] as const
-            ).map(([mode, label]) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={viewMode === mode}
-                onClick={() => switchViewMode(mode)}
-                className={cn(
-                  'rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-150',
-                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40',
-                  viewMode === mode
-                    ? 'bg-ink text-on-ink shadow-[0_1px_2px_rgb(var(--shadow)/0.12)]'
-                    : 'text-ink-muted hover:text-ink'
-                )}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          {/* 工作流画布 ⇄ 经典看板 视图切换（全局 viewer 固定只读看板） */}
+          {!isViewer && (
+            <div
+              role="group"
+              aria-label="视图模式"
+              className="inline-flex items-center gap-0.5 rounded-lg bg-surface-subtle p-0.5"
+            >
+              {(
+                [
+                  ['workflow', '工作流画布'],
+                  ['kanban', '经典看板'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={viewMode === mode}
+                  onClick={() => switchViewMode(mode)}
+                  className={cn(
+                    'rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-150',
+                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40',
+                    viewMode === mode
+                      ? 'bg-ink text-on-ink shadow-[0_1px_2px_rgb(var(--shadow)/0.12)]'
+                      : 'text-ink-muted hover:text-ink'
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
 
           <div
             role="group"
@@ -597,17 +603,19 @@ export function BoardPage() {
               个正在执行
             </span>
           )}
-          <Button
-            variant={showForm ? 'secondary' : 'primary'}
-            size="sm"
-            leftIcon={showForm ? 'chevron-up' : 'plus'}
-            onClick={() => {
-              setShowForm((v) => !v)
-              setError(null)
-            }}
-          >
-            {showForm ? '收起表单' : '新建需求'}
-          </Button>
+          {!isViewer && (
+            <Button
+              variant={showForm ? 'secondary' : 'primary'}
+              size="sm"
+              leftIcon={showForm ? 'chevron-up' : 'plus'}
+              onClick={() => {
+                setShowForm((v) => !v)
+                setError(null)
+              }}
+            >
+              {showForm ? '收起表单' : '新建需求'}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -641,7 +649,7 @@ export function BoardPage() {
       )}
 
       <Suspense fallback={null}>
-        {viewMode === 'workflow' ? (
+        {!isViewer && viewMode === 'workflow' ? (
           <WorkflowCanvas
             requests={requests}
             runs={runsData?.items ?? []}
@@ -683,15 +691,18 @@ export function BoardPage() {
             project={project}
             onProjectChange={onProjectChange}
             isLoading={isLoading}
+            readOnly={isViewer}
             onAssignStart={(r, t) => {
               setError(null)
               openAssign(r, t)
             }}
             onOpenDetail={handleOpenDetail}
             emptyAction={
-              <Button variant="primary" leftIcon="plus" onClick={() => setShowForm(true)}>
-                新建第一张需求
-              </Button>
+              !isViewer ? (
+                <Button variant="primary" leftIcon="plus" onClick={() => setShowForm(true)}>
+                  新建第一张需求
+                </Button>
+              ) : undefined
             }
           />
         )}
@@ -804,6 +815,7 @@ export function BoardPage() {
               blocked={currentDetail.blocked ?? false}
               dependencies={currentDetail.dependencies ?? []}
               onChanged={() => refreshDetail(currentDetail.id)}
+              readOnly={isViewer}
             />
 
             {/* 007：分派信息 + 接收/退回 + 经手时间线（有分派语义的需求才显示） */}
@@ -891,21 +903,22 @@ export function BoardPage() {
                               {formatCostYuan(r.cost_cents, r.cost_micros)}
                             </span>
                             <div className="ml-auto flex items-center gap-1.5">
-                              {(r.status === 'failed' ||
-                                r.status === 'timeout' ||
-                                r.status === 'cancelled') && (
-                                <Button
-                                  size="xs"
-                                  variant="ghost"
-                                  leftIcon="refresh"
-                                  loading={busyRunId === r.id}
-                                  onClick={() =>
-                                    void handleNodeRetryRun(r.id, r.status === 'cancelled')
-                                  }
-                                >
-                                  重试
-                                </Button>
-                              )}
+                              {!isViewer &&
+                                (r.status === 'failed' ||
+                                  r.status === 'timeout' ||
+                                  r.status === 'cancelled') && (
+                                  <Button
+                                    size="xs"
+                                    variant="ghost"
+                                    leftIcon="refresh"
+                                    loading={busyRunId === r.id}
+                                    onClick={() =>
+                                      void handleNodeRetryRun(r.id, r.status === 'cancelled')
+                                    }
+                                  >
+                                    重试
+                                  </Button>
+                                )}
                               <Button
                                 as="link"
                                 to={`/runs/${r.id}`}
@@ -942,12 +955,14 @@ export function BoardPage() {
                     </span>
                   ) : null}
                   自动创建
-                  <Link
-                    to="/schedules"
-                    className="ml-auto text-xs font-medium text-accent hover:underline"
-                  >
-                    查看规则
-                  </Link>
+                  {!isViewer && (
+                    <Link
+                      to="/schedules"
+                      className="ml-auto text-xs font-medium text-accent hover:underline"
+                    >
+                      查看规则
+                    </Link>
+                  )}
                 </p>
               </div>
             )}
@@ -978,7 +993,7 @@ export function BoardPage() {
                     {currentDetail.attachments.length} 个
                   </span>
                 </p>
-                <span className="text-micro text-ink-faint">支持拖拽上传</span>
+                {!isViewer && <span className="text-micro text-ink-faint">支持拖拽上传</span>}
               </div>
 
               {currentDetail.attachments.length > 0 && (
@@ -1008,15 +1023,17 @@ export function BoardPage() {
                 </ul>
               )}
 
-              <AttachmentUploader
-                requestId={currentDetail.id}
-                onUploaded={() => {
-                  toast.success('附件已上传')
-                  // 弹层内容来自 state（detail），invalidate 不会更新它——
-                  // 不重拉的话 toast 说成功、列表里却看不到新文件
-                  refreshDetail(currentDetail.id)
-                }}
-              />
+              {!isViewer && (
+                <AttachmentUploader
+                  requestId={currentDetail.id}
+                  onUploaded={() => {
+                    toast.success('附件已上传')
+                    // 弹层内容来自 state（detail），invalidate 不会更新它——
+                    // 不重拉的话 toast 说成功、列表里却看不到新文件
+                    refreshDetail(currentDetail.id)
+                  }}
+                />
+              )}
             </div>
 
             {/* 034 #9：需求卡片内评论讨论流与 @同事 */}

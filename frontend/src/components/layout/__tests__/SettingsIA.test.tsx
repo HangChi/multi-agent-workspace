@@ -87,7 +87,7 @@ describe('Settings IA & deduplication', () => {
     ])
 
     const viewerGroups = groupSettingsNav('viewer')
-    expect(viewerGroups.map((g) => g.label)).toEqual(['个人与偏好', '自动化与扩展'])
+    expect(viewerGroups.map((g) => g.label)).toEqual(['个人与偏好'])
   })
 
   it('removes the redundant 更多设置 section from SettingsPage and renders grouped sidebar', () => {

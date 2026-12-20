@@ -6,14 +6,14 @@
 ## Phase 1：分支准备、规格制定与数据库迁移
 
 - [X] T001 将 `fix/audit-hardening` 快进合入本地 `master`，切出 `feat/035-user-lifecycle-and-rbac` 并编写 `spec.md` 与 `tasks.md`
-- [ ] T002 编写 Alembic 迁移 `0032_user_lifecycle_and_oidc.py` 及 `User` 模型扩展（`monthly_quota_cents`、`token_version`、`oidc_issuer`、`oidc_subject` 及复合唯一约束与非负检查约束）
+- [X] T002 编写 Alembic 迁移 `0032_user_lifecycle_and_oidc.py` 及 `User` 模型扩展（`monthly_quota_cents`、`token_version`、`oidc_issuer`、`oidc_subject` 及复合唯一约束与非负检查约束）
 
 ## Phase 2：全局 `viewer` 角色前后端权限统一（TDD）
 
-- [ ] T003 [P] 编写后端集成测试 `backend/tests/integration/test_035_viewer_rbac.py`（验证全局 `viewer` 在共享项目、看板需求、评论、依赖图、运行详情与统计上的只读可达性，以及全部写端点的 `403` 硬拦截），并同步调整 `008`/`009` 历史只读断言
-- [ ] T004 实现后端只读/写端点角色守卫对齐（`projects.py`、`project_members.py`、`requests.py`、`dependencies.py`），补齐 `upload_attachment` 与 `remove_member` 的前置 `MemberUser` 角色校验，并在 `specs/008-project-entity/spec.md`、`specs/013-s12-findings-fix/spec.md` 记录演进说明
-- [ ] T005 [P] 编写前端单元测试覆盖全局 `viewer` 导航过滤、看板只读降级（不发无权字典请求、隐藏新建按钮与工作流分配画布）与项目页只读展示
-- [ ] T006 实现前端全局 `viewer` 只读适配（`nav.ts`、`BoardPage.tsx`、`ProjectsPage.tsx`、`RunDetailPage.tsx`、`CommandPalette.tsx`）
+- [X] T003 [P] 编写后端集成测试 `backend/tests/integration/test_035_viewer_rbac.py`（验证全局 `viewer` 在共享项目、看板需求、评论、依赖图、运行详情与统计上的只读可达性，以及全部写端点的 `403` 硬拦截），并同步调整 `008`/`009` 历史只读断言
+- [X] T004 实现后端只读/写端点角色守卫对齐（`projects.py`、`project_members.py`、`requests.py`、`dependencies.py`），补齐 `upload_attachment` 与 `remove_member` 的前置 `MemberUser` 角色校验，并在 `specs/008-project-entity/spec.md`、`specs/013-s12-findings-fix/spec.md` 记录演进说明
+- [X] T005 [P] 编写前端单元测试覆盖全局 `viewer` 导航过滤、看板只读降级（不发无权字典请求、隐藏新建按钮与工作流分配画布）与项目页只读展示
+- [X] T006 实现前端全局 `viewer` 只读适配（`nav.ts`、`BoardPage.tsx`、`ProjectsPage.tsx`、`RunDetailPage.tsx`、`CommandPalette.tsx`）
 
 ## Phase 3：账号全生命周期管理、改密与标准 OIDC 单点登录（TDD）
 

@@ -3,7 +3,17 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, ForeignKey, String, Uuid, func
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Integer,
+    String,
+    UniqueConstraint,
+    Uuid,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
@@ -17,6 +27,13 @@ class User(Base):
     """用户：注册账号，三角色 RBAC。"""
 
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint(
+            "monthly_quota_cents IS NULL OR monthly_quota_cents >= 0",
+            name="ck_users_monthly_quota_nonneg",
+        ),
+        UniqueConstraint("oidc_issuer", "oidc_subject", name="uq_users_oidc_identity"),
+    )
 
     id: Mapped[str] = mapped_column(
         Uuid(as_uuid=False), primary_key=True, default=new_uuid
@@ -40,6 +57,15 @@ class User(Base):
     department_id: Mapped[str | None] = mapped_column(
         ForeignKey("departments.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    # 035：个人级月度成本配额覆盖（分；NULL = 继承系统 MONTHLY_QUOTA_CENTS，0 = 冻结执行）
+    monthly_quota_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 035：会话凭证版本号（改密/重置密码/停用账号时递增，使历史 access/refresh/WS 凭证立即失效）
+    token_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    # 035：企业单点登录（标准 OIDC）绑定身份（issuer + subject 全局唯一）
+    oidc_issuer: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    oidc_subject: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
