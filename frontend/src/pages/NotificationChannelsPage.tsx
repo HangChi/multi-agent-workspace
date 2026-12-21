@@ -17,6 +17,7 @@ import { extractError } from '../api/client'
 import {
   createChannel,
   deleteChannel,
+  fetchChannelCapabilities,
   fetchChannelDeliveries,
   fetchChannels,
   fetchEventTypes,
@@ -83,7 +84,13 @@ export function NotificationChannelsPage() {
     mutationFn: (id: string) => testChannel(id),
     onSuccess: (result, id) => {
       if (result.ok) {
-        toast.success(`测试成功（HTTP ${result.status_code}）`)
+        const detail =
+          result.status_code === 250
+            ? 'SMTP 250'
+            : result.status_code
+              ? `HTTP ${result.status_code}`
+              : '已送达'
+        toast.success(`测试成功（${detail}）`)
       } else {
         toast.error(`测试失败：${result.error ?? '未知错误'}`)
       }
@@ -125,7 +132,7 @@ export function NotificationChannelsPage() {
     <Page>
       <PageHeader
         title="通知渠道"
-        description="把站内通知接到企业微信机器人、飞书机器人或内部网关。每条事件会带 HMAC 签名，接收端可验证来源。"
+        description="把站内通知接到企业 IM 机器人、邮件（SMTP）、短信（SMS）或内部 Webhook 网关。"
         actions={
           <Button leftIcon="plus" onClick={() => setShowCreate(true)}>
             新建通道
@@ -230,7 +237,11 @@ function ChannelCard({
               ? '订阅全部事件'
               : `订阅 ${channel.event_types.length} 类事件`}
             {' · '}
-            签名密钥已配置（不显示，可重置）
+            {channel.kind === 'email'
+              ? '通过系统邮件（SMTP）网关投递'
+              : channel.kind === 'sms'
+                ? '通过系统短信（SMS）网关投递'
+                : '签名密钥已配置（不显示，可重置）'}
           </p>
         </div>
 
@@ -241,9 +252,11 @@ function ChannelCard({
           <Button variant="ghost" size="sm" onClick={onToggle}>
             {channel.enabled ? '停用' : '启用'}
           </Button>
-          <Button variant="ghost" size="sm" onClick={onReset}>
-            重置密钥
-          </Button>
+          {channel.kind !== 'email' && channel.kind !== 'sms' && (
+            <Button variant="ghost" size="sm" onClick={onReset}>
+              重置密钥
+            </Button>
+          )}
           <Button variant="ghost" size="sm" tone="danger" leftIcon="trash" onClick={onRemove}>
             删除
           </Button>
@@ -287,6 +300,26 @@ function CreateChannelDialog({
     queryFn: fetchEventTypes,
     staleTime: Infinity,
   })
+  const { data: capabilities } = useQuery({
+    queryKey: ['notificationChannelCapabilities'],
+    queryFn: fetchChannelCapabilities,
+    retry: false,
+  })
+
+  const minTargetLength = kind === 'email' || kind === 'sms' ? 5 : 8
+  const targetLabel = kind === 'email' ? '收件邮箱' : kind === 'sms' ? '接收手机号' : 'Webhook 地址'
+  const targetHint =
+    kind === 'email'
+      ? '填写接收通知的标准邮箱地址（如 alice@example.com），自动转为小写保存。'
+      : kind === 'sms'
+        ? '支持 11 位中国大陆手机号（自动补 +86）或带国家码的国际 E.164 号码（如 +14155552671）。'
+        : '只支持公网 http/https；内网与保留地址（127.0.0.1、10.x、169.254.x 等）会被拒绝。'
+  const unconfiguredHint =
+    kind === 'email' && capabilities && !capabilities.email_enabled
+      ? '系统尚未启用邮件发信服务（SMTP），通道可先保存，待管理员开启后自动生效。'
+      : kind === 'sms' && capabilities && !capabilities.sms_enabled
+        ? '系统尚未启用短信发信网关（SMS），通道可先保存，待管理员开启后自动生效。'
+        : null
 
   const mut = useMutation({
     mutationFn: () => createChannel({ url, kind, event_types: selected }),
@@ -305,7 +338,7 @@ function CreateChannelDialog({
       open
       onClose={onClose}
       title="新建通知通道"
-      description="填一个能接收 POST 的地址（企业微信/飞书机器人的 webhook URL 或你自己的网关）。"
+      description="支持企业微信/飞书/钉钉/Slack 机器人、邮件（SMTP）、短信（SMS）或通用签名 Webhook。"
       footer={
         <>
           <Button variant="ghost" onClick={onClose} disabled={mut.isPending}>
@@ -313,7 +346,7 @@ function CreateChannelDialog({
           </Button>
           <Button
             loading={mut.isPending}
-            disabled={url.trim().length < 8}
+            disabled={url.trim().length < minTargetLength}
             onClick={() => {
               setError(null)
               mut.mutate()
@@ -326,12 +359,17 @@ function CreateChannelDialog({
     >
       <div className="space-y-4">
         {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
+        {unconfiguredHint && (
+          <div className="rounded-lg border border-amber-300/60 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+            {unconfiguredHint}
+          </div>
+        )}
 
         <Select
           label="通道类型"
           value={kind}
           onChange={(e) => setKind(e.target.value as ChannelKind)}
-          hint="飞书/企微/钉钉/Slack 会按各平台原生卡片格式推送；通用 Webhook 带 HMAC 签名的 JSON。"
+          hint="飞书/企微/钉钉/Slack 推送原生卡片；邮件/短信经系统网关投递；通用 Webhook 带 HMAC 签名的 JSON。"
         >
           {CHANNEL_KINDS.map((k) => (
             <option key={k.value} value={k.value}>
@@ -341,11 +379,11 @@ function CreateChannelDialog({
         </Select>
 
         <Input
-          label="Webhook 地址"
+          label={targetLabel}
           placeholder={CHANNEL_KINDS.find((k) => k.value === kind)?.placeholder}
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          hint="只支持公网 http/https；内网与保留地址（127.0.0.1、10.x、169.254.x 等）会被拒绝。"
+          hint={targetHint}
         />
 
         <div>

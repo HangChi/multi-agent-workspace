@@ -12,10 +12,12 @@ from sqlalchemy import select
 
 from app.api.deps import DB, CurrentUser, MemberUser, ResourceId
 from app.core.audit import NOTIFICATION_CHANNEL_CREATE, write_audit
+from app.core.config import settings
 from app.models.notification_channel import NotificationChannel
 from app.schemas.notification_channel import (
     ChannelTestResult,
     EventTypeList,
+    NotificationChannelCapabilities,
     NotificationChannelCreate,
     NotificationChannelList,
     NotificationChannelOut,
@@ -69,6 +71,16 @@ _EVENT_LABELS = {
     "invite_request_rejected": "邀请码申请未通过",
     "request_comment_mentioned": "需求评论中 @ 了我",
 }
+
+
+@router.get("/capabilities", response_model=NotificationChannelCapabilities)
+async def get_channel_capabilities(_m: MemberUser):
+    """查询系统级邮件（SMTP）与短信（SMS）外部通知网关是否已配置启用（036）。"""
+    return {
+        "email_enabled": settings.is_smtp_configured,
+        "sms_enabled": settings.is_sms_configured,
+        "sms_provider": settings.sms_provider.strip().lower() or "webhook",
+    }
 
 
 @router.get("/event-types", response_model=EventTypeList)

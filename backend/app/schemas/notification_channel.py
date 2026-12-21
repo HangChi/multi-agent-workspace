@@ -11,17 +11,17 @@ from pydantic import BaseModel, Field
 
 
 class NotificationChannelCreate(BaseModel):
-    # 本期只有 webhook；写成 Literal 让传 email 的人立刻拿到 422，
-    # 而不是一个「保存成功但永远不投递」的幽灵配置。
-    kind: Literal["webhook", "feishu", "wecom", "dingtalk", "slack"] = "webhook"
-    url: str = Field(min_length=8, max_length=2048)
+    kind: Literal["webhook", "feishu", "wecom", "dingtalk", "slack", "email", "sms"] = (
+        "webhook"
+    )
+    url: str = Field(min_length=5, max_length=2048)
     # 空列表 = 订阅全部事件
     event_types: list[str] = Field(default_factory=list, max_length=50)
     enabled: bool = True
 
 
 class NotificationChannelUpdate(BaseModel):
-    url: str | None = Field(default=None, min_length=8, max_length=2048)
+    url: str | None = Field(default=None, min_length=5, max_length=2048)
     event_types: list[str] | None = Field(default=None, max_length=50)
     enabled: bool | None = None
 
@@ -81,3 +81,11 @@ class EventTypeOut(BaseModel):
 
 class EventTypeList(BaseModel):
     items: list[EventTypeOut]
+
+
+class NotificationChannelCapabilities(BaseModel):
+    """系统级邮件与短信外部通知网关就绪状态（036，不含敏感凭据）。"""
+
+    email_enabled: bool
+    sms_enabled: bool
+    sms_provider: str

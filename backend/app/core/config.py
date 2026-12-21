@@ -82,6 +82,29 @@ class Settings(BaseSettings):
     oidc_auto_register: bool = False
     oidc_default_role: str = "member"
 
+    # ===== 外部通知：邮件（SMTP）与短信（SMS）网关（036）=====
+    smtp_enabled: bool = False
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
+    smtp_from_name: str = "Agent 工作台"
+    smtp_use_tls: bool = True
+    smtp_use_ssl: bool = False
+    smtp_timeout_seconds: float = 10.0
+
+    sms_enabled: bool = False
+    # 可选：webhook（通用 HTTP 网关）、twilio、aliyun、tencent
+    sms_provider: str = "webhook"
+    sms_endpoint_url: str = ""
+    sms_api_key: str = ""
+    sms_api_secret: str = ""
+    sms_from_number: str = ""
+    sms_sign_name: str = "Agent工作台"
+    sms_template_id: str = ""
+    sms_app_id: str = ""
+
     # 登录防爆破（见 core/login_limiter.py）。
     # 只对失败计数，登录成功清零；Redis 不可用时放行。
     # 账号维度阈值故意设小（定向爆破单账号），全局邮箱维度挡代理池分布式爆破，
@@ -273,6 +296,45 @@ class Settings(BaseSettings):
             self.oidc_authorize_url.strip() and self.oidc_token_url.strip()
         )
         return has_issuer or has_explicit
+
+    @property
+    def is_smtp_configured(self) -> bool:
+        return (
+            self.smtp_enabled
+            and bool(self.smtp_host.strip())
+            and self.smtp_port > 0
+            and bool(self.smtp_from_email.strip())
+        )
+
+    @property
+    def is_sms_configured(self) -> bool:
+        if not self.sms_enabled:
+            return False
+        provider = self.sms_provider.strip().lower()
+        if provider == "webhook":
+            return bool(self.sms_endpoint_url.strip())
+        if provider == "twilio":
+            return bool(
+                self.sms_api_key.strip()
+                and self.sms_api_secret.strip()
+                and self.sms_from_number.strip()
+            )
+        if provider == "aliyun":
+            return bool(
+                self.sms_api_key.strip()
+                and self.sms_api_secret.strip()
+                and self.sms_sign_name.strip()
+                and self.sms_template_id.strip()
+            )
+        if provider == "tencent":
+            return bool(
+                self.sms_api_key.strip()
+                and self.sms_api_secret.strip()
+                and self.sms_sign_name.strip()
+                and self.sms_template_id.strip()
+                and self.sms_app_id.strip()
+            )
+        return False
 
     @model_validator(mode="after")
     def _guard_sandbox_config(self) -> "Settings":

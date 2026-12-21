@@ -8,7 +8,8 @@ from __future__ import annotations
 from typing import Any
 
 IM_KINDS: tuple[str, ...] = ("feishu", "wecom", "dingtalk", "slack")
-ALL_KINDS: tuple[str, ...] = ("webhook", *IM_KINDS)
+DIRECT_KINDS: tuple[str, ...] = ("email", "sms")
+ALL_KINDS: tuple[str, ...] = ("webhook", *IM_KINDS, *DIRECT_KINDS)
 
 _MAX_FIELDS = 6
 

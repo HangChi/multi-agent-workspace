@@ -47,6 +47,13 @@ from app.models.notification_channel import (
     NotificationChannel,
     NotificationDelivery,
 )
+from app.services.email_sms_delivery import (
+    TransportResult,
+    deliver_email,
+    deliver_sms,
+    validate_email_target,
+    validate_sms_target,
+)
 from app.services.notification_cards import ALL_KINDS, build_card_body
 
 logger = structlog.get_logger(__name__)
@@ -157,6 +164,14 @@ def _validate_events(event_types: list[str]) -> list[str]:
     return list(dict.fromkeys(event_types))
 
 
+async def _validate_target_by_kind(kind: str, raw_target: str) -> str:
+    if kind == "email":
+        return validate_email_target(raw_target)
+    if kind == "sms":
+        return validate_sms_target(raw_target)
+    return await _validate_url(raw_target)
+
+
 async def create_channel(
     db: AsyncSession,
     *,
@@ -171,7 +186,7 @@ async def create_channel(
     channel = NotificationChannel(
         user_id=user_id,
         kind=kind,
-        url=await _validate_url(url),
+        url=await _validate_target_by_kind(kind, url),
         secret=secrets.token_urlsafe(32)[:64],
         event_types=_validate_events(event_types),
         enabled=enabled,
@@ -193,7 +208,7 @@ async def update_channel(
 ) -> NotificationChannel:
     channel = await _load_owned_channel(db, user_id, channel_id)
     if url is not None:
-        channel.url = await _validate_url(url)
+        channel.url = await _validate_target_by_kind(channel.kind, url)
     if event_types is not None:
         channel.event_types = _validate_events(event_types)
     if enabled is not None:
@@ -384,6 +399,52 @@ async def attempt_delivery(
         return DeliveryOutcome.FAILED, 0
 
     body_payload = _payload(notification, delivery.id)
+    if channel.kind in {"email", "sms"}:
+        delivery.attempts += 1
+        delivery.last_attempt_at = datetime.now(UTC)
+        tr: TransportResult
+        if channel.kind == "email":
+            tr = await deliver_email(
+                channel.url, body_payload, timeout=_TIMEOUT_SECONDS
+            )
+        else:
+            tr = await deliver_sms(
+                channel.url, body_payload, client=client, timeout=_TIMEOUT_SECONDS
+            )
+        if tr.ok:
+            delivery.status = DELIVERY_SUCCEEDED
+            delivery.last_error = None
+            logger.info(
+                "notification_delivered",
+                delivery_id=delivery.id,
+                channel_id=channel.id,
+                kind=channel.kind,
+                status_code=tr.status_code,
+            )
+            return DeliveryOutcome.SUCCEEDED, 0
+        delivery.last_error = (tr.error or "投递失败")[:500]
+        if tr.retryable and delivery.attempts < _MAX_ATTEMPTS:
+            delivery.status = DELIVERY_PENDING
+            backoff = _RETRY_BACKOFF_SECONDS[
+                min(delivery.attempts - 1, len(_RETRY_BACKOFF_SECONDS) - 1)
+            ]
+            logger.warning(
+                "notification_delivery_retry",
+                delivery_id=delivery.id,
+                attempts=delivery.attempts,
+                error=tr.error,
+                backoff=backoff,
+            )
+            return DeliveryOutcome.RETRY, backoff
+        delivery.status = DELIVERY_FAILED
+        logger.warning(
+            "notification_delivery_failed",
+            delivery_id=delivery.id,
+            attempts=delivery.attempts,
+            error=tr.error,
+        )
+        return DeliveryOutcome.FAILED, 0
+
     if channel.kind != "webhook":
         body_payload = build_card_body(channel.kind, body_payload)
     body = json.dumps(body_payload, ensure_ascii=False, separators=(",", ":")).encode()
@@ -485,16 +546,7 @@ async def send_test(
     不落投递记录：这是「试一下」，不是业务事件；失败原因直接回给前端。
     """
     channel = await _load_owned_channel(db, user_id, channel_id)
-    pinned_addrs: list[str] = []
-    if client is None:
-        pinned_addrs, target_err = await _resolve_target_addresses(channel.url)
-    else:
-        target_err = await _target_error(channel.url)
-    if target_err is not None:
-        return {"ok": False, "status_code": None, "error": target_err}
     now = datetime.now(UTC).isoformat()
-    # 先取成局部变量：直接写 body_payload["delivery_id"] 会让 dict 的值类型变成
-    # `str | None | dict`，headers 就不符合 httpx 的 Mapping[str, str]
     delivery_id = f"test-{secrets.token_hex(6)}"
     body_payload = {
         "delivery_id": delivery_id,
@@ -505,6 +557,24 @@ async def send_test(
         "occurred_at": now,
         "payload": {"message": "如果你看到这条消息，说明通道配置正确。"},
     }
+    if channel.kind == "email":
+        tr = await deliver_email(
+            channel.url, body_payload, timeout=_TEST_TIMEOUT_SECONDS
+        )
+        return {"ok": tr.ok, "status_code": tr.status_code, "error": tr.error}
+    if channel.kind == "sms":
+        tr = await deliver_sms(
+            channel.url, body_payload, client=client, timeout=_TEST_TIMEOUT_SECONDS
+        )
+        return {"ok": tr.ok, "status_code": tr.status_code, "error": tr.error}
+
+    pinned_addrs: list[str] = []
+    if client is None:
+        pinned_addrs, target_err = await _resolve_target_addresses(channel.url)
+    else:
+        target_err = await _target_error(channel.url)
+    if target_err is not None:
+        return {"ok": False, "status_code": None, "error": target_err}
     if channel.kind != "webhook":
         body_payload = build_card_body(channel.kind, body_payload)
     body = json.dumps(body_payload, ensure_ascii=False, separators=(",", ":")).encode()

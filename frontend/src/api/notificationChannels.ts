@@ -2,9 +2,9 @@ import { apiClient } from './client'
 
 // ---------- 外部通知通道（018）----------
 
-export type ChannelKind = 'webhook' | 'feishu' | 'wecom' | 'dingtalk' | 'slack'
+export type ChannelKind = 'webhook' | 'feishu' | 'wecom' | 'dingtalk' | 'slack' | 'email' | 'sms'
 
-/** 通道类型展示名与地址占位提示（033：原生 IM 卡片）。 */
+/** 通道类型展示名与地址占位提示（033：原生 IM 卡片；036：邮件与短信）。 */
 export const CHANNEL_KINDS: { value: ChannelKind; label: string; placeholder: string }[] = [
   { value: 'webhook', label: '通用 Webhook（签名 JSON）', placeholder: 'https://example.com/hook' },
   {
@@ -26,6 +26,16 @@ export const CHANNEL_KINDS: { value: ChannelKind; label: string; placeholder: st
     value: 'slack',
     label: 'Slack（Block Kit）',
     placeholder: 'https://hooks.slack.com/services/...',
+  },
+  {
+    value: 'email',
+    label: '邮件通知（SMTP）',
+    placeholder: 'alice@example.com',
+  },
+  {
+    value: 'sms',
+    label: '短信通知（SMS）',
+    placeholder: '13800138000 或 +8613800138000',
   },
 ]
 
@@ -63,6 +73,17 @@ export interface ChannelTestResult {
 export interface EventType {
   value: string
   label: string
+}
+
+export interface ChannelCapabilities {
+  email_enabled: boolean
+  sms_enabled: boolean
+  sms_provider: string
+}
+
+export async function fetchChannelCapabilities(): Promise<ChannelCapabilities> {
+  const { data } = await apiClient.get<ChannelCapabilities>('/notification-channels/capabilities')
+  return data
 }
 
 export async function fetchChannels(): Promise<NotificationChannel[]> {

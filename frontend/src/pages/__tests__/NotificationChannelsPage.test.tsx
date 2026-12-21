@@ -20,6 +20,11 @@ const createMock = vi.hoisted(() => vi.fn(async () => ({})))
 vi.mock('../../api/endpoints', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/endpoints')>()),
   fetchChannels: vi.fn(async () => channels.items),
+  fetchChannelCapabilities: vi.fn(async () => ({
+    email_enabled: true,
+    sms_enabled: true,
+    sms_provider: 'webhook',
+  })),
   fetchEventTypes: vi.fn(async () => [
     { value: 'run_completed', label: '运行结束' },
     { value: 'dependency_ready', label: '前置完成、可以开工' },
