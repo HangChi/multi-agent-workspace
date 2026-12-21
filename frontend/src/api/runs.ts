@@ -259,6 +259,8 @@ export interface RunDetail {
   assignee_type: 'agent' | 'group'
   assignee_id: string
   strategy: RoutingStrategy
+  sequence?: number
+  graph_node_id?: string | null
   status: RunStatus
   current_step: number
   /** 006：第几次尝试（首次为 1） */
@@ -294,6 +296,7 @@ export interface RunSummary {
   assignee_id: string
   strategy: RoutingStrategy
   sequence: number
+  graph_node_id?: string | null
   status: RunStatus
   current_step: number
   attempt: number

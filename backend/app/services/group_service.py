@@ -18,6 +18,10 @@ from app.api.messages import raise_for_missing
 from app.models.agent import Agent
 from app.models.group import AgentGroup
 from app.models.group_member import GroupMember
+from app.orchestrator.graph_engine import (
+    ordered_unique_agent_ids,
+    validate_graph_spec,
+)
 from app.schemas.group import GroupCreate, GroupTopologyUpdate, GroupUpdate
 from app.services import agent_service
 
@@ -53,14 +57,58 @@ async def _validate_ordered_agents(
     return agents
 
 
+async def _sync_group_members(
+    db: AsyncSession, group: AgentGroup, ordered_agents: list[Agent]
+) -> None:
+    existing = list(
+        (await db.execute(select(GroupMember).where(GroupMember.group_id == group.id)))
+        .scalars()
+        .all()
+    )
+    target_ids = {a.id for a in ordered_agents}
+    retained_by_id: dict[str, GroupMember] = {}
+    for member in existing:
+        if member.agent_id not in target_ids:
+            await db.delete(member)
+        else:
+            retained_by_id[member.agent_id] = member
+
+    for idx, member in enumerate(retained_by_id.values(), start=1):
+        member.position = -idx
+    await db.flush()
+
+    for pos, agent in enumerate(ordered_agents, start=1):
+        existing_member = retained_by_id.get(agent.id)
+        if existing_member is not None:
+            existing_member.position = pos
+        else:
+            new_member = GroupMember(group_id=group.id, agent_id=agent.id, position=pos)
+            new_member.agent = agent
+            db.add(new_member)
+    await db.flush()
+
+
 async def create_group(
     db: AsyncSession, *, user_id: str, payload: GroupCreate
 ) -> AgentGroup:
-    """创建组（routing_strategy 默认 fan_out；可选单事务原子写入初始成员）。"""
+    """创建组（routing_strategy 默认 fan_out；可选单事务原子写入初始成员或 graph_spec）。"""
+    normalized_graph: dict[str, Any] | None = None
+    member_ids = list(payload.member_agent_ids or [])
+    if payload.graph_spec is not None:
+        validated_spec = validate_graph_spec(payload.graph_spec)
+        normalized_graph = validated_spec.model_dump()
+        graph_agent_ids = ordered_unique_agent_ids(validated_spec)
+        if not member_ids:
+            member_ids = graph_agent_ids
+        else:
+            for gid in graph_agent_ids:
+                if gid not in member_ids:
+                    member_ids.append(gid)
+
     initial_agents: list[Agent] = []
-    if payload.member_agent_ids:
+    if member_ids:
         initial_agents = await _validate_ordered_agents(
-            db, user_id=user_id, agent_ids=payload.member_agent_ids
+            db, user_id=user_id, agent_ids=member_ids
         )
 
     group = AgentGroup(
@@ -68,6 +116,7 @@ async def create_group(
         name=payload.name,
         description=payload.description,
         routing_strategy=payload.routing_strategy.value,
+        graph_spec=normalized_graph,
     )
     db.add(group)
     await db.flush()
@@ -133,11 +182,21 @@ async def list_groups(
 async def update_group(
     db: AsyncSession, *, group_id: str, user_id: str, payload: GroupUpdate
 ) -> AgentGroup:
-    """编辑组（归属校验）。"""
+    """编辑组（归属校验；若更新 graph_spec 则同步校验节点与成员列表）。"""
     group = await get_group(db, group_id, user_id)
     data = payload.model_dump(exclude_unset=True)
     if "routing_strategy" in data and data["routing_strategy"] is not None:
-        data["routing_strategy"] = data["routing_strategy"].value
+        data["routing_strategy"] = payload.routing_strategy.value  # type: ignore[union-attr]
+    if "graph_spec" in data:
+        if payload.graph_spec is not None:
+            validated_spec = validate_graph_spec(payload.graph_spec)
+            ordered_agents = await _validate_ordered_agents(
+                db, user_id=user_id, agent_ids=ordered_unique_agent_ids(validated_spec)
+            )
+            await _sync_group_members(db, group, ordered_agents)
+            data["graph_spec"] = validated_spec.model_dump()
+        else:
+            data["graph_spec"] = None
     for field, value in data.items():
         setattr(group, field, value)
     await db.flush()
@@ -292,6 +351,12 @@ async def replace_topology(
     )
     if payload.routing_strategy is not None:
         group.routing_strategy = payload.routing_strategy.value
+    if payload.graph_spec is not None:
+        validated_spec = validate_graph_spec(payload.graph_spec)
+        graph_ids = ordered_unique_agent_ids(validated_spec)
+        if set(graph_ids) - {a.id for a in ordered_agents}:
+            raise AppError("INVALID_INPUT", "graph_spec 节点必须包含在拓扑成员列表内")
+        group.graph_spec = validated_spec.model_dump()
 
     existing = list(
         (await db.execute(select(GroupMember).where(GroupMember.group_id == group.id)))

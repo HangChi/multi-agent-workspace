@@ -2,7 +2,38 @@ import { apiClient } from './client'
 
 // ---------- Agent 组（T038）----------
 
-export type RoutingStrategy = 'direct' | 'fan_out' | 'pipeline' | 'router' | 'map_reduce'
+export type RoutingStrategy = 'direct' | 'fan_out' | 'pipeline' | 'router' | 'map_reduce' | 'graph'
+
+export type GraphConditionKind =
+  'always' | 'contains' | 'not_contains' | 'regex' | 'llm_judge' | 'otherwise'
+
+export interface GraphEdgeCondition {
+  kind: GraphConditionKind
+  value?: string | null
+}
+
+export interface GraphNodeSpec {
+  id: string
+  agent_id: string
+  label?: string | null
+  join_mode?: 'any' | 'all'
+  max_visits?: number
+}
+
+export interface GraphEdgeDef {
+  id?: string | null
+  source: string
+  target: string
+  label?: string | null
+  condition?: GraphEdgeCondition
+}
+
+export interface WorkflowGraphSpec {
+  nodes: GraphNodeSpec[]
+  edges: GraphEdgeDef[]
+  entry_node_ids: string[]
+  max_steps: number
+}
 
 export interface GroupMember {
   agent_id: string
@@ -16,6 +47,7 @@ export interface Group {
   name: string
   description: string | null
   routing_strategy: RoutingStrategy
+  graph_spec?: WorkflowGraphSpec | null
   status: 'active' | 'archived'
   created_at: string
   updated_at: string
@@ -27,12 +59,14 @@ export interface GroupCreateRequest {
   description?: string | null
   routing_strategy?: RoutingStrategy
   member_agent_ids?: string[]
+  graph_spec?: WorkflowGraphSpec | null
 }
 
 export interface GroupTopologyUpdateRequest {
   routing_strategy?: RoutingStrategy
   member_agent_ids: string[]
   dissolve_group_id?: string | null
+  graph_spec?: WorkflowGraphSpec | null
 }
 
 export interface GroupList {

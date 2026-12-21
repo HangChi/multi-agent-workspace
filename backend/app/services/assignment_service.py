@@ -30,6 +30,7 @@ from app.models.group import AgentGroup
 from app.models.group_member import GroupMember
 from app.models.request import Request
 from app.models.run import Run
+from app.orchestrator.graph_engine import resolve_group_graph_spec
 from app.orchestrator.request_state_machine import AGENT_ASSIGNABLE_STATUSES
 from app.orchestrator.strategies import (
     NotImplementedStrategyError,
@@ -114,6 +115,8 @@ def _build_run(
     strategy: str,
     parent_run_id: str | None = None,
     sequence: int = 0,
+    graph_node_id: str | None = None,
+    result: dict | None = None,
 ) -> Run:
     """构建 Run 对象（status=queued，owner 继承自需求）。"""
     return Run(
@@ -124,6 +127,8 @@ def _build_run(
         assignee_id=assignee_id,
         strategy=strategy,
         sequence=sequence,
+        graph_node_id=graph_node_id,
+        result=result,
         status="queued",
     )
 
@@ -135,10 +140,13 @@ def _enqueue_ids(strategy: str, runs: list[Run]) -> list[str]:
     父 Run 不入队（由最后一阶段收敛），否则会像 fan_out 一样立刻"完成"。
     map_reduce 只入队全部 Map 分支（sequence == 1）：Reduce 汇聚节点（sequence == 2）
     与父 Run（sequence == 0）均留待并发屏障触发与收敛。
+    graph 只入队首批入口子节点（parent_run_id 非空），父 Run 持有状态快照不入队。
     router 只建一个父 Run，由它自己在执行时选成员，正常入队。
     """
     if strategy in ("pipeline", "map_reduce"):
         return [run.id for run in runs if run.sequence == 1]
+    if strategy == "graph":
+        return [run.id for run in runs if run.parent_run_id is not None]
     return [run.id for run in runs]
 
 
@@ -277,7 +285,38 @@ async def assign(
         )
         db.add(run)
         runs.append(run)
-    else:  # fan_out（并发）/ pipeline（顺序）：父 Run + N 个子 Run
+    elif strategy == "graph" and group is not None:
+        spec = resolve_group_graph_spec(group)
+        nodes_by_id = {n.id: n for n in spec.nodes}
+        parent = _build_run(
+            request,
+            assignee_type="group",
+            assignee_id=assignee_id,
+            strategy="graph",
+            result={
+                "strategy": "graph",
+                "graph_spec": spec.model_dump(),
+                "pending_joins": {},
+            },
+        )
+        db.add(parent)
+        await db.flush()
+        parent_run_id = parent.id
+        runs.append(parent)
+        for index, entry_id in enumerate(spec.entry_node_ids, start=1):
+            entry_node = nodes_by_id[entry_id]
+            child = _build_run(
+                request,
+                assignee_type="agent",
+                assignee_id=entry_node.agent_id,
+                strategy="graph",
+                parent_run_id=parent.id,
+                sequence=index,
+                graph_node_id=entry_node.id,
+            )
+            db.add(child)
+            runs.append(child)
+    else:  # fan_out（并发）/ pipeline（顺序）/ map_reduce：父 Run + N 个子 Run
         parent = _build_run(
             request,
             assignee_type="group",

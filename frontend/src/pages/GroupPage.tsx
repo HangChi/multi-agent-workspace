@@ -16,7 +16,9 @@ import {
   removeGroupMember,
   RoutingStrategy,
   updateGroup,
+  WorkflowGraphSpec,
 } from '../api/endpoints'
+import { GraphTopologyModal } from '../components/workflow/GraphTopologyModal'
 import { Badge } from '../components/ui/Badge'
 import { Button, IconButton } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
@@ -118,6 +120,14 @@ function MemberFlow({
           </span>
         </>
       )}
+      {strategy === 'graph' && (
+        <>
+          <Icon name="chevron-right" className="h-3 w-3 shrink-0 text-brand-500" />
+          <span className="inline-flex h-6 items-center rounded-md border border-dashed border-brand-300 px-1.5 text-micro text-brand-700 dark:text-brand-300">
+            条件图 / 循环互评
+          </span>
+        </>
+      )}
     </ol>
   )
 }
@@ -156,6 +166,12 @@ const STRATEGY_META: Record<
     desc: '前 N-1 个成员并行执行，最后 1 个成员作为汇聚节点整合全部产出',
     icon: 'layers',
   },
+  graph: {
+    label: '条件图编排',
+    short: '条件图',
+    desc: '按自定义有向边条件分支、多路汇聚与有界多轮循环评审执行',
+    icon: 'layers',
+  },
 }
 
 const STRATEGY_OPTIONS = (Object.keys(STRATEGY_META) as RoutingStrategy[]).map((value) => ({
@@ -181,6 +197,7 @@ export function GroupPage() {
   const [error, setError] = useState<string | null>(null)
   const [showForm, setShowForm] = useState(false)
   const [editing, setEditing] = useState<Group | null>(null)
+  const [graphEditing, setGraphEditing] = useState<Group | null>(null)
   const [expanded, setExpanded] = useState<string | null>(null)
   const [page, setPage] = useState(1)
   /** 组名筛选（后端 /groups 无 q 参数——只过滤当前页，文案说清范围） */
@@ -227,11 +244,17 @@ export function GroupPage() {
   })
 
   const updateMut = useMutation({
-    mutationFn: ({ id, payload }: { id: string; payload: GroupPayload }) =>
-      updateGroup(id, payload),
+    mutationFn: ({
+      id,
+      payload,
+    }: {
+      id: string
+      payload: Partial<GroupPayload> & { graph_spec?: WorkflowGraphSpec }
+    }) => updateGroup(id, payload),
     onSuccess: () => {
       invalidate()
       setEditing(null)
+      setGraphEditing(null)
       toast.success('组信息已更新')
     },
     onError: (err) => setError(extractError(err)),
@@ -465,6 +488,16 @@ export function GroupPage() {
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1">
+                    {group.routing_strategy === 'graph' && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        leftIcon="layers"
+                        onClick={() => setGraphEditing(group)}
+                      >
+                        配置图拓扑
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant={isExpanded ? 'outline' : 'secondary'}
@@ -619,6 +652,23 @@ export function GroupPage() {
             </p>
           )}
         </div>
+      )}
+
+      {graphEditing && (
+        <GraphTopologyModal
+          open
+          groupName={graphEditing.name}
+          agents={activeAgents}
+          initialSpec={graphEditing.graph_spec}
+          saving={updateMut.isPending}
+          onClose={() => setGraphEditing(null)}
+          onSave={async (spec) => {
+            await updateMut.mutateAsync({
+              id: graphEditing.id,
+              payload: { routing_strategy: 'graph', graph_spec: spec },
+            })
+          }}
+        />
       )}
     </Page>
   )

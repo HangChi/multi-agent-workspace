@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, ForeignKey, String, Text, Uuid, func
+from sqlalchemy import JSON, DateTime, Enum, ForeignKey, String, Text, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
@@ -29,11 +29,13 @@ class AgentGroup(Base):
             "pipeline",
             "router",
             "map_reduce",
+            "graph",
             name="group_routing",
         ),
         nullable=False,
         default="fan_out",
     )
+    graph_spec: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(
         Enum("active", "archived", name="group_status"),
         nullable=False,

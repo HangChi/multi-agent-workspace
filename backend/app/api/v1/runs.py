@@ -152,6 +152,7 @@ async def list_runs(
                 Run.assignee_id,
                 Run.strategy,
                 Run.sequence,
+                Run.graph_node_id,
                 Run.status,
                 Run.current_step,
                 Run.attempt,
@@ -659,6 +660,7 @@ def prepare_followup_turns(run: Any, raw_message: str) -> dict[str, Any]:
         "fan_out",
         "pipeline",
         "map_reduce",
+        "graph",
     }:
         raise _conflict("编排组汇总运行不支持直接追问，请进入具体子运行追问")
     message = raw_message.strip()

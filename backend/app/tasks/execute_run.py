@@ -38,6 +38,10 @@ from app.models.run import Run
 from app.models.step import Step
 from app.models.tool import Tool
 from app.models.user import new_uuid
+from app.orchestrator.graph_engine import (
+    advance_graph,
+    build_graph_upstream_context,
+)
 from app.orchestrator.retry_policy import (
     backoff_seconds,
     is_retryable,
@@ -921,6 +925,13 @@ async def _load_upstream_stage_artifacts(
             ordered_run_ids.append(branch_run.id)
             label_agent = f"（{agent_name}）" if agent_name else ""
             source_by_run[branch_run.id] = f"并行分支 #{idx}{label_agent}"
+    elif run.strategy == "graph" and run.sequence > 1:
+        _ctx_text, artifact_sources = await build_graph_upstream_context(db, run)
+        source_by_run = {}
+        ordered_run_ids = []
+        for up_run_id, source_title in artifact_sources:
+            ordered_run_ids.append(up_run_id)
+            source_by_run[up_run_id] = source_title
     else:
         return []
 
@@ -1229,7 +1240,7 @@ async def _execute(
                     run_id=_run_id_for_log(run),
                     agent_id=agent.id[:8],
                 )
-        elif run.strategy in ("pipeline", "map_reduce"):
+        elif run.strategy in ("pipeline", "map_reduce", "graph"):
             logger.warning(
                 "orchestrated_parent_should_not_be_queued",
                 strategy=run.strategy,
@@ -1424,6 +1435,7 @@ async def _execute(
     if run.parent_run_id and (
         (run.strategy == "pipeline" and run.sequence > 1)
         or (run.strategy == "map_reduce" and run.sequence == 2)
+        or (run.strategy == "graph" and run.sequence > 1)
     ):
         upstream_artifacts = await _load_upstream_stage_artifacts(db, run)
     upstream_input_files = [
@@ -1463,6 +1475,10 @@ async def _execute(
         map_summary = await _map_stage_outputs(db, run)
         if map_summary:
             extra_sections.append(map_summary)
+    elif run.strategy == "graph" and run.sequence > 1 and run.parent_run_id:
+        graph_summary, _ = await build_graph_upstream_context(db, run)
+        if graph_summary:
+            extra_sections.append(graph_summary)
 
     if upstream_artifacts:
         upstream_section = _build_upstream_artifacts_section(
@@ -1546,6 +1562,11 @@ async def _execute(
                 logger.exception(
                     "map_reduce_advance_failed", run_id=_run_id_for_log(run)
                 )
+        elif run.strategy == "graph" and run.parent_run_id:
+            try:
+                await advance_graph(db, run, enqueue_fn=_enqueue)
+            except Exception:
+                logger.exception("graph_advance_failed", run_id=_run_id_for_log(run))
         # 需求状态收敛：分配时置为 running，终态必须由这里推出去，否则看板永远停在
         # 「执行中」。放在 finally 里，失败/取消/超时同样收口。
         try:
@@ -1581,6 +1602,11 @@ async def _fail_outside_execute(
             await _advance_map_reduce(db, run)
         except Exception:
             logger.exception("map_reduce_advance_failed", run_id=_run_id_for_log(run))
+    elif strategy == "graph" and parent_id:
+        try:
+            await advance_graph(db, run, enqueue_fn=_enqueue)
+        except Exception:
+            logger.exception("graph_advance_failed", run_id=_run_id_for_log(run))
     try:
         if await settle_request_status(db, run.request_id):
             await db.commit()

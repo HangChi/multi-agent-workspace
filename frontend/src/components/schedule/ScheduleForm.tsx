@@ -92,6 +92,7 @@ const STRATEGY_OPTIONS = [
   { value: 'pipeline', label: '串行接力', description: '按顺序逐个执行' },
   { value: 'router', label: '路由分发', description: '由组决定交给谁' },
   { value: 'map_reduce', label: '并行汇聚', description: '并行执行后由末位成员整合结论' },
+  { value: 'graph', label: '条件图编排', description: '按组配置的有向条件边与循环回路执行' },
 ] as const
 
 /** 常用周期预设：让不会写 cron 的人也能建出一条能跑的规则。 */

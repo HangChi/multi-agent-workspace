@@ -94,6 +94,8 @@ class RunOut(BaseModel):
     assignee_type: str
     assignee_id: str
     strategy: str
+    sequence: int = 0
+    graph_node_id: str | None = None
     status: str
     current_step: int = 0
     # 006：第几次尝试（首次为 1，每次自动/手动重试 +1）
@@ -133,6 +135,7 @@ class RunSummaryOut(BaseModel):
     assignee_id: str
     strategy: str
     sequence: int = 0
+    graph_node_id: str | None = None
     status: str
     current_step: int = 0
     attempt: int = 1

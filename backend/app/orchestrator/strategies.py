@@ -12,6 +12,8 @@
 from dataclasses import dataclass
 from typing import Any
 
+from app.orchestrator.graph_engine import resolve_group_graph_spec
+
 
 class NotImplementedStrategyError(ValueError):
     """策略尚未实现。"""
@@ -28,7 +30,9 @@ class Target:
 class StrategyResolver:
     """把「策略 + 分配目标」展开为具体执行目标列表。"""
 
-    IMPLEMENTED = frozenset({"direct", "fan_out", "pipeline", "router", "map_reduce"})
+    IMPLEMENTED = frozenset(
+        {"direct", "fan_out", "pipeline", "router", "map_reduce", "graph"}
+    )
 
     @staticmethod
     def _group_members(group: Any) -> list[Target]:
@@ -76,6 +80,14 @@ class StrategyResolver:
         if strategy == "router":
             # 父 Run 自己执行（运行时选成员），不需要子目标
             return [Target(assignee_type="group", assignee_id=assignee_id)]
+
+        if strategy == "graph":
+            spec = resolve_group_graph_spec(group)
+            nodes_by_id = {n.id: n for n in spec.nodes}
+            return [
+                Target(assignee_type="agent", assignee_id=nodes_by_id[eid].agent_id)
+                for eid in spec.entry_node_ids
+            ]
 
         # fan_out / pipeline / map_reduce：展开全部可用成员
         targets = cls._group_members(group)

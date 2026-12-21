@@ -10,8 +10,21 @@
  * - `computeDefaultPositions`：按「串联链 → 控制节点 → 其余 Agent」分层的自动排版坐标。
  */
 
-import type { Agent, Group, RunSummary, WorkRequest } from '../../api/endpoints'
+import type { Agent, GraphEdgeDef, Group, RunSummary, WorkRequest } from '../../api/endpoints'
 import type { PipelineMembership, ReducerMembership } from './AgentFlowNode'
+
+export function formatGraphEdgeLabel(edge: GraphEdgeDef): string {
+  if (edge.label && edge.label.trim()) return edge.label.trim()
+  const kind = edge.condition?.kind ?? 'always'
+  const val = (edge.condition?.value ?? '').trim()
+  if (kind === 'always') return '直达'
+  if (kind === 'otherwise') return '否则'
+  if (kind === 'contains') return `包含 ${val.slice(0, 16)}`
+  if (kind === 'not_contains') return `不含 ${val.slice(0, 16)}`
+  if (kind === 'regex') return `正则 ${val.slice(0, 16)}`
+  if (kind === 'llm_judge') return '语义裁判'
+  return '条件'
+}
 
 export const POSITION_STORAGE_KEY = 'aw.workflow.dag.positions.v2'
 
@@ -282,6 +295,64 @@ export function deriveEdgeSpecs({
       r.parent_run_id != null &&
       (!runGroupById.has(r.parent_run_id) || runGroupById.get(r.parent_run_id) === cg.id)
 
+    if (cg.routing_strategy === 'graph' && cg.graph_spec && cg.graph_spec.nodes.length > 0) {
+      const nodesById = new Map(cg.graph_spec.nodes.map((n) => [n.id, n]))
+      const entryIds =
+        cg.graph_spec.entry_node_ids.length > 0
+          ? cg.graph_spec.entry_node_ids
+          : [cg.graph_spec.nodes[0].id]
+
+      for (const eid of entryIds) {
+        const entryNode = nodesById.get(eid)
+        if (!entryNode || !agentMap.has(entryNode.agent_id)) continue
+        const targetRuns = (runsByAgent.get(entryNode.agent_id) ?? []).filter(belongsToControl)
+        const active = targetRuns.some((r) => ACTIVE_RUN_STATUSES.includes(r.status))
+        const failed =
+          !active && targetRuns.some((r) => r.status === 'failed' || r.status === 'timeout')
+        const completed = !active && !failed && targetRuns.some((r) => r.status === 'completed')
+        specs.push({
+          id: `graph-entry:${cg.id}->${entryNode.id}`,
+          groupId: cg.id,
+          sourceKey: `group:${cg.id}`,
+          targetKey: `agent:${entryNode.agent_id}`,
+          targetAgentId: entryNode.agent_id,
+          label: '入口',
+          active,
+          completed,
+          failed,
+        })
+      }
+
+      cg.graph_spec.edges.forEach((edge, idx) => {
+        const srcNode = nodesById.get(edge.source)
+        const dstNode = nodesById.get(edge.target)
+        if (!srcNode || !dstNode) return
+        if (!agentMap.has(srcNode.agent_id) || !agentMap.has(dstNode.agent_id)) return
+        const targetRuns = (runsByAgent.get(dstNode.agent_id) ?? []).filter(belongsToControl)
+        const sourceRuns = (runsByAgent.get(srcNode.agent_id) ?? []).filter(belongsToControl)
+        const active = targetRuns.some((r) => ACTIVE_RUN_STATUSES.includes(r.status))
+        const failed =
+          !active && targetRuns.some((r) => r.status === 'failed' || r.status === 'timeout')
+        const completed =
+          !active &&
+          !failed &&
+          sourceRuns.some((r) => r.status === 'completed') &&
+          targetRuns.some((r) => r.status === 'completed')
+        specs.push({
+          id: `graph-edge:${cg.id}:${idx}:${edge.source}->${edge.target}`,
+          groupId: cg.id,
+          sourceKey: `agent:${srcNode.agent_id}`,
+          targetKey: `agent:${dstNode.agent_id}`,
+          targetAgentId: dstNode.agent_id,
+          label: formatGraphEdgeLabel(edge),
+          active,
+          completed,
+          failed,
+        })
+      })
+      continue
+    }
+
     if (cg.routing_strategy === 'map_reduce' && sorted.length >= 2) {
       const mappers = sorted.slice(0, -1)
       const reducer = sorted[sorted.length - 1]
@@ -398,11 +469,22 @@ export function computeDefaultPositions({
     if (placedAny) curY += 276
   }
 
-  // 2. 控制节点（并行/路由/Map-Reduce 三列菱形拓扑）
+  // 2. 控制节点（并行/路由/Map-Reduce/条件图拓扑）
   for (const cg of controlGroups) {
     const sorted = [...cg.members]
       .sort((a, b) => a.position - b.position)
       .filter((m) => agentMap.has(m.agent_id))
+
+    if (cg.routing_strategy === 'graph') {
+      map[`group:${cg.id}`] = { x: 32, y: curY }
+      const unplacedGraphMembers = sorted.filter((m) => !placedAgents.has(m.agent_id))
+      unplacedGraphMembers.forEach((m, idx) => {
+        map[`agent:${m.agent_id}`] = { x: 336 + idx * 368, y: curY }
+        placedAgents.add(m.agent_id)
+      })
+      curY += 276
+      continue
+    }
 
     if (cg.routing_strategy === 'map_reduce' && sorted.length >= 2) {
       const reducer = sorted[sorted.length - 1]

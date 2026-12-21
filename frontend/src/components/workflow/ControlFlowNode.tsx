@@ -42,11 +42,18 @@ export const ControlFlowNode = memo(function ControlFlowNode({
 }: ControlFlowNodeProps) {
   const isRouter = group.routing_strategy === 'router'
   const isMapReduce = group.routing_strategy === 'map_reduce'
+  const isGraph = group.routing_strategy === 'graph'
   const sortedMembers = [...group.members].sort((a, b) => a.position - b.position)
   const reducerMember =
     isMapReduce && sortedMembers.length >= 2 ? sortedMembers[sortedMembers.length - 1] : null
   const mapBranchCount = reducerMember ? sortedMembers.length - 1 : sortedMembers.length
-  const strategyLabel = isRouter ? '智能路由' : isMapReduce ? '并行汇聚 Map-Reduce' : '并行分发'
+  const strategyLabel = isRouter
+    ? '智能路由'
+    : isMapReduce
+      ? '并行汇聚 Map-Reduce'
+      : isGraph
+        ? '条件图 / 循环编排'
+        : '并行分发'
   const portKey = `group:${group.id}`
   const running = activeRuns.length > 0
 
@@ -107,7 +114,7 @@ export const ControlFlowNode = memo(function ControlFlowNode({
       >
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-brand-600 font-mono text-[11px] font-bold text-white">
-            {isRouter ? '◇' : isMapReduce ? '⊕' : '⑃'}
+            {isRouter ? '◇' : isMapReduce ? '⊕' : isGraph ? '⇄' : '⑃'}
           </span>
           <span className="truncate text-xs font-semibold text-ink">{group.name}</span>
         </div>
@@ -126,12 +133,20 @@ export const ControlFlowNode = memo(function ControlFlowNode({
       <div className="space-y-2 px-3 py-2.5">
         <div className="flex items-center justify-between gap-2">
           <Badge tone="brand">
-            {isRouter ? 'LLM 智能路由' : isMapReduce ? '并行汇聚 Map-Reduce' : '并行广播分发'}
+            {isRouter
+              ? 'LLM 智能路由'
+              : isMapReduce
+                ? '并行汇聚 Map-Reduce'
+                : isGraph
+                  ? '条件图 / 循环评审'
+                  : '并行广播分发'}
           </Badge>
           <span className="font-mono text-[11px] text-ink-faint">
             {isMapReduce && reducerMember
               ? `${mapBranchCount} 分发 → 1 汇聚`
-              : `${group.members.length} 条出边`}
+              : isGraph && group.graph_spec
+                ? `${group.graph_spec.nodes.length} 节点 · ${group.graph_spec.edges.length} 边`
+                : `${group.members.length} 条出边`}
           </span>
         </div>
 
@@ -140,13 +155,15 @@ export const ControlFlowNode = memo(function ControlFlowNode({
             ? isMapReduce
               ? '先从右侧 ● 拉线添加并行分支，再从分支拉线到汇聚 Agent'
               : '从右侧 ● 拉线连向多个 Agent 节点建立分支'
-            : isMapReduce
-              ? reducerMember
-                ? `${mapBranchCount} 路并行执行后，自动交由「${reducerMember.name}」汇聚整合`
-                : '已连接 1 个并行分支，继续从分支右侧 ● 拉线指定汇聚 Agent'
-              : isRouter
-                ? '按需求内容自动择优挑选 1 个下游 Agent 执行'
-                : '同时触发全部已连线的下游 Agent 并发执行'}
+            : isGraph
+              ? `按条件有向边与循环回路执行（总步数上限 ≤${group.graph_spec?.max_steps ?? 10}）`
+              : isMapReduce
+                ? reducerMember
+                  ? `${mapBranchCount} 路并行执行后，自动交由「${reducerMember.name}」汇聚整合`
+                  : '已连接 1 个并行分支，继续从分支右侧 ● 拉线指定汇聚 Agent'
+                : isRouter
+                  ? '按需求内容自动择优挑选 1 个下游 Agent 执行'
+                  : '同时触发全部已连线的下游 Agent 并发执行'}
         </p>
 
         {isSnappedTarget && (

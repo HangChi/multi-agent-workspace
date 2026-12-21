@@ -49,6 +49,12 @@ const STRATEGY_OPTIONS: {
     description: '前 N-1 个成员并行执行，最后 1 个成员汇聚整合结论',
     icon: 'layers',
   },
+  {
+    value: 'graph',
+    label: '条件图编排',
+    description: '按条件分支、并发汇聚与有界循环评审执行',
+    icon: 'layers',
+  },
 ]
 
 const STRATEGY_LABELS: Record<RoutingStrategy, string> = {
@@ -57,6 +63,7 @@ const STRATEGY_LABELS: Record<RoutingStrategy, string> = {
   pipeline: '流水线',
   router: '路由器',
   map_reduce: '并行汇聚',
+  graph: '条件图编排',
 }
 
 const PRIORITY_LABEL: Record<string, string> = {

@@ -89,7 +89,7 @@ class ScheduleTarget(BaseModel):
     type: ScheduleTargetType
     id: str = Field(min_length=1)
     strategy: str | None = Field(
-        default=None, pattern="^(direct|fan_out|pipeline|router|map_reduce)$"
+        default=None, pattern="^(direct|fan_out|pipeline|router|map_reduce|graph)$"
     )
 
 

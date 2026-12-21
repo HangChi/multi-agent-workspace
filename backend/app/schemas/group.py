@@ -8,27 +8,32 @@
 
 from datetime import datetime
 from enum import Enum
+from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app.schemas.workflow_graph import WorkflowGraphSpec
+
 
 class RoutingStrategy(str, Enum):
-    """路由策略：direct / fan_out / pipeline / router / map_reduce。"""
+    """路由策略：direct / fan_out / pipeline / router / map_reduce / graph。"""
 
     DIRECT = "direct"
     FAN_OUT = "fan_out"
     PIPELINE = "pipeline"
     ROUTER = "router"
     MAP_REDUCE = "map_reduce"
+    GRAPH = "graph"
 
 
 class GroupCreate(BaseModel):
-    """创建组请求（可选传入有序初始成员 ID，单事务原子建组）。"""
+    """创建组请求（可选传入有序初始成员 ID 或图拓扑定义，单事务原子建组）。"""
 
     name: str = Field(min_length=1, max_length=100)
     description: str | None = None
     routing_strategy: RoutingStrategy = RoutingStrategy.FAN_OUT
     member_agent_ids: list[str] | None = Field(default=None, max_length=50)
+    graph_spec: WorkflowGraphSpec | None = None
 
 
 class GroupTopologyUpdate(BaseModel):
@@ -37,6 +42,7 @@ class GroupTopologyUpdate(BaseModel):
     routing_strategy: RoutingStrategy | None = None
     member_agent_ids: list[str] = Field(min_length=1, max_length=50)
     dissolve_group_id: str | None = None
+    graph_spec: WorkflowGraphSpec | None = None
 
 
 class GroupUpdate(BaseModel):
@@ -45,6 +51,7 @@ class GroupUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     description: str | None = None
     routing_strategy: RoutingStrategy | None = None
+    graph_spec: WorkflowGraphSpec | None = None
 
 
 class GroupMemberAdd(BaseModel):
@@ -83,6 +90,7 @@ class GroupOut(BaseModel):
     name: str
     description: str | None = None
     routing_strategy: str
+    graph_spec: dict[str, Any] | None = None
     status: str
     created_at: datetime
     updated_at: datetime

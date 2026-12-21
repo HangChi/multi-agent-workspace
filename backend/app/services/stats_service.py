@@ -338,11 +338,14 @@ async def billing_report(
         else_=in_window_step_micros,
     )
 
-    # 排除零成本的编排组容器父 Run（fan_out / pipeline / map_reduce 的真实开销在子 Agent Run 上；
-    # router 直接在父 Run 上推理计费，保留统计）。避免运行次数双计以及模型明细出现 ¥0 占位行。
+    # 排除零成本的编排组容器父 Run（fan_out / pipeline / map_reduce / 零裁判费用的 graph 真实开销在子 Agent Run 上；
+    # router 与触发过 llm_judge 产生费用的 graph 父 Run 保留计费统计）。
     is_orchestration_container = and_(
         Run.assignee_type == "group",
-        Run.strategy.in_(("fan_out", "pipeline", "map_reduce")),
+        or_(
+            Run.strategy.in_(("fan_out", "pipeline", "map_reduce")),
+            and_(Run.strategy == "graph", func.coalesce(Run.cost_micros, 0) == 0),
+        ),
     )
     base_filters = [
         or_(

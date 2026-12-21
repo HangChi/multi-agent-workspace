@@ -55,6 +55,7 @@ class Run(Base):
             "pipeline",
             "router",
             "map_reduce",
+            "graph",
             name="run_strategy",
         ),
         nullable=False,
@@ -89,10 +90,12 @@ class Run(Base):
         JSON(none_as_null=True), nullable=False, default=list, server_default="[]"
     )
     current_step: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    # pipeline 策略下的阶段序号（1..N，按组内 position 顺序）；其他策略为 0
+    # pipeline 策略下的阶段序号（1..N，按组内 position 顺序）；graph 下为动态执行步序；其他策略为 0
     sequence: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
     )
+    # 037：graph 编排下记录本子运行归属的逻辑图节点 ID（循环重入时同一节点可有多条递增 sequence 的子运行）
+    graph_node_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # Assignment-time grants (router: first member selection). NULL means legacy
     # history was not recorded, not that the run had no tools. Never reset on retry.
     tool_grants_snapshot: Mapped[list[str] | None] = mapped_column(

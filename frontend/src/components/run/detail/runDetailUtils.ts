@@ -21,6 +21,7 @@ export const STRATEGY_LABEL: Record<string, string> = {
   pipeline: '串行流水线',
   router: '智能路由',
   map_reduce: '并行汇聚 (Map-Reduce)',
+  graph: '条件图编排 (Graph)',
 }
 
 export const TERMINAL_STATUSES = new Set<api.RunStatus>([
@@ -104,13 +105,16 @@ export function parseRoutingDecision(
     : null
 }
 
-/** 仅 fan_out / pipeline / map_reduce 的编排父 Run 不支持追问；单 Agent 与 router 已完成时可追问。 */
+/** 仅 fan_out / pipeline / map_reduce / graph 的编排父 Run 不支持追问；单 Agent 与 router 已完成时可追问。 */
 export function canFollowupRun(run: api.RunDetail): boolean {
   return (
     run.status === 'completed' &&
     !(
       run.assignee_type === 'group' &&
-      (run.strategy === 'fan_out' || run.strategy === 'pipeline' || run.strategy === 'map_reduce')
+      (run.strategy === 'fan_out' ||
+        run.strategy === 'pipeline' ||
+        run.strategy === 'map_reduce' ||
+        run.strategy === 'graph')
     )
   )
 }

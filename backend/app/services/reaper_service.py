@@ -103,7 +103,7 @@ async def _cascade_reaped_orchestration(
     parent_ids = {
         r.parent_run_id
         for r in reaped_runs
-        if r.parent_run_id and r.strategy in {"pipeline", "map_reduce"}
+        if r.parent_run_id and r.strategy in {"pipeline", "map_reduce", "graph"}
     }
     if not parent_ids:
         return
@@ -170,6 +170,19 @@ async def _cascade_reaped_orchestration(
             )
             parent.error = f"Map-Reduce 中断：{failed_node.error or '阶段超时被回收'}"
             transition(parent, RunStatus.FAILED)
+        elif parent.strategy == "graph":
+            for pending in siblings:
+                if pending.status == _REAPABLE_QUEUED:
+                    transition(pending, RunStatus.CANCELLED)
+            if any(s.status in ACTIVE_RUN_STATUSES for s in siblings):
+                continue
+            if parent.status == _REAPABLE_QUEUED:
+                transition(parent, RunStatus.RUNNING)
+            failed_node = next(
+                (s for s in siblings if s.status in FAILED_RUN_STATUSES), siblings[0]
+            )
+            parent.error = f"图编排中断：{failed_node.error or '节点超时被回收'}"
+            transition(parent, RunStatus.FAILED)
 
 
 async def reap_stale_runs(
@@ -206,7 +219,7 @@ async def reap_stale_runs(
     # 2) 手动重试（attempt > 1）以进入本轮排队的时间 updated_at 起算，避免隔天点重试瞬间因旧 created_at 被误杀。
     is_orchestration_parent = and_(
         Run.assignee_type == "group",
-        Run.strategy.in_(("pipeline", "map_reduce")),
+        Run.strategy.in_(("pipeline", "map_reduce", "graph")),
     )
     queued_since = case(
         (

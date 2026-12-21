@@ -74,7 +74,7 @@ async def list_groups(
 async def create_group(payload: GroupCreate, _m: MemberUser, user: CurrentUser, db: DB):
     """创建组（routing_strategy 默认 fan_out；可选原子写入初始成员）。"""
     group = await group_service.create_group(db, user_id=user.id, payload=payload)
-    if payload.member_agent_ids:
+    if payload.member_agent_ids or payload.graph_spec is not None:
         group = await group_service.get_group(db, group_id=group.id, user_id=user.id)
         members = list(group.members)
     else:
