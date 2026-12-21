@@ -86,7 +86,7 @@ export function RequestForm({ onSubmit, onCancel, submitting }: Props) {
     const oversized = picked.find((f) => f.size > MAX_ATTACHMENT_SIZE)
     if (oversized) {
       setFileError(
-        `「${oversized.name}」超过 20MB 限制（${(oversized.size / 1024 / 1024).toFixed(1)}MB）`
+        `「${oversized.name}」超过 200MB 限制（${(oversized.size / 1024 / 1024).toFixed(1)}MB）`
       )
     }
     const valid = picked.filter((f) => f.size > 0 && f.size <= MAX_ATTACHMENT_SIZE)

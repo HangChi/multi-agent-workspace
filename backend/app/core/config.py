@@ -158,10 +158,12 @@ class Settings(BaseSettings):
     # CORS
     cors_origins: str = Field(default="http://localhost:5173")
 
-    # 附件限制
+    # 附件限制（单次 POST Policy 直传默认 ≤20MB；大文件分片续传默认 ≤200MB，038）
     max_attachment_size_mb: int = 20
+    max_multipart_attachment_size_mb: int = 200
+    multipart_chunk_size_mb: int = 5
     allowed_attachment_types: str = (
-        "text/plain,text/markdown,application/pdf,application/json,"
+        "text/plain,text/markdown,application/pdf,application/json,text/csv,"
         "image/png,image/jpeg,image/gif,application/zip,application/x-tar,"
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document,"
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -174,7 +176,16 @@ class Settings(BaseSettings):
     # 镜像：只允许这里列出的 tag 被起容器（防止配置被改成任意镜像 = 绕过隔离）。
     # 逗号分隔；`SBX_IMAGE` 必须属于该集合，否则启动失败。
     sbx_image: str = "aw-sandbox-python:3.12"
-    sbx_allowed_images: str = "aw-sandbox-python:3.12"
+    sbx_allowed_images: str = "aw-sandbox-python:3.12,aw-sandbox-browser:3.12"
+    # 038 内核级强隔离与算力扩展：
+    # - sbx_seccomp_mode: builtin（默认注入高危系统调用封禁策略）| unconfined（仅排障）| JSON 文件路径
+    # - sbx_runtime: 空串（走 Docker 默认运行时）或受白名单限制的运行时名（如 gVisor 的 runsc）
+    # - sbx_gpu_enabled: 默认关闭；开启后按 sbx_gpu_devices（all 或逗号分隔 GPU ID）透传算力卡
+    sbx_seccomp_mode: str = "builtin"
+    sbx_runtime: str = ""
+    sbx_allowed_runtimes: str = "runc,runsc,sysbox-runc"
+    sbx_gpu_enabled: bool = False
+    sbx_gpu_devices: str = "all"
     # 单次执行时长上限（秒）：默认值与硬上限。请求超过硬上限直接拒绝，
     # 不允许 LLM 传个 86400 把 Worker 占住。
     sbx_timeout_default: int = 120
@@ -276,6 +287,10 @@ class Settings(BaseSettings):
     @property
     def sbx_allowed_image_list(self) -> list[str]:
         return [i.strip() for i in self.sbx_allowed_images.split(",") if i.strip()]
+
+    @property
+    def sbx_allowed_runtime_list(self) -> list[str]:
+        return [r.strip() for r in self.sbx_allowed_runtimes.split(",") if r.strip()]
 
     @property
     def egress_builtin_blacklist_list(self) -> list[str]:
@@ -392,6 +407,19 @@ class Settings(BaseSettings):
             problems.append(
                 f"SBX_ARTIFACT_MAX_FILE_MB（{self.sbx_artifact_max_file_mb}）"
                 f"不得大于 SBX_ARTIFACT_MAX_TOTAL_MB（{self.sbx_artifact_max_total_mb}）"
+            )
+        rt = self.sbx_runtime.strip()
+        if rt and rt not in self.sbx_allowed_runtime_list:
+            problems.append(
+                f"SBX_RUNTIME={rt} 不在 SBX_ALLOWED_RUNTIMES（{self.sbx_allowed_runtimes}）内"
+            )
+        if self.multipart_chunk_size_mb < 5:
+            problems.append(
+                f"MULTIPART_CHUNK_SIZE_MB（{self.multipart_chunk_size_mb}）必须 >= 5（S3 最小分片大小）"
+            )
+        if self.max_multipart_attachment_size_mb < self.max_attachment_size_mb:
+            problems.append(
+                "MAX_MULTIPART_ATTACHMENT_SIZE_MB 不得小于 MAX_ATTACHMENT_SIZE_MB"
             )
 
         if problems:

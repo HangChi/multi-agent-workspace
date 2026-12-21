@@ -26,13 +26,21 @@ from typing import Any, BinaryIO, cast
 from urllib.parse import unquote, urlparse
 
 from minio import Minio
-from minio.datatypes import PostPolicy
+from minio.datatypes import Part, PostPolicy
 from minio.error import S3Error
 
 from app.api.errors import AppError
 from app.core.config import settings
 from app.models.request import Request
-from app.schemas.request import AttachmentUploadOut
+from app.schemas.request import (
+    AttachmentMeta,
+    AttachmentPreviewOut,
+    AttachmentUploadOut,
+    MultipartPartUrlOut,
+    MultipartUploadedPartOut,
+    MultipartUploadInitOut,
+)
+from app.services.document_parser import extract_document_preview
 
 # 预签名有效期
 _PUT_EXPIRY = timedelta(minutes=15)
@@ -118,6 +126,262 @@ def validate_attachment(*, filename: str, size: int, mime_type: str) -> None:
         )
     if mime_type not in settings.allowed_attachment_type_list:
         raise AppError("INVALID_INPUT", f"不支持的文件类型: {mime_type}")
+
+
+def validate_multipart_attachment(*, filename: str, size: int, mime_type: str) -> None:
+    """分片大文件（默认 ≤200MB）大小与 MIME 白名单校验（038）。"""
+    if not filename or not filename.strip():
+        raise AppError("INVALID_INPUT", "文件名不能为空")
+    max_bytes = settings.max_multipart_attachment_size_mb * 1024 * 1024
+    if size <= 0 or size > max_bytes:
+        raise AppError(
+            "INVALID_INPUT",
+            f"分片附件大小需在 1B ~ {settings.max_multipart_attachment_size_mb}MB 之间",
+        )
+    if mime_type not in settings.allowed_attachment_type_list:
+        raise AppError("INVALID_INPUT", f"不支持的文件类型: {mime_type}")
+
+
+def assert_request_attachment_key(request_id: str, key: str) -> str:
+    """强制校验对象键归属当前需求前缀，阻断跨需求或跨前缀越权操作（038）。"""
+    cleaned = (key or "").strip()
+    expected_prefix = f"attachments/{request_id}/"
+    if not cleaned.startswith(expected_prefix) or ".." in cleaned.split("/"):
+        raise AppError("INVALID_INPUT", "非法的附件对象键（与当前需求不匹配）")
+    return cleaned
+
+
+def _presign_part_put_url(key: str, upload_id: str, part_number: int) -> str:
+    public_raw = (settings.minio_public_endpoint or "").strip()
+    internal_host, internal_secure = parse_minio_endpoint(
+        settings.minio_endpoint, settings.minio_secure
+    )
+    query_params: dict[str, str | list[str] | tuple[str]] = {
+        "uploadId": upload_id,
+        "partNumber": str(part_number),
+    }
+    if public_raw:
+        pub_host, pub_secure = parse_minio_endpoint(public_raw, settings.minio_secure)
+        if (pub_host, pub_secure) != (internal_host, internal_secure):
+            signer = _public_presign_minio_client(
+                pub_host,
+                settings.minio_access_key,
+                settings.minio_secret_key,
+                pub_secure,
+            )
+            return signer.get_presigned_url(
+                "PUT",
+                settings.minio_bucket,
+                key,
+                expires=_PUT_EXPIRY,
+                extra_query_params=query_params,
+            )
+    return _minio_client().get_presigned_url(
+        "PUT",
+        settings.minio_bucket,
+        key,
+        expires=_PUT_EXPIRY,
+        extra_query_params=query_params,
+    )
+
+
+def init_multipart_upload(
+    request_id: str,
+    *,
+    filename: str,
+    size: int,
+    mime_type: str,
+    upload_id: str | None = None,
+    key: str | None = None,
+) -> MultipartUploadInitOut:
+    """初始化或恢复大文件 S3 分片上传会话（038）。"""
+    validate_multipart_attachment(filename=filename, size=size, mime_type=mime_type)
+    _ensure_bucket()
+    client = _minio_client()
+
+    chunk_bytes = settings.multipart_chunk_size_mb * 1024 * 1024
+    total_parts = max(1, (size + chunk_bytes - 1) // chunk_bytes)
+    if total_parts > 10000:
+        raise AppError("INVALID_INPUT", "分片总数超出 S3 10000 片上限")
+
+    uploaded_by_no: dict[int, str] = {}
+    if upload_id and key:
+        resolved_key = assert_request_attachment_key(request_id, key)
+        resolved_uid = upload_id.strip()
+        try:
+            listed = client._list_parts(
+                settings.minio_bucket, resolved_key, resolved_uid
+            )
+            for part_item in getattr(listed, "parts", None) or []:
+                pno = int(part_item.part_number)
+                etag = str(part_item.etag or "").strip('"')
+                if 1 <= pno <= total_parts and etag:
+                    uploaded_by_no[pno] = etag
+        except S3Error:
+            # 旧 uploadId 已过期或被中止时回退新建会话
+            resolved_key = build_object_key(request_id, filename)
+            resolved_uid = client._create_multipart_upload(
+                settings.minio_bucket, resolved_key, {"Content-Type": mime_type}
+            )
+    else:
+        resolved_key = build_object_key(request_id, filename)
+        resolved_uid = client._create_multipart_upload(
+            settings.minio_bucket, resolved_key, {"Content-Type": mime_type}
+        )
+
+    pending_urls = [
+        MultipartPartUrlOut(
+            part_number=pno,
+            upload_url=_presign_part_put_url(resolved_key, resolved_uid, pno),
+        )
+        for pno in range(1, total_parts + 1)
+        if pno not in uploaded_by_no
+    ]
+    uploaded_out = [
+        MultipartUploadedPartOut(part_number=pno, etag=etag)
+        for pno, etag in sorted(uploaded_by_no.items())
+    ]
+    return MultipartUploadInitOut(
+        key=resolved_key,
+        upload_id=resolved_uid,
+        chunk_size_bytes=chunk_bytes,
+        total_parts=total_parts,
+        uploaded_parts=uploaded_out,
+        parts=pending_urls,
+    )
+
+
+def complete_multipart_upload(
+    request_id: str,
+    *,
+    key: str,
+    upload_id: str,
+    filename: str,
+    size: int,
+    mime_type: str,
+    parts: list[tuple[int, str]],
+) -> AttachmentMeta:
+    """完成分片合并，并在对象存储侧二次核验真实字节大小（超限立即删对象拒绝，038）。"""
+    validate_multipart_attachment(filename=filename, size=size, mime_type=mime_type)
+    resolved_key = assert_request_attachment_key(request_id, key)
+    _ensure_bucket()
+    client = _minio_client()
+
+    ordered_parts = [
+        Part(pno, etag.strip('"'))
+        for pno, etag in sorted(parts, key=lambda item: item[0])
+    ]
+    try:
+        client._complete_multipart_upload(
+            settings.minio_bucket, resolved_key, upload_id.strip(), ordered_parts
+        )
+        stat = client.stat_object(settings.minio_bucket, resolved_key)
+    except S3Error as exc:
+        raise AppError("INVALID_INPUT", f"合并分片失败：{exc.code}") from exc
+
+    actual_size = int(getattr(stat, "size", 0) or 0)
+    max_bytes = settings.max_multipart_attachment_size_mb * 1024 * 1024
+    if actual_size <= 0 or actual_size > max_bytes:
+        try:
+            client.remove_object(settings.minio_bucket, resolved_key)
+        except S3Error:
+            pass
+        raise AppError(
+            "INVALID_INPUT",
+            f"分片合并后实际大小（{actual_size} B）超出 {settings.max_multipart_attachment_size_mb}MB 上限，已拒绝并清理",
+        )
+    return AttachmentMeta(
+        key=resolved_key,
+        name=filename,
+        size=actual_size,
+        mime=mime_type,
+    )
+
+
+def abort_multipart_upload(request_id: str, *, key: str, upload_id: str) -> None:
+    """中止未完成的分片上传会话并释放孤儿分片（038）。"""
+    resolved_key = assert_request_attachment_key(request_id, key)
+    _ensure_bucket()
+    try:
+        _minio_client()._abort_multipart_upload(
+            settings.minio_bucket, resolved_key, upload_id.strip()
+        )
+    except S3Error:
+        return
+
+
+def preview_request_attachment(
+    attachments: list[dict[str, Any]], key: str, *, max_chars: int = 8000
+) -> AttachmentPreviewOut:
+    """在线提取需求附件的安全文本预览（支持 .docx / .xlsx / .pdf / 纯文本 / CSV / Markdown，038）。"""
+    att = next((item for item in attachments if item.get("key") == key), None)
+    if att is None:
+        raise AppError("NOT_FOUND", "附件不存在")
+    filename = str(att.get("name") or "attachment")
+    mime = str(att.get("mime") or "application/octet-stream")
+    declared_size = int(att.get("size") or 0)
+
+    max_read = min(
+        max(settings.max_attachment_size_mb, settings.max_multipart_attachment_size_mb)
+        * 1024
+        * 1024,
+        32 * 1024 * 1024,
+    )
+    resp: Any = None
+    try:
+        resp = _minio_client().get_object(settings.minio_bucket, key)
+        raw = resp.read(max_read + 1)
+    except S3Error as exc:
+        raise AppError("NOT_FOUND", "附件对象不存在") from exc
+    finally:
+        if resp is not None:
+            try:
+                resp.close()
+            finally:
+                resp.release_conn()
+
+    if len(raw) > max_read:
+        return AttachmentPreviewOut(
+            key=key,
+            filename=filename,
+            mime_type=mime,
+            size_bytes=declared_size,
+            content=None,
+            truncated=True,
+        )
+
+    doc_text = extract_document_preview(filename, mime, raw, max_chars=max_chars + 1)
+    if doc_text is not None:
+        truncated = len(doc_text) > max_chars
+        return AttachmentPreviewOut(
+            key=key,
+            filename=filename,
+            mime_type=mime,
+            size_bytes=declared_size or len(raw),
+            content=doc_text[:max_chars],
+            truncated=truncated,
+        )
+
+    if b"\x00" not in raw[:4096]:
+        decoded = raw.decode("utf-8", errors="replace")
+        truncated = len(decoded) > max_chars
+        return AttachmentPreviewOut(
+            key=key,
+            filename=filename,
+            mime_type=mime,
+            size_bytes=declared_size or len(raw),
+            content=decoded[:max_chars],
+            truncated=truncated,
+        )
+
+    return AttachmentPreviewOut(
+        key=key,
+        filename=filename,
+        mime_type=mime,
+        size_bytes=declared_size or len(raw),
+        content=None,
+        truncated=False,
+    )
 
 
 def build_object_key(request_id: str, filename: str) -> str:
@@ -268,6 +532,64 @@ async def presign_get_async(key: str) -> str:
 
 async def download_url_async(attachments: list[dict], key: str) -> str:
     return await asyncio.to_thread(download_url, attachments, key)
+
+
+async def init_multipart_upload_async(
+    request_id: str,
+    *,
+    filename: str,
+    size: int,
+    mime_type: str,
+    upload_id: str | None = None,
+    key: str | None = None,
+) -> MultipartUploadInitOut:
+    return await asyncio.to_thread(
+        init_multipart_upload,
+        request_id,
+        filename=filename,
+        size=size,
+        mime_type=mime_type,
+        upload_id=upload_id,
+        key=key,
+    )
+
+
+async def complete_multipart_upload_async(
+    request_id: str,
+    *,
+    key: str,
+    upload_id: str,
+    filename: str,
+    size: int,
+    mime_type: str,
+    parts: list[tuple[int, str]],
+) -> AttachmentMeta:
+    return await asyncio.to_thread(
+        complete_multipart_upload,
+        request_id,
+        key=key,
+        upload_id=upload_id,
+        filename=filename,
+        size=size,
+        mime_type=mime_type,
+        parts=parts,
+    )
+
+
+async def abort_multipart_upload_async(
+    request_id: str, *, key: str, upload_id: str
+) -> None:
+    await asyncio.to_thread(
+        abort_multipart_upload, request_id, key=key, upload_id=upload_id
+    )
+
+
+async def preview_request_attachment_async(
+    attachments: list[dict[str, Any]], key: str, *, max_chars: int = 8000
+) -> AttachmentPreviewOut:
+    return await asyncio.to_thread(
+        preview_request_attachment, attachments, key, max_chars=max_chars
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -430,7 +752,10 @@ def load_request_attachments(
     if not attachments:
         return []
 
-    max_bytes = settings.max_attachment_size_mb * 1024 * 1024
+    max_mb = max(
+        settings.max_attachment_size_mb, settings.max_multipart_attachment_size_mb
+    )
+    max_bytes = max_mb * 1024 * 1024
     resolved_names = deduplicate_input_filenames(
         [str(item.get("name") or "") for item in attachments]
     )
@@ -472,7 +797,7 @@ def load_request_attachments(
                         size=declared_size,
                         available=False,
                         data=None,
-                        error=f"附件大小超过 {settings.max_attachment_size_mb}MB 上限",
+                        error=f"附件大小超过 {max_mb}MB 上限",
                     )
                 )
             else:

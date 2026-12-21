@@ -62,6 +62,63 @@ class AttachmentListOut(BaseModel):
     attachments: list[AttachmentUploadOut]
 
 
+class MultipartUploadInitIn(BaseModel):
+    """大文件分片上传初始化或断点续传请求（038）。"""
+
+    filename: str = Field(min_length=1, max_length=255)
+    size: int = Field(ge=1)
+    mime_type: str = Field(min_length=1, max_length=100)
+    upload_id: str | None = Field(default=None, max_length=256)
+    key: str | None = Field(default=None, max_length=1024)
+
+
+class MultipartPartUrlOut(BaseModel):
+    part_number: int
+    upload_url: str
+
+
+class MultipartUploadedPartOut(BaseModel):
+    part_number: int
+    etag: str
+
+
+class MultipartUploadInitOut(BaseModel):
+    key: str
+    upload_id: str
+    chunk_size_bytes: int
+    total_parts: int
+    uploaded_parts: list[MultipartUploadedPartOut] = Field(default_factory=list)
+    parts: list[MultipartPartUrlOut]
+
+
+class MultipartCompletePartIn(BaseModel):
+    part_number: int = Field(ge=1, le=10000)
+    etag: str = Field(min_length=1, max_length=256)
+
+
+class MultipartCompleteIn(BaseModel):
+    key: str = Field(min_length=1, max_length=1024)
+    upload_id: str = Field(min_length=1, max_length=256)
+    filename: str = Field(min_length=1, max_length=255)
+    size: int = Field(ge=1)
+    mime_type: str = Field(min_length=1, max_length=100)
+    parts: list[MultipartCompletePartIn] = Field(min_length=1, max_length=10000)
+
+
+class MultipartAbortIn(BaseModel):
+    key: str = Field(min_length=1, max_length=1024)
+    upload_id: str = Field(min_length=1, max_length=256)
+
+
+class AttachmentPreviewOut(BaseModel):
+    key: str
+    filename: str
+    mime_type: str
+    size_bytes: int
+    content: str | None = None
+    truncated: bool = False
+
+
 class DependencyBrief(BaseModel):
     """详情端依赖概要的一条：前置的 id/标题/状态/是否终态。
 

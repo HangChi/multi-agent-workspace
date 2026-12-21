@@ -65,6 +65,7 @@ from app.services.artifact_service import (
     LoadedUpstreamArtifact,
     UpstreamArtifactRef,
 )
+from app.services.document_parser import extract_document_preview
 from app.services.external_invocation_service import (
     build_external_executors,
     ensure_external_snapshots,
@@ -652,12 +653,17 @@ def _build_request_prompt_and_parts(
     for att in loaded_attachments:
         if not att.available or att.data is None or remaining_budget <= 0:
             continue
-        if not _is_inline_text_attachment(att.resolved_name, att.mime):
-            continue
-        if b"\x00" in att.data[:4096]:
-            continue
-        decoded = att.data.decode("utf-8", errors="replace")
         cap = min(_INLINE_FILE_CHAR_CAP, remaining_budget)
+        decoded: str | None = None
+        if _is_inline_text_attachment(att.resolved_name, att.mime):
+            if b"\x00" not in att.data[:4096]:
+                decoded = att.data.decode("utf-8", errors="replace")
+        else:
+            decoded = extract_document_preview(
+                att.resolved_name, att.mime, att.data, max_chars=cap + 1
+            )
+        if not decoded:
+            continue
         truncated = len(decoded) > cap
         snippet = decoded[:cap]
         remaining_budget -= len(snippet)

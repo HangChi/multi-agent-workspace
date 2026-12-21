@@ -51,9 +51,11 @@ docker run --rm aw-sandbox-python:3.12; echo "exit=$?"
 # 期望：exit=2，stderr 提示 launch via worker only
 ```
 
-## 已知边界
+## 内核级强隔离与算力/浏览器扩展（038）
 
-- **不含 GPU、不含浏览器**（v1 范围外，spec「不含」已列）。
-- **不是内核级隔离**：只有命名空间 + cgroup + 资源限额。seccomp/gVisor 归 P3 加固
-  （宪法 Follow-up TODO），本镜像不做。
-- 镜像体积约 1.1GB（pandas + matplotlib 占大头）。部署时随 compose 构建，不重复拉取。
+- **内置 `seccomp` 系统调用过滤（默认开启）**：`SBX_SECCOMP_MODE=builtin` 默认为每个用户代码容器注入 [seccomp-profile.json](./seccomp-profile.json)，显式封禁 `bpf`、`ptrace`、`mount`、`kexec_load`、`unshare`、`setns`、`keyctl`、`userfaultfd`、`io_uring_*` 等 54 个高危内核提权与逃逸调用，跨 `x86_64` 与 `arm64`（含 macOS Docker Desktop Linux VM）开箱可用。
+- **gVisor 内核级隔离（可配开启）**：宿主机安装 `runsc` 并注册进 Docker `daemon.json` 后，设置 `SBX_RUNTIME=runsc`（受 `SBX_ALLOWED_RUNTIMES` 白名单校验）即可将全部用户脚本切换至用户态内核沙箱运行。
+- **GPU 算力透传（可配开启）**：宿主机具备 NVIDIA Container Toolkit 时，设置 `SBX_GPU_ENABLED=true` 与 `SBX_GPU_DEVICES=all`（或指定卡号如 `0,1`），Worker 自动向容器注入 GPU `DeviceRequest`。
+- **Headless Browser 与文档解析镜像**：
+  - 基础镜像 `aw-sandbox-python:3.12` 已预装 `openpyxl`、`pypdf`、`python-docx`；
+  - 浏览器扩展镜像 `aw-sandbox-browser:3.12`（`docker build -f deploy/sandbox/Dockerfile.browser -t aw-sandbox-browser:3.12 deploy/sandbox`）额外内置 Playwright + Headless Chromium 与中文字体，支持网页渲染截图与自动化抓取并输出到 `/workspace/output`。

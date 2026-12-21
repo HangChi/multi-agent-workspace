@@ -43,7 +43,9 @@ RUN pip install --no-cache-dir \
         matplotlib \
         requests \
         beautifulsoup4 \
-        openpyxl
+        openpyxl \
+        pypdf \
+        python-docx
 
 # 非 root 用户。UID/GID 固定：Worker 侧按数字校验，不依赖用户名解析
 # （镜像被替换后用户名可能相同而 UID 不同）。

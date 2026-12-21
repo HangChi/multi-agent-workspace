@@ -190,6 +190,79 @@ export async function requestAttachmentUpload(
   return data.attachments[0]
 }
 
+export interface MultipartInitParams {
+  filename: string
+  size: number
+  mime_type: string
+  upload_id?: string | null
+  key?: string | null
+}
+
+export interface MultipartInitResult {
+  key: string
+  upload_id: string
+  chunk_size_bytes: number
+  total_parts: number
+  uploaded_parts: { part_number: number; etag: string }[]
+  parts: { part_number: number; upload_url: string }[]
+}
+
+export async function initMultipartAttachmentUpload(
+  requestId: string,
+  payload: MultipartInitParams
+): Promise<MultipartInitResult> {
+  const { data } = await apiClient.post<MultipartInitResult>(
+    `/requests/${requestId}/attachments/multipart/init`,
+    payload
+  )
+  return data
+}
+
+export async function completeMultipartAttachmentUpload(
+  requestId: string,
+  payload: {
+    key: string
+    upload_id: string
+    filename: string
+    size: number
+    mime_type: string
+    parts: { part_number: number; etag: string }[]
+  }
+): Promise<AttachmentMeta> {
+  const { data } = await apiClient.post<AttachmentMeta>(
+    `/requests/${requestId}/attachments/multipart/complete`,
+    payload
+  )
+  return data
+}
+
+export async function abortMultipartAttachmentUpload(
+  requestId: string,
+  payload: { key: string; upload_id: string }
+): Promise<void> {
+  await apiClient.post(`/requests/${requestId}/attachments/multipart/abort`, payload)
+}
+
+export interface AttachmentTextPreview {
+  key: string
+  filename: string
+  mime_type: string
+  size_bytes: number
+  content: string | null
+  truncated: boolean
+}
+
+export async function fetchAttachmentPreview(
+  requestId: string,
+  key: string
+): Promise<AttachmentTextPreview> {
+  const { data } = await apiClient.get<AttachmentTextPreview>(
+    `/requests/${requestId}/attachments/preview`,
+    { params: { key } }
+  )
+  return data
+}
+
 /** 附件下载链接（预签名 GET URL，302 跟随后为真实下载）。 */
 export function attachmentDownloadUrl(requestId: string, key: string): string {
   return `/api/v1/requests/${requestId}/attachments/${encodeURIComponent(key)}`

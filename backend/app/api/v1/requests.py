@@ -35,9 +35,14 @@ from app.schemas.request import (
     AssignRequest,
     AttachmentListOut,
     AttachmentMeta,
+    AttachmentPreviewOut,
     DependencyBrief,
     DispatchActionOut,
     DispatchRecordOut,
+    MultipartAbortIn,
+    MultipartCompleteIn,
+    MultipartUploadInitIn,
+    MultipartUploadInitOut,
     RejectIn,
     RequestCreate,
     RequestList,
@@ -443,6 +448,122 @@ async def upload_attachment(
     await db.commit()
 
     return {"attachments": [put]}
+
+
+@router.post(
+    "/{request_id}/attachments/multipart/init",
+    response_model=MultipartUploadInitOut,
+)
+async def init_multipart_attachment(
+    request_id: ResourceId,
+    payload: MultipartUploadInitIn,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+):
+    """初始化或恢复大文件 S3 分片上传会话（038）。"""
+    await request_service.get_request(
+        db, request_id, user.id, allow_member=True, require_write=True
+    )
+    return await artifact_service.init_multipart_upload_async(
+        request_id,
+        filename=payload.filename,
+        size=payload.size,
+        mime_type=payload.mime_type,
+        upload_id=payload.upload_id,
+        key=payload.key,
+    )
+
+
+@router.post(
+    "/{request_id}/attachments/multipart/complete",
+    response_model=AttachmentMeta,
+)
+async def complete_multipart_attachment(
+    request_id: ResourceId,
+    payload: MultipartCompleteIn,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+):
+    """完成大文件分片合并、核验真实体积并写入需求附件元数据（038）。"""
+    request = await request_service.get_request(
+        db,
+        request_id,
+        user.id,
+        for_update=True,
+        allow_member=True,
+        require_write=True,
+    )
+    meta = await artifact_service.complete_multipart_upload_async(
+        request_id,
+        key=payload.key,
+        upload_id=payload.upload_id,
+        filename=payload.filename,
+        size=payload.size,
+        mime_type=payload.mime_type,
+        parts=[(p.part_number, p.etag) for p in payload.parts],
+    )
+    current = list(request.attachments or [])
+    if not any(item.get("key") == meta.key for item in current):
+        current.append(meta.model_dump())
+        request.attachments = current
+    await db.flush()
+    await db.refresh(request)
+
+    await write_audit(
+        db,
+        user_id=user.id,
+        action="attachment_upload",
+        target_type="request",
+        target_id=request_id,
+        detail={
+            "filename": meta.name,
+            "size": meta.size,
+            "key": meta.key,
+            "multipart": True,
+        },
+        strict=True,
+    )
+    await db.commit()
+    return meta
+
+
+@router.post("/{request_id}/attachments/multipart/abort", status_code=204)
+async def abort_multipart_attachment(
+    request_id: ResourceId,
+    payload: MultipartAbortIn,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+):
+    """中止未完成的大文件分片上传并清理孤儿分片（038）。"""
+    await request_service.get_request(
+        db, request_id, user.id, allow_member=True, require_write=True
+    )
+    await artifact_service.abort_multipart_upload_async(
+        request_id, key=payload.key, upload_id=payload.upload_id
+    )
+
+
+@router.get(
+    "/{request_id}/attachments/preview",
+    response_model=AttachmentPreviewOut,
+)
+async def preview_attachment(
+    request_id: ResourceId,
+    user: CurrentUser,
+    db: DB,
+    key: str = Query(min_length=1, max_length=1024),
+):
+    """在线提取需求附件的安全文本预览（支持 .docx / .xlsx / .pdf / 文本，038）。"""
+    request = await request_service.get_request(
+        db, request_id, user.id, allow_member=True
+    )
+    normalized = artifact_service.normalize_key(key)
+    return await artifact_service.preview_request_attachment_async(
+        list(request.attachments or []), normalized
+    )
 
 
 @router.get("/{request_id}/attachments/{key:path}", response_class=RedirectResponse)

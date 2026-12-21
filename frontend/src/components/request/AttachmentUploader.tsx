@@ -105,7 +105,7 @@ export function AttachmentUploader({ requestId, onUploaded }: Props) {
           {dragOver ? '松开即可上传' : '点击选择文件，或拖拽到此处（可多选）'}
         </span>
         <span className="mt-0.5 text-micro text-ink-faint">
-          单个文件不超过 20MB，多文件将依次上传
+          单个文件不超过 200MB（超过 20MB 自动启用分片断点续传）
         </span>
       </label>
 

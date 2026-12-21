@@ -64,6 +64,10 @@ from app.executors.egress_network import (
     NetworkPolicyError,
     finite_error_token,
 )
+from app.executors.seccomp_profile import (
+    build_gpu_device_requests,
+    build_security_opts,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -977,7 +981,7 @@ class SandboxRun:
             "memswap_limit": f"{self.limits.mem_mb}m",
             "pids_limit": self.limits.pids,
             "cap_drop": ["ALL"],
-            "security_opt": ["no-new-privileges"],
+            "security_opt": build_security_opts(settings.sbx_seccomp_mode),
             # init 进程负责回收僵尸子进程：脚本 fork 出孤儿时 pids 上限才不会
             # 被死进程占满
             "init": True,
@@ -993,7 +997,25 @@ class SandboxRun:
                 "MPLBACKEND": "Agg",
                 "MPLCONFIGDIR": f"{TMP_DIR}/.mpl",
             },
+            **self._runtime_and_gpu_kwargs(),
         }
+
+    @staticmethod
+    def _runtime_and_gpu_kwargs() -> dict[str, Any]:
+        extra: dict[str, Any] = {}
+        rt = settings.sbx_runtime.strip()
+        if rt:
+            if rt not in settings.sbx_allowed_runtime_list:
+                raise SandboxInfraError(
+                    f"沙箱运行时 {rt} 不在允许白名单内，拒绝启动容器"
+                )
+            extra["runtime"] = rt
+        gpu_reqs = build_gpu_device_requests(
+            settings.sbx_gpu_enabled, settings.sbx_gpu_devices
+        )
+        if gpu_reqs:
+            extra["device_requests"] = gpu_reqs
+        return extra
 
     def _create_container(self, client: docker.DockerClient) -> Any:
         try:
