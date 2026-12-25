@@ -188,6 +188,7 @@ export interface ExternalObservabilityAlert {
 }
 
 export interface ExternalObservability {
+  source?: 'redis_cluster' | 'process_local'
   counters: Record<string, number>
   last_seen: Record<string, string>
   alerts: ExternalObservabilityAlert[]

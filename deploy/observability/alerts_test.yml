@@ -78,6 +78,16 @@ tests:
         alertname: AwApiHighErrorRate
         exp_alerts: []
 
+  # 闲时极低流量防抖校准（040）：5 分钟仅 1 个请求且为 500（速率 0.0033/s < 0.05/s），不应假阳性轰炸
+  - interval: 1m
+    input_series:
+      - series: 'aw_http_requests_total{method="GET",route="/api/v1/runs",status="500"}'
+        values: '0 0 1 1 1 1 1 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: AwApiHighErrorRate
+        exp_alerts: []
+
   # ---------- AwApiSlowP95：P95 > 2s，持续 10m ----------
   - interval: 1m
     input_series:

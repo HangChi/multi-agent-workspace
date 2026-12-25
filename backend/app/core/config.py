@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     # 没装依赖却填了 DSN 时只记一条 warning，不让进程起不来 ——
     # 观测是增强能力，不该成为启动的硬前提。
     sentry_dsn: str = ""
+    frontend_sentry_dsn: str = ""
     sentry_traces_sample_rate: float = 0.0
     sentry_send_default_pii: bool = False
 

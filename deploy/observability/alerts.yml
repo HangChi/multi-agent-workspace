@@ -23,9 +23,13 @@ groups:
 
       - alert: AwApiHighErrorRate
         expr: |
-          sum(rate(aw_http_requests_total{status=~"5.."}[5m]))
-            /
-          clamp_min(sum(rate(aw_http_requests_total[5m])), 0.001) > 0.05
+          (
+            sum(rate(aw_http_requests_total{status=~"5.."}[5m]))
+              /
+            clamp_min(sum(rate(aw_http_requests_total[5m])), 0.001) > 0.05
+          )
+          and
+          sum(rate(aw_http_requests_total[5m])) >= 0.05
         for: 5m
         labels:
           severity: critical
@@ -59,9 +63,13 @@ groups:
 
       - alert: AwRunFailureRate
         expr: |
-          sum(rate(aw_run_terminal_total{status=~"failed|timeout"}[15m]))
-            /
-          clamp_min(sum(rate(aw_run_terminal_total[15m])), 0.001) > 0.3
+          (
+            sum(rate(aw_run_terminal_total{status=~"failed|timeout"}[15m]))
+              /
+            clamp_min(sum(rate(aw_run_terminal_total[15m])), 0.001) > 0.3
+          )
+          and
+          sum(rate(aw_run_terminal_total[15m])) >= 0.005
         for: 15m
         labels:
           severity: warning
@@ -71,9 +79,13 @@ groups:
 
       - alert: AwLlmErrorRate
         expr: |
-          sum(rate(aw_llm_calls_total{outcome=~"error|timeout"}[10m]))
-            /
-          clamp_min(sum(rate(aw_llm_calls_total[10m])), 0.001) > 0.2
+          (
+            sum(rate(aw_llm_calls_total{outcome=~"error|timeout"}[10m]))
+              /
+            clamp_min(sum(rate(aw_llm_calls_total[10m])), 0.001) > 0.2
+          )
+          and
+          sum(rate(aw_llm_calls_total[10m])) >= 0.01
         for: 10m
         labels:
           severity: critical

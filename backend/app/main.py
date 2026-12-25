@@ -139,6 +139,17 @@ def create_app() -> FastAPI:
         """存活检查（liveness）：进程能响应即可，供容器重启判定。"""
         return {"status": "ok", "app": settings.app_name}
 
+    @app.get("/api/v1/client-config")
+    async def client_config() -> dict:
+        """前端运行时公开配置（040：下发可选浏览器侧 Sentry DSN 与脱敏采样策略，不含任何服务端私钥）。"""
+        return {
+            "sentry_dsn": settings.frontend_sentry_dsn.strip(),
+            "environment": settings.app_env,
+            "release": __version__,
+            "traces_sample_rate": settings.sentry_traces_sample_rate,
+            "send_default_pii": settings.sentry_send_default_pii,
+        }
+
     @app.get("/api/v1/health/ready")
     async def readiness() -> JSONResponse:
         """就绪检查（readiness）：DB + Redis 均可达才算就绪。

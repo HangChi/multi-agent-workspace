@@ -601,11 +601,13 @@ export function AdminPage() {
               <div className="min-w-0 flex-1">
                 <h2 className="text-sm font-semibold text-ink">外部 MCP 运行指标</h2>
                 <p className="mt-1 text-xs text-ink-muted">
-                  当前 API 进程的诊断计数器（告警窗口 60 分钟）：认证失败、策略拒绝、验证漂移、
+                  外部 MCP 诊断计数器（告警窗口 60 分钟）：认证失败、策略拒绝、验证漂移、
                   目标地址变更、结果截断、审计缺口。
                   <span className="text-ink-faint">
                     {' '}
-                    多 worker 部署时每个进程各持一份计数，需要全局口径请查看 Prometheus。
+                    {observability?.source === 'process_local'
+                      ? '当前 Redis 不可达，已回退至进程本地计数。'
+                      : '已通过 Redis 跨所有 Celery Worker 与 API 进程全局实时聚合。'}
                   </span>
                 </p>
               </div>

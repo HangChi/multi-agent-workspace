@@ -13,6 +13,7 @@ import { AppRouter } from './router'
 import { useAuthStore } from './stores/authStore'
 import { useBoardStore } from './stores/boardStore'
 import { useThemeSync } from './stores/themeStore'
+import { initFrontendSentry, setFrontendSentryUser } from './utils/sentry'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -71,10 +72,12 @@ export default function App() {
   // 而 init 内部要打 /auth/me（401 后还要消耗 refresh token）。
   useEffect(() => {
     void useAuthStore.getState().init()
+    void initFrontendSentry()
   }, [])
 
   // 退出登录或切换账号时清空内存查询缓存与看板本地映射，杜绝跨用户数据残留泄漏
   useEffect(() => {
+    setFrontendSentryUser(userId)
     if (prevUserIdRef.current !== undefined && prevUserIdRef.current !== userId) {
       queryClient.clear()
       useBoardStore.getState().reset()

@@ -35,6 +35,7 @@ import {
   shouldAttemptReload,
   writeReloadFlag,
 } from '../../utils/chunkReload'
+import { captureFrontendException } from '../../utils/sentry'
 import { cn } from './cn'
 
 interface ErrorBoundaryProps {
@@ -71,6 +72,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     // 先落日志：即使 onError 自己抛错，也至少留下原始堆栈
     console.error('[ErrorBoundary] 渲染异常', error, info.componentStack)
     this.props.onError?.(error, info)
+    void captureFrontendException(error, {
+      componentStack: info.componentStack ?? '',
+      boundaryVariant: this.props.variant ?? 'section',
+    })
 
     // 懒加载 chunk 失效（发版后旧文件名 404）：自动刷新一次即可拿到新版本。
     // 冷却判断防止刷新后仍失败时无限 reload —— 那会变成白屏闪烁。
