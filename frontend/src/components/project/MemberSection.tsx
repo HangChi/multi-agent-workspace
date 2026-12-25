@@ -1,12 +1,5 @@
-/** 项目成员区（010 T018）：项目管理页里的「谁在这个项目里」。
- *
- * 两级 UI（与后端三级谓词对应）：
- * - owner：成员列表 + 添加器（users/options 数据源）+ 移除按钮；
- * - 成员：只读列表（可见性是成员级，管理才是 owner 级）；
- * - 陌生人：根本看不到这个项目（后端 404，前端无入口）。
- *
- * 「我的/共享的」由父页面用 owner_id 判定，不在这里重复判断——
- * 一个项目只有一个归属真相。
+/**
+ * 项目成员区（010 + 019 + 039）：成员列表、协管员（maintainer）与细粒度协作权限管理。
  */
 
 import { useState } from 'react'
@@ -18,7 +11,9 @@ import {
   fetchProjectMembers,
   fetchUserOptions,
   removeProjectMember,
+  updateProjectMember,
 } from '../../api/endpoints'
+import type { AssignableProjectRole, ProjectMemberPermissions } from '../../api/endpoints'
 import { Badge } from '../ui/Badge'
 import { Button, IconButton } from '../ui/Button'
 import { ErrorBanner } from '../ui/ErrorBanner'
@@ -34,6 +29,13 @@ interface Props {
   ownerId: string
 }
 
+const PERM_LABELS: { key: keyof ProjectMemberPermissions; label: string }[] = [
+  { key: 'can_dispatch_requests', label: '代派需求' },
+  { key: 'can_manage_context', label: '维护知识库' },
+  { key: 'can_move_requests', label: '移动归属' },
+  { key: 'can_manage_members', label: '管理成员' },
+]
+
 export function MemberSection({ projectId, ownerId }: Props) {
   const qc = useQueryClient()
   const toast = useToast()
@@ -41,8 +43,8 @@ export function MemberSection({ projectId, ownerId }: Props) {
   const isOwner = user?.id === ownerId
   const [error, setError] = useState<string | null>(null)
   const [picked, setPicked] = useState('')
-  // 019：新成员的项目内角色（默认读写；只读用于「只要能看」的协作方）
-  const [pickedRole, setPickedRole] = useState<'editor' | 'viewer'>('editor')
+  const [pickedRole, setPickedRole] = useState<AssignableProjectRole>('editor')
+  const [expandedPermUserId, setExpandedPermUserId] = useState<string | null>(null)
 
   const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['projectMembers', projectId],
@@ -50,11 +52,14 @@ export function MemberSection({ projectId, ownerId }: Props) {
   })
   const members = data?.items ?? []
 
-  // 添加器候选：在职用户（复用分派选人的同一数据源），排除已在项目里的
+  const myRow = members.find((m) => m.user_id === user?.id)
+  const canManageMembers =
+    isOwner || myRow?.role === 'maintainer' || Boolean(myRow?.permissions?.can_manage_members)
+
   const { data: users } = useQuery({
     queryKey: ['users', 'options'],
     queryFn: fetchUserOptions,
-    enabled: isOwner,
+    enabled: canManageMembers,
   })
   const inProject = new Set(members.map((m) => m.user_id))
   const candidates = (users?.items ?? []).filter((u) => !inProject.has(u.id))
@@ -70,8 +75,33 @@ export function MemberSection({ projectId, ownerId }: Props) {
       invalidate()
       setPicked('')
       toast.success(
-        pickedRole === 'viewer' ? '已添加只读成员，对方会收到通知' : '已添加成员，对方会收到通知'
+        pickedRole === 'viewer'
+          ? '已添加只读成员，对方会收到通知'
+          : pickedRole === 'maintainer'
+            ? '已添加项目协管员，对方会收到通知'
+            : '已添加成员，对方会收到通知'
       )
+    },
+    onError: (err) => setError(extractError(err)),
+  })
+
+  const updateMut = useMutation({
+    mutationFn: ({
+      userId,
+      role,
+      permissions,
+    }: {
+      userId: string
+      role?: AssignableProjectRole
+      permissions?: Record<string, boolean>
+    }) =>
+      updateProjectMember(projectId, userId, {
+        ...(role ? { role } : {}),
+        ...(permissions ? { permissions } : {}),
+      }),
+    onSuccess: () => {
+      invalidate()
+      toast.success('成员权限已更新')
     },
     onError: (err) => setError(extractError(err)),
   })
@@ -107,38 +137,110 @@ export function MemberSection({ projectId, ownerId }: Props) {
         </p>
       ) : (
         <ul className="space-y-1.5">
-          {members.map((m) => (
-            <li
-              key={m.user_id}
-              className="flex items-center gap-2 rounded-lg border border-line bg-surface px-2.5 py-2"
-            >
-              <Icon name="user" className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
-              <span className="min-w-0 flex-1 truncate text-ui text-ink-soft">
-                {m.user_email ?? m.user_id}
-              </span>
-              {m.is_owner ? (
-                <Badge tone="brand">创建者</Badge>
-              ) : (
-                <Badge tone={m.role === 'viewer' ? 'slate' : 'sky'}>
-                  {m.role === 'viewer' ? '只读' : '可编辑'}
-                </Badge>
-              )}
-              {!m.is_owner && isOwner && (
-                <IconButton
-                  icon="x"
-                  label={`移除成员 ${m.user_email ?? m.user_id}`}
-                  size="xs"
-                  variant="danger"
-                  onClick={() => removeMut.mutate(m.user_id)}
-                />
-              )}
-            </li>
-          ))}
+          {members.map((m) => {
+            const label = m.user_email ?? m.user_id
+            const canModifyTarget =
+              !m.is_owner &&
+              (isOwner ||
+                (canManageMembers && m.role !== 'maintainer' && !m.permissions?.can_manage_members))
+            const showPermPanel =
+              isOwner && !m.is_owner && m.role !== 'viewer' && expandedPermUserId === m.user_id
+
+            return (
+              <li key={m.user_id} className="rounded-lg border border-line bg-surface px-2.5 py-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Icon name="user" className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
+                  <span className="min-w-0 flex-1 truncate text-ui text-ink-soft">{label}</span>
+                  {m.is_owner ? (
+                    <Badge tone="brand">创建者</Badge>
+                  ) : m.role === 'maintainer' ? (
+                    <Badge tone="amber">协管员</Badge>
+                  ) : (
+                    <Badge tone={m.role === 'viewer' ? 'slate' : 'sky'}>
+                      {m.role === 'viewer' ? '只读' : '可编辑'}
+                    </Badge>
+                  )}
+
+                  {!m.is_owner && canModifyTarget && (
+                    <Select
+                      value={m.role === 'viewer' || m.role === 'maintainer' ? m.role : 'editor'}
+                      onChange={(e) =>
+                        updateMut.mutate({
+                          userId: m.user_id,
+                          role: e.target.value as AssignableProjectRole,
+                        })
+                      }
+                      controlSize="sm"
+                      aria-label={`调整 ${label} 的角色`}
+                      wrapperClassName="w-28"
+                    >
+                      {isOwner && <option value="maintainer">项目协管</option>}
+                      <option value="editor">读写成员</option>
+                      <option value="viewer">仅查看</option>
+                    </Select>
+                  )}
+
+                  {isOwner && !m.is_owner && m.role !== 'viewer' && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() =>
+                        setExpandedPermUserId((prev) => (prev === m.user_id ? null : m.user_id))
+                      }
+                    >
+                      细粒度权限
+                    </Button>
+                  )}
+
+                  {canModifyTarget && (
+                    <IconButton
+                      icon="x"
+                      label={`移除成员 ${label}`}
+                      size="xs"
+                      variant="danger"
+                      onClick={() => removeMut.mutate(m.user_id)}
+                    />
+                  )}
+                </div>
+
+                {showPermPanel && (
+                  <div className="mt-2 flex flex-wrap items-center gap-3 border-t border-line-subtle pt-2 text-xs text-ink-soft">
+                    {PERM_LABELS.map((item) => {
+                      const checked = Boolean(m.permissions?.[item.key])
+                      return (
+                        <label
+                          key={item.key}
+                          className="inline-flex cursor-pointer items-center gap-1.5"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              const nextPerms: Record<string, boolean> = {
+                                can_manage_members: Boolean(m.permissions?.can_manage_members),
+                                can_dispatch_requests: Boolean(
+                                  m.permissions?.can_dispatch_requests
+                                ),
+                                can_manage_context: Boolean(m.permissions?.can_manage_context),
+                                can_move_requests: Boolean(m.permissions?.can_move_requests),
+                                [item.key]: e.target.checked,
+                              }
+                              updateMut.mutate({ userId: m.user_id, permissions: nextPerms })
+                            }}
+                          />
+                          <span>{item.label}</span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                )}
+              </li>
+            )
+          })}
         </ul>
       )}
 
-      {/* 添加器：仅 owner 可见（成员管理是 owner 特权） */}
-      {isOwner && (
+      {canManageMembers && (
         <div className="flex items-center gap-2">
           <Select
             value={picked}
@@ -156,11 +258,12 @@ export function MemberSection({ projectId, ownerId }: Props) {
           </Select>
           <Select
             value={pickedRole}
-            onChange={(e) => setPickedRole(e.target.value as 'editor' | 'viewer')}
+            onChange={(e) => setPickedRole(e.target.value as AssignableProjectRole)}
             controlSize="sm"
             aria-label="新成员的角色"
             wrapperClassName="w-28"
           >
+            {isOwner && <option value="maintainer">协管员</option>}
             <option value="editor">可编辑</option>
             <option value="viewer">只读</option>
           </Select>
@@ -176,7 +279,7 @@ export function MemberSection({ projectId, ownerId }: Props) {
         </div>
       )}
 
-      {!isOwner && (
+      {!canManageMembers && (
         <p className="text-xs text-ink-faint">
           {user?.id && members.some((m) => m.user_id === user.id && m.role === 'viewer')
             ? '你在该项目是只读成员：可以查看项目与需求，不能修改或分配。'

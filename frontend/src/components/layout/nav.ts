@@ -106,9 +106,10 @@ export const SETTINGS_NAV: NavItem[] = [
     label: '组织架构',
     shortLabel: '组织',
     icon: 'users',
-    adminOnly: true,
+    memberOnly: true,
     section: 'governance',
-    description: '维护部门树、人员归属与需求分派范围',
+    description: '查看部门树、部门负责人自治与跨部门派单审批',
+    adminDescription: '维护部门树、负责人、治理模式、人员归属与跨部门派单审批',
   },
   {
     to: '/settings/admin',

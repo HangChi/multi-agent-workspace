@@ -291,6 +291,10 @@ export function BoardPage() {
         expected_output: values.expected_output || null,
         priority: values.priority,
         project_id: values.project_id,
+        ...(values.estimated_hours !== undefined
+          ? { estimated_hours: values.estimated_hours }
+          : {}),
+        ...(values.due_at !== undefined ? { due_at: values.due_at } : {}),
       })
       const files = values.files ?? []
       const failedFiles: string[] = []

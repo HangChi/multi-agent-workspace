@@ -79,6 +79,10 @@ export interface WorkRequest {
   /** 009：未完成前置的数量与标题（列表端聚合带回，卡片徽章 hover 用）。 */
   unmet_count?: number
   unmet_titles?: string[] | null
+  /** 039：工期估算与排期时间线 */
+  estimated_hours?: number | null
+  planned_start_at?: string | null
+  due_at?: string | null
   created_at: string
   updated_at: string
 }
@@ -90,6 +94,10 @@ export interface RequestCreateRequest {
   priority?: RequestPriority
   /** 008：业务归属（可空 = 不归类）。 */
   project_id?: string | null
+  /** 039：工期估算与排期时间线 */
+  estimated_hours?: number | null
+  planned_start_at?: string | null
+  due_at?: string | null
 }
 
 export interface RequestList {
@@ -97,10 +105,11 @@ export interface RequestList {
   total: number
 }
 
-/** 007：分派类动作的统一响应（accept/reject/dispatch-to-user）。 */
+/** 007 + 039：分派类动作的统一响应（accept/reject/dispatch-to-user/pending_approval）。 */
 export interface DispatchActionResult {
   request_id: string
-  status: RequestStatus
+  status: RequestStatus | 'pending_approval'
+  approval_id?: string | null
 }
 
 export interface AttachmentUploadParams {
@@ -142,6 +151,9 @@ export async function updateRequest(
     /** 021：前置全部终态后自动交给 auto_agent_id 执行 */
     auto_start?: boolean
     auto_agent_id?: string | null
+    estimated_hours?: number | null
+    planned_start_at?: string | null
+    due_at?: string | null
   }
 ): Promise<WorkRequest> {
   const { data } = await apiClient.patch<WorkRequest>(`/requests/${id}`, payload)
@@ -296,5 +308,47 @@ export interface DependencyGraph {
 /** 下游依赖图谱：谁依赖这条需求、谁又依赖它们（021）。 */
 export async function fetchDependencyGraph(id: string): Promise<DependencyGraph> {
   const { data } = await apiClient.get<DependencyGraph>(`/requests/${id}/dependency-graph`)
+  return data
+}
+
+// ---------- 安全批量启动（039）----------
+
+export interface BatchStartParams {
+  request_ids: string[]
+  assignee_type: 'agent' | 'group'
+  assignee_id: string
+  strategy?: string | null
+  dry_run?: boolean
+  strict_budget?: boolean
+}
+
+export interface BatchStartSkippedItem {
+  request_id: string
+  title: string | null
+  reason: string
+  detail: string
+}
+
+export interface BatchStartStartedItem {
+  request_id: string
+  title: string
+  run_id: string | null
+  estimated_cost_cap_cents: number
+}
+
+export interface BatchStartResult {
+  dry_run: boolean
+  ready_count: number
+  skipped_count: number
+  started_count: number
+  estimated_total_cost_cap_cents: number
+  available_budget_cents: number
+  within_budget: boolean
+  ready_items: BatchStartStartedItem[]
+  skipped_items: BatchStartSkippedItem[]
+}
+
+export async function batchStartRequests(payload: BatchStartParams): Promise<BatchStartResult> {
+  const { data } = await apiClient.post<BatchStartResult>('/requests/batch-start', payload)
   return data
 }

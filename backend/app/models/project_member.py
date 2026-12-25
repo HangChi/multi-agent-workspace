@@ -15,11 +15,12 @@
 
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, func
+from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Index, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
 
+ROLE_MAINTAINER = "maintainer"
 ROLE_EDITOR = "editor"
 ROLE_VIEWER = "viewer"
 
@@ -41,12 +42,19 @@ class ProjectMember(Base):
     role: Mapped[str] = mapped_column(
         String(20), nullable=False, default=ROLE_EDITOR, server_default=ROLE_EDITOR
     )
+    # 039：细粒度协作权限覆盖（如 can_manage_members / can_dispatch_requests / can_manage_context / can_move_requests）
+    permissions: Mapped[dict] = mapped_column(
+        JSON, nullable=False, default=dict, server_default="{}"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
     __table_args__ = (
-        CheckConstraint("role IN ('editor', 'viewer')", name="ck_project_members_role"),
+        CheckConstraint(
+            "role IN ('maintainer', 'editor', 'viewer')",
+            name="ck_project_members_role",
+        ),
         # 「我是哪些项目的成员」反查——relevant 口径的热路径
         # （GET /projects?scope=relevant 与需求列表半连接都走它）。
         Index("ix_project_members_user_id", "user_id"),

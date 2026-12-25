@@ -177,3 +177,50 @@ def _critical_path(node_ids: list[str], edges: list[tuple[str, str]]) -> list[st
         cursor = prev.get(cursor)
     path.reverse()
     return path if len(path) > 1 else []
+
+
+def weighted_critical_path(
+    node_ids: list[str],
+    edges: list[tuple[str, str]],
+    weights: dict[str, float],
+) -> tuple[list[str], float]:
+    """按工时加权的最长关键路径（039）。
+
+    返回 `(critical_path_node_ids, total_critical_hours)`。
+    当图中仅有独立节点时，返回工时最长的单节点及其工时；成环时返回 `([], 0.0)`。
+    """
+    if not node_ids:
+        return [], 0.0
+    order, has_cycle = _topological_order(node_ids, edges)
+    if has_cycle:
+        return [], 0.0
+
+    successors: dict[str, list[str]] = defaultdict(list)
+    for dependent_id, dependency_id in edges:
+        if dependent_id != dependency_id:
+            successors[dependency_id].append(dependent_id)
+
+    def _w(nid: str) -> float:
+        return max(0.0, float(weights.get(nid, 0.0)))
+
+    finish = {nid: _w(nid) for nid in node_ids}
+    hops = {nid: 1 for nid in node_ids}
+    prev: dict[str, str | None] = {nid: None for nid in node_ids}
+
+    for nid in order:
+        for nxt in successors.get(nid, []):
+            cand_finish = finish[nid] + _w(nxt)
+            cand_hops = hops[nid] + 1
+            if (cand_finish, cand_hops) > (finish[nxt], hops[nxt]):
+                finish[nxt] = cand_finish
+                hops[nxt] = cand_hops
+                prev[nxt] = nid
+
+    end = max(node_ids, key=lambda n: (finish[n], hops[n]))
+    path: list[str] = []
+    cursor: str | None = end
+    while cursor is not None:
+        path.append(cursor)
+        cursor = prev.get(cursor)
+    path.reverse()
+    return path, round(finish[end], 2)

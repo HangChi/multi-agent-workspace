@@ -43,14 +43,33 @@ async def _load_request_locked(db: AsyncSession, request_id: str) -> Request:
 
 
 def _check_access(request: Request, actor_id: str) -> None:
-    """资源访问权：创建者或当前接收人。其他人一律 404（不暴露存在性）。
-
-    R1：谓词本体收在 `request_service.is_participant`，这里只负责把
-    False 翻译成 404。此前两处各写一遍 `owner_id != x and assignee_id != x`，
-    加新放行分支时必然漏改一处。
-    """
+    """资源访问权：创建者或当前接收人。其他人一律 404（不暴露存在性）。"""
     if not request_service.is_participant(request, actor_id):
         raise_for_missing("request")
+
+
+async def _check_dispatch_access(
+    db: AsyncSession,
+    request: Request,
+    actor_id: str,
+    *,
+    allow_project_delegation: bool = False,
+) -> None:
+    """资源访问权：创建者、当前接收人，或拥有项目 `can_dispatch_requests` 权限的项目协管成员（039）。"""
+    if request_service.is_participant(request, actor_id):
+        return
+    if allow_project_delegation and request.project_id:
+        from app.services import project_member_service
+
+        if await project_member_service.is_participant(
+            db, request.project_id, actor_id
+        ):
+            if await project_member_service.has_project_permission(
+                db, request.project_id, actor_id, "can_dispatch_requests"
+            ):
+                return
+            raise AppError("FORBIDDEN", "你在该项目中无代为分派他人需求的权限")
+    _check_access(request, actor_id)
 
 
 async def _load_active_user(db: AsyncSession, user_id: str) -> User:
@@ -150,20 +169,21 @@ async def dispatch_request(
     actor_id: str,
     target_user_id: str,
     note: str | None = None,
+    bypass_cross_approval: bool = False,
 ) -> Request:
     """把需求分派/转交给一名在职员工（责任转交，不触发执行）。
 
     - 首次分派（created → pending）与转交（pending|accepted → pending）
       走同一入口，由「当前有无 assignee」区分，历史里 action 不同；
     - 自派允许（单人闭环）；转交时旧接收人收到转交通知；
-    - 执行中及终态需求 → 409（FR-005）。
+    - 执行中及终态需求 → 409（FR-005）；
+    - 039：目标部门开启 `isolated` 拦截外部指派（403）；开启 `cross_approval`
+      且非内部管辖指派时生成待审批单，设置 `request._pending_approval_id`。
     """
     request = await _load_request_locked(db, request_id)
-    _check_access(request, actor_id)
+    request._pending_approval_id = None  # type: ignore[attr-defined]
+    await _check_dispatch_access(db, request, actor_id, allow_project_delegation=True)
 
-    # 配额门（契约 §3 判定顺序第 3 项）：成本恒记 owner（R-03）——owner 额度
-    # 耗尽时分派即拒，把错误暴露在「派人」这一刻，而不是让接收人 accept 后
-    # 才在拖给 agent 时撞 429。user 分派不建 Run，此门是前置闸而非计费点。
     from app.services.quota_service import assert_user_quota
 
     await assert_user_quota(db, request.owner_id)
@@ -173,13 +193,26 @@ async def dispatch_request(
 
     target = await _load_active_user(db, target_user_id)
 
-    # 020：组织范围门禁——「别让隔壁部门把活派过来」。
-    # 放在目标存在性之后（404 先于 403，不暴露「这个人存不存在」之外的判断），
-    # 放在状态迁移之前（失败不留任何副作用）。
     from app.services import org_service
 
     if not await org_service.can_assign_to(db, actor_id, target_user_id):
         raise AppError("FORBIDDEN", "你的部门无权把需求指派给该用户")
+
+    if not bypass_cross_approval:
+        policy, gov_dept = await org_service.check_incoming_department_policy(
+            db, actor_id=actor_id, target=target
+        )
+        if policy == "cross_approval" and gov_dept is not None:
+            approval = await org_service.create_dispatch_approval(
+                db,
+                request=request,
+                requester_id=actor_id,
+                target_user_id=target.id,
+                target_dept=gov_dept,
+                note=note,
+            )
+            request._pending_approval_id = approval.id  # type: ignore[attr-defined]
+            return request
 
     action = "reassign" if request.assignee_id else "dispatch"
     previous_assignee = request.assignee_id
@@ -240,7 +273,7 @@ async def accept_request(
     经手链失真（contracts §4）。owner 需要推进时可直接拖给 agent（3b）或退回。
     """
     request = await _load_request_locked(db, request_id)
-    _check_access(request, actor_id)
+    await _check_dispatch_access(db, request, actor_id)
 
     if request.assignee_id is None:
         raise AppError("CONFLICT", "需求尚未分派，无需接收")
@@ -289,7 +322,7 @@ async def reject_request(
     「回哪一环」会歧义（research R-04）。
     """
     request = await _load_request_locked(db, request_id)
-    _check_access(request, actor_id)
+    await _check_dispatch_access(db, request, actor_id, allow_project_delegation=True)
 
     if request.status not in (
         RequestStatus.PENDING.value,

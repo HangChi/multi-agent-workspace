@@ -36,6 +36,8 @@ from app.schemas.request import (
     AttachmentListOut,
     AttachmentMeta,
     AttachmentPreviewOut,
+    BatchStartIn,
+    BatchStartOut,
     DependencyBrief,
     DispatchActionOut,
     DispatchRecordOut,
@@ -55,6 +57,7 @@ from app.services import (
     dependency_graph_service,
     dependency_service,
     dispatch_service,
+    project_schedule_service,
     request_comment_service,
     request_service,
 )
@@ -172,6 +175,24 @@ async def create_request(
     )
     await db.commit()
     return RequestOut.model_validate(request)
+
+
+@router.post("/batch-start", response_model=BatchStartOut)
+async def batch_start_requests(
+    payload: BatchStartIn,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+):
+    """带依赖过滤与配额预检的安全批量启动（039：支持 dry_run 预检与拓扑序原子入队）。"""
+    result, dispatches = await project_schedule_service.batch_start_requests(
+        db, user_id=user.id, payload=payload
+    )
+    if not payload.dry_run and dispatches:
+        await db.commit()
+        for runs, eff_strategy in dispatches:
+            await assignment_service.dispatch_assigned(runs, strategy=eff_strategy)
+    return result
 
 
 @router.patch("/{request_id}", response_model=RequestOut)
@@ -615,8 +636,6 @@ async def assign_request(
       404 目标不存在/无权限；429 需求 owner 配额超限（007 改记 owner）
     """
     if payload.assignee_type.value == "user":
-        # 员工落点：责任转交（dispatch_service：行级锁 + 配额门 + 状态机 +
-        # 历史 + 通知）。判定顺序见 contracts §3。
         request = await dispatch_service.dispatch_request(
             db,
             request_id=request_id,
@@ -624,6 +643,7 @@ async def assign_request(
             target_user_id=payload.assignee_id,
             note=payload.note,
         )
+        pending_approval_id = getattr(request, "_pending_approval_id", None)
         await write_audit(
             db,
             user_id=user.id,
@@ -631,14 +651,23 @@ async def assign_request(
             target_type="request",
             target_id=request_id,
             detail={
-                # dispatch/reassign 的区分由 service 按「当前有无接收人」判定，
-                # 精确动作在 request_dispatches 历史表；审计这里记落点与留言。
                 "to_assignee_id": payload.assignee_id,
                 "note": payload.note,
+                **(
+                    {"pending_approval_id": pending_approval_id}
+                    if pending_approval_id
+                    else {}
+                ),
             },
             strict=True,
         )
         await db.commit()
+        if pending_approval_id:
+            return DispatchActionOut(
+                request_id=request.id,
+                status="pending_approval",
+                approval_id=pending_approval_id,
+            )
         await _publish_request_event(
             request.id,
             {

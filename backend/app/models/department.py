@@ -24,6 +24,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
     func,
@@ -38,6 +39,10 @@ from app.models.user import new_uuid
 SCOPE_ALL = "all"
 SCOPE_SUBTREE = "subtree"
 SCOPE_SELF = "self"
+
+ISOLATION_OPEN = "open"
+ISOLATION_CROSS_APPROVAL = "cross_approval"
+ISOLATION_ISOLATED = "isolated"
 
 
 class Department(Base):
@@ -65,6 +70,16 @@ class Department(Base):
     invite_quota: Mapped[int | None] = mapped_column(nullable=True)
     # 034：部门月度成本预算上限（人民币分，覆盖本部门及子部门成员用量；NULL = 不限）
     monthly_budget_cents: Mapped[int | None] = mapped_column(nullable=True)
+    # 039：部门负责人与部门治理模式（open 开放协同 / cross_approval 跨部门派单需负责人审批 / isolated 严格部门隔离）
+    manager_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    isolation_mode: Mapped[str] = mapped_column(
+        String(24),
+        nullable=False,
+        default=ISOLATION_OPEN,
+        server_default=ISOLATION_OPEN,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -81,6 +96,10 @@ class Department(Base):
         CheckConstraint(
             "assign_scope IN ('all', 'subtree', 'self')",
             name="ck_departments_assign_scope",
+        ),
+        CheckConstraint(
+            "isolation_mode IN ('open', 'cross_approval', 'isolated')",
+            name="ck_departments_isolation_mode",
         ),
         CheckConstraint(
             "monthly_budget_cents IS NULL OR monthly_budget_cents >= 0",
@@ -107,3 +126,52 @@ class Department(Base):
     # 2. 删父删子由 DB 的 parent_id ON DELETE CASCADE 完成（passive）；
     # 3. 自引用关系写错方向（remote_side 放错侧）会让**整个 mapper 配置失败**，
     #    代价是全部模型都起不来——收益为零时不该冒这个风险。
+
+
+class DepartmentDispatchApproval(Base):
+    """跨部门需求指派审批单（039：当目标部门 isolation_mode='cross_approval' 时产生）。"""
+
+    __tablename__ = "department_dispatch_approvals"
+
+    id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), primary_key=True, default=new_uuid
+    )
+    request_id: Mapped[str] = mapped_column(
+        ForeignKey("requests.id", ondelete="CASCADE"), nullable=False
+    )
+    requester_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    target_user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    target_department_id: Mapped[str] = mapped_column(
+        ForeignKey("departments.id", ondelete="CASCADE"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="pending", server_default="pending"
+    )
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    decision_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    decided_by: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    decided_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'approved', 'rejected')",
+            name="ck_dept_dispatch_approvals_status",
+        ),
+        Index(
+            "ix_dept_dispatch_approvals_dept_status",
+            "target_department_id",
+            "status",
+        ),
+        Index("ix_dept_dispatch_approvals_request", "request_id", "status"),
+    )

@@ -128,3 +128,45 @@ export async function transferProject(
   const { data } = await apiClient.post<Project>(`/projects/${id}/transfer`, payload)
   return data
 }
+
+// ---------- 项目排期甘特与关键路径（039）----------
+
+export interface ProjectScheduleBar {
+  id: string
+  title: string
+  status: string
+  priority: string
+  owner_id: string
+  assignee_id: string | null
+  estimated_hours: number | null
+  effective_hours: number
+  planned_start_at: string | null
+  due_at: string | null
+  computed_start_at: string
+  computed_end_at: string
+  unmet_count: number
+  blocked: boolean
+  ready_to_start: boolean
+  is_critical: boolean
+}
+
+export interface ProjectSchedule {
+  project_id: string
+  project_name: string
+  timeline_start_at: string
+  timeline_end_at: string
+  total_requests: number
+  total_estimated_hours: number
+  critical_path: string[]
+  critical_path_hours: number
+  ready_request_ids: string[]
+  blocked_request_ids: string[]
+  has_cycle: boolean
+  bars: ProjectScheduleBar[]
+  edges: { dependent_id: string; dependency_id: string }[]
+}
+
+export async function fetchProjectSchedule(projectId: string): Promise<ProjectSchedule> {
+  const { data } = await apiClient.get<ProjectSchedule>(`/projects/${projectId}/schedule`)
+  return data
+}

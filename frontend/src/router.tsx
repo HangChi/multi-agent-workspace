@@ -284,9 +284,9 @@ export function AppRouter() {
             <Route
               path="organization"
               element={
-                <RequireAdmin>
+                <RequireMember>
                   <Suspended element={<OrganizationPage />} />
-                </RequireAdmin>
+                </RequireMember>
               }
             />
             <Route

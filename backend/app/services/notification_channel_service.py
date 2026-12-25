@@ -74,6 +74,9 @@ SUBSCRIBABLE_EVENTS: tuple[str, ...] = (
     "invite_request_rejected",
     # 034：需求评论中 @提及同事
     "request_comment_mentioned",
+    # 039：跨部门需求指派审批
+    "cross_dept_approval_requested",
+    "cross_dept_approval_decided",
 )
 
 _MAX_ATTEMPTS = 3

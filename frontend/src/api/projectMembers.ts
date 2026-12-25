@@ -1,9 +1,17 @@
 import { apiClient } from './client'
 
-// ---------- 项目成员（010）----------
+// ---------- 项目成员与细粒度角色（010 + 019 + 039）----------
 
-/** 项目内角色（019）：owner 全权 / editor 读写 / viewer 只读。 */
-export type ProjectRole = 'owner' | 'editor' | 'viewer'
+/** 项目内角色：owner 全权 / maintainer 协管员 / editor 读写 / viewer 只读。 */
+export type ProjectRole = 'owner' | 'maintainer' | 'editor' | 'viewer'
+export type AssignableProjectRole = 'maintainer' | 'editor' | 'viewer'
+
+export interface ProjectMemberPermissions {
+  can_manage_members: boolean
+  can_dispatch_requests: boolean
+  can_manage_context: boolean
+  can_move_requests: boolean
+}
 
 /** 成员列表的一项（owner 也在列表里，is_owner 标记区分）。 */
 export interface ProjectMember {
@@ -13,6 +21,8 @@ export interface ProjectMember {
   is_owner: boolean
   /** owner 行的值是 'owner'（不落在成员表里） */
   role: ProjectRole
+  /** 039：生效后的四项细粒度协作权限 */
+  permissions?: ProjectMemberPermissions
   joined_at: string
 }
 
@@ -21,20 +31,38 @@ export interface ProjectMemberList {
   total: number
 }
 
-/** 加成员（owner 特权；被加者收到通知）。role 默认 editor（读写）。 */
+/** 加成员（owner 或拥有 can_manage_members 的协管员；被加者收到通知）。 */
 export async function addProjectMember(
   projectId: string,
   userId: string,
-  role: ProjectRole = 'editor'
+  role: ProjectRole = 'editor',
+  permissions?: Record<string, boolean>
 ): Promise<ProjectMember> {
   const { data } = await apiClient.post<ProjectMember>(`/projects/${projectId}/members`, {
     user_id: userId,
     role,
+    ...(permissions ? { permissions } : {}),
   })
   return data
 }
 
-/** 移除成员（owner 特权；不能移除自己）。 */
+/** 更新成员角色或细粒度权限（039）。 */
+export async function updateProjectMember(
+  projectId: string,
+  userId: string,
+  payload: {
+    role?: AssignableProjectRole
+    permissions?: Record<string, boolean>
+  }
+): Promise<ProjectMember> {
+  const { data } = await apiClient.patch<ProjectMember>(
+    `/projects/${projectId}/members/${userId}`,
+    payload
+  )
+  return data
+}
+
+/** 移除成员（owner 或协管员；不能移除创建者）。 */
 export async function removeProjectMember(projectId: string, userId: string): Promise<void> {
   await apiClient.delete(`/projects/${projectId}/members/${userId}`)
 }

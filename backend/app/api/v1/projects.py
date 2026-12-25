@@ -24,12 +24,14 @@ from app.schemas.project import (
     ProjectCreate,
     ProjectList,
     ProjectOut,
+    ProjectScheduleOut,
     ProjectTransferIn,
     ProjectUpdate,
 )
 from app.services import (
     project_context_service,
     project_member_service,
+    project_schedule_service,
     project_service,
 )
 
@@ -104,6 +106,14 @@ async def list_projects(
         ],
         "total": total,
     }
+
+
+@router.get("/{project_id}/schedule", response_model=ProjectScheduleOut)
+async def get_project_schedule(project_id: ResourceId, user: CurrentUser, db: DB):
+    """项目排期甘特时间轴与工时加权关键路径（039：owner ∪ 成员可读）。"""
+    return await project_schedule_service.get_project_schedule(
+        db, project_id=project_id, user_id=user.id
+    )
 
 
 @router.get("/{project_id}", response_model=ProjectOut)

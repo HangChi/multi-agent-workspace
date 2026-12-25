@@ -74,7 +74,11 @@ async def _require_owner(db: AsyncSession, project_id: str, user_id: str) -> Pro
         raise_for_missing("project")
     if project.owner_id != user_id:
         if await project_member_service.is_member(db, project_id, user_id):
-            raise AppError("FORBIDDEN", "仅项目创建者可维护共享上下文")
+            if await project_member_service.has_project_permission(
+                db, project_id, user_id, "can_manage_context"
+            ):
+                return project
+            raise AppError("FORBIDDEN", "仅项目创建者或授权协管成员可维护共享上下文")
         raise_for_missing("project")
     return project
 

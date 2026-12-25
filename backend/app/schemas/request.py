@@ -8,6 +8,7 @@
 
 from datetime import datetime
 from enum import Enum
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
@@ -140,6 +141,10 @@ class RequestCreate(BaseModel):
     # 008：业务归属。可空 = 不归类。取值必须是「本人名下 active 项目」
     # （service 校验：他人/不存在 404，已归档 400）。
     project_id: str | None = None
+    # 039：工期估算与排期时间线
+    estimated_hours: float | None = None
+    planned_start_at: datetime | None = None
+    due_at: datetime | None = None
 
     @field_validator("title")
     @classmethod
@@ -162,6 +167,10 @@ class RequestUpdate(BaseModel):
     # 只允许创建者或项目 owner 设置（service 里与 project_id 同一道权限）。
     auto_start: bool | None = None
     auto_agent_id: UUID | None = None
+    # 039：工期估算与排期时间线
+    estimated_hours: float | None = None
+    planned_start_at: datetime | None = None
+    due_at: datetime | None = None
 
     @field_validator("title")
     @classmethod
@@ -238,6 +247,10 @@ class RequestOut(BaseModel):
     # 021：自动启动配置（详情/列表都要能看出「这个需求会不会自己跑起来」）
     auto_start: bool = False
     auto_agent_id: str | None = None
+    # 039：工期估算与排期时间线
+    estimated_hours: float | None = None
+    planned_start_at: datetime | None = None
+    due_at: datetime | None = None
     # 009：依赖派生字段。dependencies 仅**详情端**返回（列表端只给 blocked
     # 布尔——逐条查边是 N+1，data-model §4）；blocked = 有未完成前置。
     dependencies: list["DependencyBrief"] | None = None
@@ -302,10 +315,12 @@ class DispatchActionOut(BaseModel):
 
     刻意不返回完整 RequestOut：accept/reject 的调用方（看板/详情）会
     自行 invalidate 查询，且 3a 尚未扩展 RequestOut 的分派字段（3b 统一加）。
+    039：当目标部门开启 cross_approval 时，status='pending_approval' 并带回 approval_id。
     """
 
     request_id: str
     status: str
+    approval_id: str | None = None
 
 
 class AssignOut(BaseModel):
@@ -313,3 +328,44 @@ class AssignOut(BaseModel):
 
     run_id: str
     status: str = "queued"
+
+
+class BatchStartIn(BaseModel):
+    """安全批量启动请求（039）。"""
+
+    request_ids: list[str] = Field(min_length=1, max_length=20)
+    assignee_type: Literal["agent", "group"]
+    assignee_id: str = Field(min_length=1)
+    strategy: str | None = Field(
+        default=None, pattern="^(direct|fan_out|pipeline|router|map_reduce|graph)$"
+    )
+    dry_run: bool = False
+    strict_budget: bool = True
+
+
+class BatchStartSkippedItem(BaseModel):
+    request_id: str
+    title: str | None = None
+    reason: str
+    detail: str
+
+
+class BatchStartStartedItem(BaseModel):
+    request_id: str
+    title: str
+    run_id: str | None = None
+    estimated_cost_cap_cents: int
+
+
+class BatchStartOut(BaseModel):
+    """安全批量启动预检/执行结果（039）。"""
+
+    dry_run: bool
+    ready_count: int
+    skipped_count: int
+    started_count: int
+    estimated_total_cost_cap_cents: int
+    available_budget_cents: int
+    within_budget: bool
+    ready_items: list[BatchStartStartedItem]
+    skipped_items: list[BatchStartSkippedItem]

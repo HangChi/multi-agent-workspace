@@ -70,6 +70,8 @@ _EVENT_LABELS = {
     "invite_request_approved": "邀请码申请已通过",
     "invite_request_rejected": "邀请码申请未通过",
     "request_comment_mentioned": "需求评论中 @ 了我",
+    "cross_dept_approval_requested": "跨部门派单待我审批",
+    "cross_dept_approval_decided": "跨部门派单审批结果",
 }
 
 

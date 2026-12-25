@@ -125,3 +125,45 @@ class ProjectTransferIn(BaseModel):
     new_owner_id: UUID
     # 默认保留访问：交接不等于立刻断联。离职场景显式传 False（R-04）。
     keep_as_member: bool = True
+
+
+class ProjectScheduleEdgeOut(BaseModel):
+    dependent_id: str
+    dependency_id: str
+
+
+class ProjectScheduleBarOut(BaseModel):
+    id: str
+    title: str
+    status: str
+    priority: str
+    owner_id: str
+    assignee_id: str | None = None
+    estimated_hours: float | None = None
+    effective_hours: float
+    planned_start_at: datetime | None = None
+    due_at: datetime | None = None
+    computed_start_at: datetime
+    computed_end_at: datetime
+    unmet_count: int = 0
+    blocked: bool = False
+    ready_to_start: bool = False
+    is_critical: bool = False
+
+
+class ProjectScheduleOut(BaseModel):
+    """项目排期甘特时间轴与工时加权关键路径响应（039）。"""
+
+    project_id: str
+    project_name: str
+    timeline_start_at: datetime
+    timeline_end_at: datetime
+    total_requests: int
+    total_estimated_hours: float
+    critical_path: list[str]
+    critical_path_hours: float
+    ready_request_ids: list[str]
+    blocked_request_ids: list[str]
+    has_cycle: bool = False
+    bars: list[ProjectScheduleBarOut]
+    edges: list[ProjectScheduleEdgeOut]

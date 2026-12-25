@@ -20,12 +20,12 @@
 | **项目共享（010）** | 项目从单人篮子变成团队工作区：owner 全权 + 成员项目内读写协作；成员可见彼此项目与需求，加人/移出即时生效并有通知 |
 | **浏览器走查（011）** | 一条命令用真实 Chromium 跑完 008/009/010 的前端走查清单（15 项逐条 ✅/❌ + 失败截图产物）；首轮抓出的 4 类前端 bug 已由 012/013 全部修掉，s12 终态 **15/15** |
 | **拖拽分配** | 需求卡片用 dnd-kit 拖到 Agent 卡或组卡，支持工作流画布直连与落点弹窗选策略，`POST /requests/{id}/assign` 毫秒级受理，重活交给 Celery |
-| **五种编排策略** | `direct` 单 Agent · `fan_out` 并行分发 · `pipeline` 顺序串联 · `map_reduce` 并行分治 + 汇聚总结（031）· `router` 模型选成员，支持上游阶段制品只读挂载与前置依赖结论自动注入（032） |
-| **多模态附件与追问** | 需求附件自动只读挂载至沙箱 `/workspace/inputs/` 并注入文本摘要/视觉多模态内容（029）；已完成运行支持多轮上下文追问与受界制品页内预览（030） |
-| **项目知识库与评论协同** | 项目级共享指令与知识库自动注入所属需求上下文（033）；需求卡片内置评论讨论流与 `@同事` 实时站内/外部卡片通知（034） |
-| **多模型网关与审批门禁** | 管理员可动态配置多模型供应商（Fernet 加密密钥 + 连通性探针 + 健康优先路由，034）；支持高风险工具执行前人工审批门禁（033）与 stdio/HTTP MCP 工具接入（032） |
-| **多维预算与账单核算** | 单 Agent 成本上限 + 个人/部门子树/项目月度预算双重熔断，仪表盘支持按项目/部门/模型月度账单聚合与 CSV 导出（034） |
-| **多渠道通知卡片** | 支持通用 Webhook 及飞书交互卡片、企业微信、钉钉、Slack Block Kit 原生消息格式与业务错误码校验（033） |
+| **六种编排策略** | `direct` 单 Agent · `fan_out` 并行分发 · `pipeline` 顺序串联 · `map_reduce` 并行分治 + 汇聚总结（031）· `router` 模型选成员 · `graph` 自研有向图编排（支持 6 类条件分支、菱形并行汇聚、受界循环互评与防死循环熔断，037），支持上游阶段制品只读挂载与前置依赖结论自动注入（032） |
+| **多模态与大文件附件** | 支持 ≤20MB 单次表单直传与 ≤200MB S3 分片断点续传、`.docx`/`.xlsx`/`.pdf` 安全文本预览提取（038）；需求附件自动只读挂载至沙箱 `/workspace/inputs/` 并注入文本摘要/视觉多模态内容（029）；已完成运行支持多轮上下文追问与受界制品页内预览（030） |
+| **项目知识库与排期甘特** | 项目共享指令与知识库自动注入上下文（033），支持 `maintainer` 协管员与细粒度权限（039）、需求工期估算与项目排期甘特图/工时加权关键路径及带 `dry_run` 配额预检的安全批量启动（039）；需求卡片内置评论讨论流与 `@同事` 通知（034） |
+| **多模型网关与内核强隔离** | 管理员可动态配置多模型供应商（Fernet 加密密钥 + 连通性探针 + 健康优先路由，034）；代码沙箱默认注入 `seccomp` 系统调用过滤，支持 `gVisor (runsc)` 运行时、可选 GPU 透传与 Playwright 浏览器沙箱镜像（038）；支持高风险工具人工审批门禁（033）与 stdio/HTTP MCP 接入（032） |
+| **多维预算与组织治理** | 单 Agent 成本上限 + 个人/部门子树/项目月度预算双重熔断与账单报表（034）；支持部门负责人自治、跨部门派单负责人审批（`cross_approval`）与严格部门隔离（`isolated`，039） |
+| **全渠道外部通知** | 支持通用 Webhook、飞书交互卡片、企业微信、钉钉、Slack Block Kit 原生消息格式（033），以及标准 SMTP 邮件（纯文本+HTML）与多供应商短信（`webhook`/`twilio`/`aliyun`/`tencent`）外部通知通道（036） |
 | **ReAct 执行引擎** | 自研状态机 + 工具循环：LLM 推理 → 工具调用 → 结果回填 → 直到出最终答案；每步落库，可展开查看输入输出 |
 | **实时反馈** | WebSocket 推送状态流转、分步流式输出、评论讨论与成本累计；支持心跳保活与终态自动关闭 |
 | **人工介入** | Agent 需要补充信息或触发高风险工具门禁时进入 `needs_input`，用户回复或批准后继续执行 |
@@ -37,19 +37,19 @@
 | 路由 | 页面 | 内容 |
 |---|---|---|
 | `/` | 看板 | 需求按状态分列（含「待接收/已接收」）、拖拽源、员工卡与 Agent/组作为投放目标；「与我相关 / 我创建的」范围切换 + 按项目筛选（含未归属） |
-| `/projects` | 项目管理 | 项目列表（我的/共享的）/ 新建 / 行内改名 / 归档切换 / 删除（需求保留、归属清空）/ 成员管理（owner） |
+| `/projects` | 项目管理 | 项目列表（我的/共享的）/ 新建 / 行内改名 / 归档切换 / 删除 / 排期甘特与安全批量启动（039）/ 成员与协管员细粒度权限管理（owner/maintainer） |
 | 需求卡片 | — | 项目徽章 + 未完成前置徽章（hover 逐条标题）；被挡住时拖拽分配被 409 挡下 |
 | `/dashboard` | 仪表盘 | 运行中/排队数、今日完成与失败、7 日成功率与成本趋势 |
 | `/agents` | Agent 管理 | 名称、描述、系统提示词、模型、温度、最大步数、工具集、成本上限；「从模板创建」一键预填，「克隆」复制配置，「存为模板」沉淀配置 |
-| `/groups` | Agent 组 | 成员增删排序 + 默认路由策略，卡片上直接看编排顺序 |
+| `/groups` | Agent 组 | 成员增删排序 + 六种默认路由策略（含 `graph` 可视化有向图拓扑编辑器，037） |
 | `/runs/:runId` | 运行详情 | 状态时间线、分步日志、成本、制品下载、取消/重试/回复 |
 | `/settings` | 设置 | 低频配置的统一入口：通用（外观/账号/自助改密/系统）、通知渠道、定时调度、工具市场、邀请与准入、组织架构、安全与审计 |
 | `/settings/templates` | Agent 模板 | 内置（只读）+ 我的（可改）+ **团队共享**（可用不可改）；每张模板可「历史 / 共享」（版本列表 + 回滚 + 共享开关 + 导出 JSON），支持导入 JSON（023，已整合至 `/agents?tab=templates`） |
 | `/settings/schedules` | 定时调度 | cron 周期规则 + 目标（Agent/组）+ 建单模板；触发历史与错过记录（仅 member/admin） |
 | `/settings/marketplace` | 工具市场 | 外部 MCP 工具的发布列表与我的安装（003，仅 member/admin） |
 | `/settings/invite-requests` | 邀请与准入 | 成员提交邀请码申请并查看结果；admin 统一管理邀请码发放/吊销、部门名额统计与待审批队列（022/027） |
-| `/settings/notifications` | 通知渠道 | Webhook 与飞书/企微/钉钉/Slack 原生卡片通道：事件订阅 / 启用停用 / 最近投递 / 发送测试 / 重置签名密钥（018/033） |
-| `/settings/organization` | 组织架构 | 部门树（缩进 + 成员数 + 部门月预算）/ 新建与改名 / 三档分派范围 / 人员归属（均仅 admin，020/034） |
+| `/settings/notifications` | 通知渠道 | Webhook、飞书/企微/钉钉/Slack 卡片及邮件（SMTP）/ 短信（SMS）通道：事件订阅 / 启用停用 / 最近投递 / 发送测试 / 重置签名密钥（018/033/036） |
+| `/settings/organization` | 组织架构 | 部门树（负责人 + 治理模式 + 部门月预算）/ 跨部门派单审批队列 / 三档分派范围 / 人员归属（管理员与部门负责人自治，020/034/039） |
 | `/settings/admin` | 安全与审计 | 五大治理页签：操作审计日志 / 用户与配额（角色、停用踢下线、个人月配额覆盖、临时密码重置，035）/ 外部 MCP 管控 / 出站网络策略 / 多模型供应商（均仅 admin） |
 
 > 2026-11-18 起导航收敛：顶栏横栏只放看板、仪表盘、Agent、Agent 组四个业务入口，
@@ -205,6 +205,7 @@ created ──拖到员工──▶ pending ──员工接收──▶ accepted
 | `pipeline` | 按 `position` 顺序串联，前一段产出作为后一段输入 | 父 Run + N 个顺序子 Run（`runs.sequence` 排序） |
 | `map_reduce` | 前 N-1 个成员并行分治，全员完成后最后 1 个成员汇聚总结（031） | 父 Run + N-1 个并行 Map 子 Run + 1 个 Reduce 汇聚子 Run |
 | `router` | LLM 按需求内容选最合适的成员 | 父 Run 自执行，决策写入 `result.routing`，路由成本计入 Run |
+| `graph` | 自研轻量有向图编排：支持 `always`/`contains`/`not_contains`/`regex`/`llm_judge`/`otherwise` 6 类条件边、`join_mode=any\|all` 并行汇聚与带 `max_visits`/`max_steps` 熔断的循环互评（037） | 父 Run（持状态快照）+ 按波次动态派生的节点子 Run |
 
 `pipeline` 只入队第一阶段，父 Run 不直接入队（否则会立刻"完成"）；某段失败会取消剩余段并把父 Run 标 failed。
 `router` 解析或调用失败时全部降级到第一个成员，不会让需求卡死。
@@ -236,7 +237,7 @@ frontend/
     hooks/          # useAuth / useRequests / useRunSocket
 deploy/             # docker-compose / Caddyfile / .env.example / mock-llm / verify
 docs/               # 架构文档（入口见 docs/README.md）
-specs/              # Spec Kit 规格（001–035，SDD + TDD 工作流）
+specs/              # Spec Kit 规格（001–039，SDD + TDD 工作流）
 ```
 
 ---
@@ -312,11 +313,14 @@ GET|POST      /llm-providers                                034：多模型供�
 POST          /llm-providers/{id}/probe                     034：模型供应商连通性探针（仅 admin）
 
 GET|POST      /requests                    看板列表（?scope=relevant|mine&status=&q=&priority=&page=）/ 创建
+POST          /requests/batch-start        039：安全批量启动（支持 dry_run 预检、依赖阻塞跳过与严格预算余量保护）
 GET           /requests/{id}               详情（含分派指针 assignee_* 与经手链 dispatch_history）
-POST          /requests/{id}/attachments   附件上传（预签名）
+POST          /requests/{id}/attachments   单次附件上传（POST Policy 预签名，≤20MB）
+POST          /requests/{id}/attachments/multipart/init|complete|abort  038：≤200MB 大文件 S3 分片断点续传
+GET           /requests/{id}/attachments/preview  038：附件安全文本提取预览（.docx/.xlsx/.pdf/文本）
 POST          /requests/{id}/assign        拖拽落点：{assignee_type: user|agent|group, assignee_id, strategy?, note?}
-                                             拖 user = 仅转交责任（不建 Run）；拖 agent/group = 建 Run 执行
-PATCH         /requests/{id}               008：编辑需求（含 project_id 时仅创建者可改）
+                                             拖 user = 转交责任（目标部门 cross_approval 时生成待审批单）；拖 agent/group = 建 Run 执行
+PATCH         /requests/{id}               008/039：编辑需求（含工期排期字段；改 project_id 支持创建者/项目 owner/授权协管成员）
 POST          /requests/{id}/dependencies  009：加依赖边（自依赖 400/重复 409/成环 409）
 GET           /requests/{id}/dependencies  009：我依赖谁（带标题与状态）
 DELETE        /requests/{id}/dependencies/{dependency_id}  009：删边
@@ -325,9 +329,13 @@ POST          /requests/{id}/accept        007：接收分派来的需求（pend
 POST          /requests/{id}/reject        007：退回（pending|accepted → created，reason 必填 1..2000）
 
 GET           /projects                   008：我的项目（?scope=mine|relevant）+ 每项需求计数 + 成员数
-POST          /projects/{id}/members      010：加成员（owner 特权；被加者收通知）
-GET           /projects/{id}/members      010：成员列表（含 owner 标记）
-DELETE        /projects/{id}/members/{user_id}  010：移除成员（owner 特权，不能移除自己）
+GET           /projects/{id}/schedule     039：项目排期甘特时间轴与工时加权关键路径
+POST          /projects/{id}/members      010/039：加成员（支持 maintainer/editor/viewer 与 permissions 覆盖）
+GET           /projects/{id}/members      010/039：成员列表（含 owner 标记与生效细粒度权限）
+PATCH         /projects/{id}/members/{user_id}   039：调整成员角色或细粒度协作权限
+DELETE        /projects/{id}/members/{user_id}  010/039：移除成员（owner 或协管员）
+GET           /departments/approvals             039：跨部门派单审批列表
+POST          /departments/approvals/{id}/decide 039：部门负责人或管理员批准/驳回跨部门派单
 POST          /projects                   008：建项目（同用户名下唯一，含归档也占名字）
 PATCH         /projects/{id}              008：改名（同步需求快照）/ 归档 / 恢复
 DELETE        /projects/{id}              008：删除（需求保留、归属清空；审计记 request_count）
@@ -356,7 +364,7 @@ GET           /health, /health/ready       存活 / 就绪探针
 `REFRESH_GRACE_SECONDS` 给多标签页并发刷新留宽限期，避免互相踢下线；改密、管理员重置密码或停用账号会立即使全部旧 access/refresh 凭证失效。
 
 > 以上是概览。完整的请求/响应 schema、错误码与边界语义在各特性的
-> `specs/NNN-*/`（001–035 三十五份），运行时以 `/docs` 的 OpenAPI 为准。
+> `specs/NNN-*/`（001–039 三十九份），运行时以 `/docs` 的 OpenAPI 为准。
 
 ### 内置工具
 
@@ -540,6 +548,10 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
 | [033-project-knowledge-cards-approval](specs/033-project-knowledge-cards-approval/spec.md) | 项目共享指令与知识库自动注入 + 飞书/企微/钉钉/Slack 原生通知卡片 + 高风险工具人工审批门禁 | ✅ |
 | [034-comments-providers-billing](specs/034-comments-providers-billing/spec.md) | 需求评论讨论流与 `@同事` 提及 + 多模型供应商加密管理与探针路由 + 部门/项目成本预算与多维账单报表 | ✅ 11/11 |
 | [035-user-lifecycle-and-rbac](specs/035-user-lifecycle-and-rbac/spec.md) | 全局 `viewer` 只读权限对齐 + 自助改密与会话即时吊销 + 用户与个人配额管理后台 + 可配置标准 OIDC 单点登录 | ✅ 14/14 |
+| [036-email-sms-notifications](specs/036-email-sms-notifications/spec.md) | 邮件（SMTP 纯文本+HTML 双格式，防邮件头注入）与短信（`webhook`/`twilio`/`aliyun`/`tencent` 多网关）外部通知通道 | ✅ 8/8 |
+| [037-workflow-graph-orchestration](specs/037-workflow-graph-orchestration/spec.md) | 自研有向图工作流引擎（`graph` 策略：6 类条件分支、`join_mode=all` 并行汇聚、受界循环互评熔断）与前端可视化拓扑编辑器 | ✅ 9/9 |
+| [038-sandbox-hardening-and-multipart](specs/038-sandbox-hardening-and-multipart/spec.md) | 沙箱内核级强隔离（默认 `seccomp` + 可配 `gVisor runsc` + 可选 GPU 透传 + Playwright 浏览器沙箱镜像）与 ≤200MB S3 分片断点续传及 `.docx`/`.xlsx`/`.pdf` 安全解析 | ✅ 9/9 |
+| [039-org-governance-and-scheduling](specs/039-org-governance-and-scheduling/spec.md) | 部门负责人自治与跨部门派单审批/`isolated` 严格隔离 + 项目 `maintainer` 协管员与细粒度权限 + 需求工期排期甘特图/工时加权关键路径与安全批量启动 | ✅ 8/8 |
 
 分支约定：特性开发走 `feat/<name>`，每个 Phase 一次提交，完成后 fast-forward 合并回
 `master` 并删除特性分支。宪法见 [.specify/memory/constitution.md](.specify/memory/constitution.md)。
@@ -548,10 +560,7 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
 
 ## 已知限制
 
-- 需求分派与收件箱（007）：站内通知是**主通道**（铃铛轮询 ≤30s 刷新未读数）；
-  「与我相关」是看板默认范围（只扩大不缩小）。外部通道由 018 补齐：可配 Webhook
-  （企业微信/飞书机器人或内部网关），按事件类型订阅，HMAC 签名 + 3 次退避重试 +
-  投递记录可查。**邮件 / SMS 仍未做**（需要 SMTP/供应商凭据与发信合规，独立特性）。
+- 需求分派与外部通知（007 + 018 + 033 + 036）：站内通知是**主通道**（铃铛轮询 ≤30s 刷新未读数）；外部通知通道完整覆盖通用 Webhook、飞书/企微/钉钉/Slack 原生卡片、标准 SMTP 邮件（纯文本+HTML）与多供应商短信（`webhook`/`twilio`/`aliyun`/`tencent`），统一享受退避重试与投递审计记录。
 - **错误码口径（016 起统一，不再有两套）**：
   * **非相关人**访问任何资源端点 → **404**，`message` 与「资源不存在」逐字相同。
     403/404 的差异本身就能被用来枚举他人需求/Agent/组的 id，所以归属失败必须
@@ -564,22 +573,15 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
 - 账号与认证治理（035）：已支持个人自助改密（递增 `token_version` 即时吊销历史会话）、管理员后台用户管理（角色调整、停用强制下线、防自锁保护、个人月配额覆盖、重置临时密码）以及可配置的标准 OIDC 企业单点登录（PKCE `S256` + 一次性 `state`）。**不做物理删用户**（离职员工统一走停用账号保留审计与成本证据链），也**不做依赖外部 SMTP 的邮件自助找回密码**（统一走管理员重置临时密码或企业单点登录）。
 - 项目容器（008 + 010 + 019）：项目**创建者即 owner**；owner 全权 + 成员按项目内角色协作（`editor` 读写、`viewer` 只读）；全局 `users.role='viewer'`（035）被加入共享项目后亦可只读浏览项目、看板需求、评论、依赖图谱与运行详情。删除项目是物理删除 + 需求归属清空
   （迁移 downgrade 同样会丢项目实体，已记入回滚面）。
-- 需求依赖（009 + 021）：门禁是**分配时的前置校验**而非需求状态（不加 blocked 态）。
-  021 补齐流水线视图与自动化：详情里的「下游链」（拓扑序 + 关键路径，按跳数算）
-  与逐需求的「前置完成后自动启动」（默认关，需预置 Agent；权限=创建者或项目 owner）。
-  不做甘特图/工期估算/批量启动（后者要专门的确认流，避免一次点爆配额）；
-  依赖目标不做可见性校验（内部协作定位，「B 等隔壁团队的 A」是核心场景，
-  research R-05 记录取舍）。
-- 项目共享（010）+ 成员角色（019）：owner 全权 + 成员按角色读写（`editor` 可改、
-  `viewer` 只读）。viewer 能看项目/需求/成员，但改需求与分配执行一律 403；
-  转交责任与「建需求到该项目」仍是 owner 专属（007/008 既有谓词，019 未动）。
+- 需求依赖、排期甘特与安全批量启动（009 + 021 + 039）：门禁是**分配时的前置校验**而非需求状态（不加 blocked 态）。
+  021 补齐下游链与前置完成后自动启动；039 补齐需求预计工时（`estimated_hours`）、计划开始/截止时间、项目排期甘特图视图（`GET /projects/{id}/schedule`，工时加权关键路径与拓扑推算横道）以及两步 `dry_run` 预检式安全批量启动（`POST /requests/batch-start`，自动跳过未满足前置并执行严格预算余量保护）。
+- 项目共享与细粒度成员角色（010 + 019 + 039）：owner 全权 + 三档成员角色（`maintainer` 协管员、`editor` 可编辑、`viewer` 只读）及四项细粒度 `permissions` JSON 开关（管理普通成员、代为分派项目内需求、维护共享知识上下文、跨项目归类需求）；项目删除与所有权移交恒仅限 `owner`。
 - **所有权移交（017）**：`POST /projects/{id}/transfer` 把项目交给现有成员，
   `keep_as_member` 决定原 owner 移交后是否保留访问（默认保留；离职场景传 `false`）。
   校验顺序固定（归属 404/403 → 自移交 409 → 目标存在 404 → 停用 400 → 只读 409 →
   非成员 409 → 同名 409），同名冲突会在事务回滚前拒绝，归属不变。
   移交给**现有成员**是刻意限制（移交是接力不是空降）；移交历史只留在审计
   （`project_transfer`），不建历史表。原 owner 自移除的 409 文案已指向此路径。
-- 成员角色**只有两档**（editor/viewer），不做自定义角色与逐动作授权。
 - MCP 传输（003 + 024 + 032）：HTTP 之外支持 **stdio**（本地子进程）。安全底线：不走 shell、
   命令白名单（含 `python3.13` 这类版本化解释器）、环境变量只按名透传并拦截平台核心密钥。进程生命周期是
   **常驻池 + 每进程串行锁 + 崩溃重建**（npx 冷启动数秒、MCP server 常带内存会话）。
@@ -594,11 +596,8 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
   027 补了**申请-审批流**：成员提申请（待审批上限 3 条）→ admin 批准即发码
   （走 022 的发码路径，部门配额照旧生效；配额不足时申请保持 pending）→ 结果发通知
   并可按事件订阅。不做多级审批、不与 HC/编制挂钩。
-- 组织（020 + 034）：部门树 + 三档分派范围（全公司 / 本部门及下级 / 仅本部门）+ 部门子树月度成本预算与账单汇总（034）。
-  **分派范围默认不收紧**——`assign_scope` 默认 `all`，且未归属部门的成员不受限制，
-  升级后无人受影响；管理员建树、设范围、把人归档后才逐步生效。
-  不做部门负责人 / 部门级自治、跨部门派单审批，
-  也不做部门级可见性隔离（可见性仍按创建者 ∪ 接收人 ∪ 项目参与者）。
+- 组织治理（020 + 034 + 039）：部门树 + 三档分派范围（全公司 / 本部门及下级 / 仅本部门）+ 部门子树月度成本预算（034）+ **部门负责人自治**（`manager_id` 可自主维护管辖子树配置与成员归属）与三档入向治理模式（`open` 默认开放协同 / `cross_approval` 跨部门派单需负责人一级审批 / `isolated` 严格部门隔离，阻止外部派单并隔离未显式通过项目共享的跨部门需求，039）。
+  **默认不收紧**——`assign_scope` 默认 `all`、`isolation_mode` 默认 `open`，升级后既有行为零变化。
 - `Agent.tools` 已按工具目录过滤实际注入 LLM 的工具集；未授权目录工具会返回 `denied` 结构并写入审计日志。
 - `run_python` / `run_shell` 已接入 Docker 一次性容器，支持超时、取消、资源限制、输出截断与制品回收；原生 Linux 的 iptables/nftables 出网验收已在 CI 的原生 VM 上通过（`iptables-save` / `ip6tables-save` / `nft` 残留全 0，域名矩阵 18/18）。唯一例外是 `public HTTPS with DNS attribution`：它依赖宿主公网，按非门禁用例运行并在产物里留证。
 - 出网规则管理、Agent 限制模式和访问查询端点已接入；TLS 解密、URL 路径/请求体级记录仍不在范围内。
@@ -665,5 +664,5 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
 | [docs/llm-pricing.md](docs/llm-pricing.md) | LLM 单价表口径（成本核算与熔断的基准） |
 | [docs/load-test-2026-11-17.md](docs/load-test-2026-11-17.md) | 100/200 并发压测记录 |
 | [docs/code-audit-2026-11-17.md](docs/code-audit-2026-11-17.md) | 2026-11-17 全量代码审查报告（含修复进度） |
-| [specs/](specs/) | 001–035 三十五个特性的规格、任务清单与实测记录 |
+| [specs/](specs/) | 001–039 三十九个特性的规格、任务清单与实测记录 |
 | [.specify/memory/constitution.md](.specify/memory/constitution.md) | 项目宪法（SDD + TDD、质量门禁、安全边界） |

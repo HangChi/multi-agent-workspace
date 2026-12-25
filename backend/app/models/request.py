@@ -5,8 +5,10 @@ from datetime import datetime
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     DateTime,
     Enum,
+    Float,
     ForeignKey,
     Index,
     String,
@@ -103,6 +105,14 @@ class Request(Base):
     auto_agent_id: Mapped[str | None] = mapped_column(
         ForeignKey("agents.id", ondelete="SET NULL"), nullable=True
     )
+    # 039：项目工期估算与排期时间线（甘特图视图用）
+    estimated_hours: Mapped[float | None] = mapped_column(Float, nullable=True)
+    planned_start_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    due_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -159,6 +169,10 @@ class Request(Base):
     # 015：ix_requests_owner_created 服务看板 scope=mine/relevant 的「我创建的」
     # 一支 + ORDER BY created_at DESC（assignee 一支已有上面的复合索引）。
     __table_args__ = (
+        CheckConstraint(
+            "estimated_hours IS NULL OR estimated_hours >= 0",
+            name="ck_requests_estimated_hours_nonneg",
+        ),
         Index("ix_requests_assignee_status", "assignee_id", "status"),
         Index("ix_requests_project_id", "project_id"),
         Index(

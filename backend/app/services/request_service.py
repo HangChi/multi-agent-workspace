@@ -7,9 +7,10 @@
 """
 
 import os
+from datetime import UTC, datetime
 
 import structlog
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import AppError
@@ -296,6 +297,25 @@ def _check_owner(request: Request, user_id: str) -> None:
         raise_for_missing("request")
 
 
+def _validate_schedule_fields(
+    estimated_hours: float | None,
+    planned_start_at: datetime | None,
+    due_at: datetime | None,
+) -> None:
+    """校验工期估算与排期时间窗（039：非法参数统一返回 400 INVALID_INPUT）。"""
+    if estimated_hours is not None and (estimated_hours < 0 or estimated_hours > 10000):
+        raise AppError("INVALID_INPUT", "预计工时必须为 0 ~ 10000 小时之间的非负数")
+    if planned_start_at is not None and due_at is not None:
+        start_utc = (
+            planned_start_at
+            if planned_start_at.tzinfo is not None
+            else planned_start_at.replace(tzinfo=UTC)
+        )
+        due_utc = due_at if due_at.tzinfo is not None else due_at.replace(tzinfo=UTC)
+        if due_utc < start_utc:
+            raise AppError("INVALID_INPUT", "截止时间不能早于计划开始时间")
+
+
 async def create_request(
     db: AsyncSession, *, user_id: str, payload: RequestCreate
 ) -> Request:
@@ -304,6 +324,9 @@ async def create_request(
     008：`project_id` 非空时校验「存在 + 属本人 + active」，并双写
     `project_name` 快照（快照的两个写入点之一，另一个是项目改名）。
     """
+    _validate_schedule_fields(
+        payload.estimated_hours, payload.planned_start_at, payload.due_at
+    )
     project_name: str | None = None
     if payload.project_id:
         project = await project_service.load_active_owned_project(
@@ -318,6 +341,9 @@ async def create_request(
         priority=payload.priority.value,
         project_id=payload.project_id,
         project_name=project_name,
+        estimated_hours=payload.estimated_hours,
+        planned_start_at=payload.planned_start_at,
+        due_at=payload.due_at,
     )
     db.add(request)
     await db.flush()
@@ -395,6 +421,7 @@ async def list_requests(
     """
     if scope == "mine":
         conditions = [Request.owner_id == user_id]
+        participating: list[str] = []
     else:  # relevant：并集
         # 010：再加一肢「其项目的参与者（owner ∪ 成员）」——共享项目里的
         # 全部需求对所有参与者可见。参与项目 id 一次取出（owned ∪ 成员行），
@@ -409,6 +436,25 @@ async def list_requests(
                 Request.project_id.in_(participating),
             )
         ]
+        # 039：当外部部门开启 isolated 严格隔离模式时，对非管理员过滤掉未显式通过项目共享的跨部门私有需求
+        from app.services import org_service
+
+        isolated_owners = await org_service.external_isolated_owner_ids(db, user_id)
+        if isolated_owners:
+            if participating:
+                conditions.append(
+                    not_(
+                        and_(
+                            Request.owner_id.in_(isolated_owners),
+                            or_(
+                                Request.project_id.is_(None),
+                                Request.project_id.not_in(participating),
+                            ),
+                        )
+                    )
+                )
+            else:
+                conditions.append(Request.owner_id.not_in(isolated_owners))
     if project_id:
         # 过滤目标必须先校验：不存在/他人 → 404，不是静默空列表
         # （空列表会让人以为项目被清空了——SC 之外的可用性纪律）
@@ -449,17 +495,16 @@ async def list_requests(
 
 
 async def _can_change_project(db: AsyncSession, request: Request, user_id: str) -> bool:
-    """010/R-03：谁可以改需求的 project_id——创建者 **或该项目 owner**。
-
-    008 立此规则防「经手人把需求挪去自己项目，创建者视图静默丢活」。
-    共享场景下同一个担忧放大到整个成员集合；收敛解：两个对项目结构
-    负有责任的角色（建它的人、管这个项目的人）可以改，其余人不行。
-    """
+    """010/R-03 + 039：谁可以改需求的 project_id——创建者、该项目 owner 或拥有 `can_move_requests` 权限的项目成员。"""
     if request.owner_id == user_id:
         return True
     if request.project_id:
         project = await db.get(Project, request.project_id)
         if project is not None and project.owner_id == user_id:
+            return True
+        if await project_member_service.has_project_permission(
+            db, request.project_id, user_id, "can_move_requests"
+        ):
             return True
     return False
 
@@ -511,10 +556,21 @@ async def update_request(
             request.project_id = None
             request.project_name = None
 
+    eff_hours = data.get("estimated_hours", request.estimated_hours)
+    eff_start = data.get("planned_start_at", request.planned_start_at)
+    eff_due = data.get("due_at", request.due_at)
+    _validate_schedule_fields(eff_hours, eff_start, eff_due)
+
     for field, value in data.items():
-        if field == "project_id":
+        if field in ("project_id", "auto_start", "auto_agent_id"):
             continue  # 上面已单独处理（含权限与快照）
-        if value is None and field in ("description", "expected_output"):
+        if value is None and field in (
+            "description",
+            "expected_output",
+            "estimated_hours",
+            "planned_start_at",
+            "due_at",
+        ):
             setattr(request, field, None)
         elif value is not None:
             if field == "priority" and hasattr(value, "value"):

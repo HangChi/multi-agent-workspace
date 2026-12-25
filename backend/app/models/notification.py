@@ -59,6 +59,9 @@ class Notification(Base):
             "invite_request_rejected",
             # 034：需求评论中 @提及同事
             "request_comment_mentioned",
+            # 039：跨部门需求指派审批通知
+            "cross_dept_approval_requested",
+            "cross_dept_approval_decided",
             name="notification_type",
         ),
         nullable=False,

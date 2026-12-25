@@ -213,9 +213,26 @@ async def create_project(
 async def update_project(
     db: AsyncSession, *, project_id: str, user_id: str, payload: ProjectUpdate
 ) -> Project:
-    """改项目：改名同事务同步 requests.project_name（快照双写点之一）。"""
-    project = await _load_owned_project(db, project_id, user_id)
+    """改项目：改名同事务同步 requests.project_name（快照双写点之一）。
+
+    039：若仅更新 `instructions` 字段，允许拥有 `can_manage_context` 权限的项目成员执行；
+    项目改名、归档状态与月度预算仍严格仅限 owner。
+    """
     data = payload.model_dump(exclude_unset=True)
+    if set(data.keys()) == {"instructions"}:
+        stmt = select(Project).where(Project.id == project_id).with_for_update()
+        project = (await db.execute(stmt)).scalars().first()
+        if project is None:
+            raise_for_missing("project")
+        if project.owner_id != user_id:
+            if not await project_member_service.is_member(db, project_id, user_id):
+                raise_for_missing("project")
+            if not await project_member_service.has_project_permission(
+                db, project_id, user_id, "can_manage_context"
+            ):
+                raise AppError("FORBIDDEN", "仅项目创建者或授权协管成员可维护共享指令")
+    else:
+        project = await _load_owned_project(db, project_id, user_id)
 
     if data.get("name"):
         await assert_name_available(db, user_id, data["name"], exclude_id=project.id)

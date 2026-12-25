@@ -18,6 +18,7 @@ import { createProject, deleteProject, fetchProjects, updateProject } from '../a
 import type { Project } from '../api/endpoints'
 import { MemberSection } from '../components/project/MemberSection'
 import { ProjectContextDialog } from '../components/project/ProjectContextDialog'
+import { ProjectScheduleModal } from '../components/project/ProjectScheduleModal'
 import { ProjectTransferDialog } from '../components/project/ProjectTransferDialog'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
@@ -54,6 +55,7 @@ export function ProjectsPage() {
   // 017：待移交的项目（null = 弹层关闭）
   const [transferTarget, setTransferTarget] = useState<Project | null>(null)
   const [contextTarget, setContextTarget] = useState<Project | null>(null)
+  const [scheduleTarget, setScheduleTarget] = useState<Project | null>(null)
 
   const { data, isLoading } = useQuery({
     // 010/035：默认 relevant（我创建的 + 共享给我的，含全局 viewer 被加入的共享项目）
@@ -301,6 +303,14 @@ export function ProjectsPage() {
                   <span className="shrink-0 text-ui tabular-nums text-ink-muted">
                     {project.request_count} 条需求 · {project.member_count} 人
                   </span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    leftIcon="clock"
+                    onClick={() => setScheduleTarget(project)}
+                  >
+                    排期甘特
+                  </Button>
                   {/* 033：共享上下文入口（owner 可编辑，成员只读） */}
                   <Button
                     variant="ghost"
@@ -394,6 +404,9 @@ export function ProjectsPage() {
           canEdit={contextTarget.owner_id === user?.id}
           onClose={() => setContextTarget(null)}
         />
+      )}
+      {scheduleTarget && (
+        <ProjectScheduleModal project={scheduleTarget} onClose={() => setScheduleTarget(null)} />
       )}
     </Page>
   )

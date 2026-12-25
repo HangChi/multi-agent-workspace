@@ -20,7 +20,7 @@
 
 ## 功能规格（Spec Kit，`../specs/`）
 
-三十五个特性都按 SDD + TDD 走完，每个目录包含 `spec.md`（WHAT/WHY）、`tasks.md`（逐条勾选）及配套设计/验收文档。
+三十九个特性都按 SDD + TDD 走完，每个目录包含 `spec.md`（WHAT/WHY）、`tasks.md`（逐条勾选）及配套设计/验收文档。
 
 | 特性 | 内容 | 状态 |
 |---|---|---|
@@ -59,6 +59,10 @@
 | [033-project-knowledge-cards-approval](../specs/033-project-knowledge-cards-approval/spec.md) | 项目共享指令与知识库自动注入 + 飞书/企微/钉钉/Slack 原生通知卡片 + 高风险工具人工审批门禁 | ✅ |
 | [034-comments-providers-billing](../specs/034-comments-providers-billing/spec.md) | 需求评论讨论流与 `@同事` 提及 + 多模型供应商加密管理探针路由 + 部门/项目预算与多维账单报表 | ✅ 11/11 |
 | [035-user-lifecycle-and-rbac](../specs/035-user-lifecycle-and-rbac/spec.md) | 全局 `viewer` 只读权限对齐 + 自助改密与会话即时吊销 + 用户与个人配额后台 + 标准 OIDC 单点登录 | ✅ 14/14 |
+| [036-email-sms-notifications](../specs/036-email-sms-notifications/spec.md) | 邮件（SMTP 纯文本+HTML）与短信（`webhook`/`twilio`/`aliyun`/`tencent`）外部通知通道 | ✅ 8/8 |
+| [037-workflow-graph-orchestration](../specs/037-workflow-graph-orchestration/spec.md) | 自研有向图工作流编排（`graph` 策略：6 类条件分支、并行汇聚、循环互评与熔断）及前端可视化拓扑编辑器 | ✅ 9/9 |
+| [038-sandbox-hardening-and-multipart](../specs/038-sandbox-hardening-and-multipart/spec.md) | 沙箱内核级强隔离（`seccomp` / `gVisor runsc` / 可选 GPU / Playwright 浏览器沙箱）与 ≤200MB 分片续传及文档安全解析 | ✅ 9/9 |
+| [039-org-governance-and-scheduling](../specs/039-org-governance-and-scheduling/spec.md) | 部门负责人自治与跨部门派单审批/`isolated` 隔离 + 项目 `maintainer` 细粒度角色 + 排期甘特图与安全批量启动 | ✅ 8/8 |
 
 > `research.md` 是每个特性里最值得先读的文件：它记录每个关键决策「为什么更简单的做法不行」，
 > 例如 005 的「内置模板唯一性必须用部分唯一索引」（PostgreSQL 唯一约束遇 NULL 不生效）。

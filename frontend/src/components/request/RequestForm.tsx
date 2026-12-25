@@ -27,6 +27,9 @@ export interface RequestFormValues {
   priority: RequestPriority
   /** 008：项目归属。null = 不归类。 */
   project_id: string | null
+  /** 039：预计工时（小时）与截止时间（ISO 字符串）。 */
+  estimated_hours?: number | null
+  due_at?: string | null
   /** 029：随单上传的输入附件（创建成功后自动直传对象存储）。 */
   files?: File[]
 }
@@ -60,6 +63,8 @@ export function RequestForm({ onSubmit, onCancel, submitting }: Props) {
   const [touched, setTouched] = useState(false)
   const [selectedFiles, setSelectedFiles] = useState<File[]>([])
   const [fileError, setFileError] = useState<string | null>(null)
+  const [estimatedHoursDraft, setEstimatedHoursDraft] = useState('')
+  const [dueAtDraft, setDueAtDraft] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   // 项目下拉数据（本人 active 项目）。失败静默——选不了项目不影响建需求
@@ -123,11 +128,18 @@ export function RequestForm({ onSubmit, onCancel, submitting }: Props) {
       document.getElementById('request-form-title')?.focus()
       return
     }
+    const parsedHours =
+      estimatedHoursDraft.trim() !== '' && Number.isFinite(Number(estimatedHoursDraft))
+        ? Math.max(0, Number(estimatedHoursDraft))
+        : undefined
+    const parsedDueAt = dueAtDraft.trim() !== '' ? new Date(dueAtDraft).toISOString() : undefined
     onSubmit({
       ...values,
       title: values.title.trim(),
       description: values.description.trim() || '',
       expected_output: values.expected_output.trim() || '',
+      ...(parsedHours !== undefined ? { estimated_hours: parsedHours } : {}),
+      ...(parsedDueAt !== undefined ? { due_at: parsedDueAt } : {}),
       ...(selectedFiles.length > 0 ? { files: selectedFiles } : {}),
     })
   }
@@ -203,23 +215,40 @@ export function RequestForm({ onSubmit, onCancel, submitting }: Props) {
           />
         </div>
 
-        <Select
-          label="所属项目（可选）"
-          value={values.project_id ?? ''}
-          onChange={(e) => set('project_id', e.target.value || null)}
-          hint={
-            activeProjects.length === 0
-              ? '还没有项目——可到「项目管理」创建后回来归类'
-              : '归类后可在看板按项目筛选；之后也可在详情里改'
-          }
-        >
-          <option value="">不归类</option>
-          {activeProjects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}（{p.request_count}）
-            </option>
-          ))}
-        </Select>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <Select
+            label="所属项目（可选）"
+            value={values.project_id ?? ''}
+            onChange={(e) => set('project_id', e.target.value || null)}
+            hint={
+              activeProjects.length === 0
+                ? '还没有项目——可到「项目管理」创建后回来归类'
+                : '归类后可在看板筛选与排期甘特中查看'
+            }
+          >
+            <option value="">不归类</option>
+            {activeProjects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}（{p.request_count}）
+              </option>
+            ))}
+          </Select>
+          <Input
+            label="预计工时（小时，可选）"
+            type="number"
+            min="0"
+            step="0.5"
+            value={estimatedHoursDraft}
+            onChange={(e) => setEstimatedHoursDraft(e.target.value)}
+            placeholder="例如：8"
+          />
+          <Input
+            label="截止时间（可选）"
+            type="datetime-local"
+            value={dueAtDraft}
+            onChange={(e) => setDueAtDraft(e.target.value)}
+          />
+        </div>
 
         <div>
           <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">

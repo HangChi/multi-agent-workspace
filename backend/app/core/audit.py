@@ -94,6 +94,7 @@ REQUEST_DEPENDENCY_REMOVE = "request_dependency_remove"
 # ===== 项目成员（010）的审计动作 =====
 # detail 带对方 user_id 与项目名——「谁被加进了哪个项目」事后可查。
 PROJECT_MEMBER_ADD = "project_member_add"
+PROJECT_MEMBER_UPDATE = "project_member_update"
 PROJECT_MEMBER_REMOVE = "project_member_remove"
 
 # ===== 所有权移交（017）=====
@@ -112,7 +113,9 @@ NOTIFICATION_CHANNEL_CREATE = "notification_channel_create"
 # 建/删部门要留痕：它们直接改变「谁能把活派给谁」，属于权限面变更。
 # 改名与改 scope 不单独记（可从当前状态看出），避免审计被高频配置淹没。
 ORG_DEPARTMENT_CREATE = "department_create"
+ORG_DEPARTMENT_UPDATE = "department_update"
 ORG_DEPARTMENT_DELETE = "department_delete"
+ORG_DISPATCH_APPROVAL_DECIDE = "department_dispatch_approval_decide"
 
 
 async def write_audit(
