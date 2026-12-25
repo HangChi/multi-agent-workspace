@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 NET_IMAGE = os.environ.get("AW_SBX_NET_IMAGE", "aw-sbx-net:1")
 EGRESS_DNS_PROXY = settings.egress_dns_proxy
+# 短窗口健康检查合并（严格小于 0.8s 心跳阈值与 1s 内核 nft 租约，避免毫秒级重复 reload+exec_run）
+_HEALTH_CHECK_MIN_INTERVAL_S = 0.5
 
 # Kept identical to the standalone helper's wire schema; checked by unit tests.
 _DNS_DIAGNOSTIC_STAGES = frozenset(
@@ -761,6 +763,7 @@ class NetworkCapture:
     started_at: int = 0
     domain_gateway: Any = None
     domain_config: dict[str, Any] | None = None
+    _last_healthy_at: float | None = None
 
     @classmethod
     def prepare(
@@ -1059,10 +1062,11 @@ class NetworkCapture:
             ),
         )
         deadline = time.monotonic() + 4
+        attempt = 0
         while time.monotonic() < deadline:
             records = self._gateway_records()
             if any(event.get("aw_dns_ready") == self.execution_id for event in records):
-                self.assert_healthy()
+                self.assert_healthy(force=True)
                 return
             self.domain_gateway.reload()
             state = (getattr(self.domain_gateway, "attrs", {}) or {}).get("State") or {}
@@ -1071,17 +1075,30 @@ class NetworkCapture:
                     "helper_oom" if state.get("OOMKilled") is True else "helper_exited"
                 )
                 self._raise_gateway_failure("dns_startup", code)
-            time.sleep(0.02)
+            delay = min(0.02 * (2 ** min(attempt, 3)), 0.16)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(delay, remaining))
+            attempt += 1
         self._raise_gateway_failure("dns_startup", "helper_not_ready")
 
-    def assert_healthy(self) -> None:
+    def assert_healthy(self, *, force: bool = False) -> None:
         """Worker-side liveness complements the independent <=1s kernel lease."""
         if self.domain_gateway is None:
+            return
+        now = time.monotonic()
+        if (
+            not force
+            and self._last_healthy_at is not None
+            and 0 <= now - self._last_healthy_at < _HEALTH_CHECK_MIN_INTERVAL_S
+        ):
             return
         try:
             self.domain_gateway.reload()
             state = (getattr(self.domain_gateway, "attrs", {}) or {}).get("State") or {}
             if state.get("Running") is not True or state.get("Paused") is True:
+                self._last_healthy_at = None
                 code = (
                     "helper_paused"
                     if state.get("Paused") is True
@@ -1105,8 +1122,11 @@ class NetworkCapture:
                 ]
             )
             if result.exit_code != 0:
+                self._last_healthy_at = None
                 self._raise_gateway_failure("dns_health_check", "health_expired")
+            self._last_healthy_at = time.monotonic()
         except (APIError, DockerException, OSError) as exc:
+            self._last_healthy_at = None
             raise self._dns_error("dns_health_check", "unknown") from exc
 
     def start_capture(self, container: Any) -> None:
@@ -1174,10 +1194,16 @@ class NetworkCapture:
                 ),
             )
             deadline = time.monotonic() + 3
+            attempt = 0
             while time.monotonic() < deadline:
                 if b"listening on" in self.watcher.logs(stdout=False, stderr=True):
                     break
-                time.sleep(0.02)
+                delay = min(0.02 * (2 ** min(attempt, 3)), 0.16)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(delay, remaining))
+                attempt += 1
             else:
                 raise NetworkPolicyError("packet capture did not become ready")
         except (APIError, DockerException, OSError) as exc:
@@ -1254,7 +1280,7 @@ class NetworkCapture:
             if self.source_ipv6:
                 records.extend(parse_packet_output(events, source_ip=self.source_ipv6))
             records.sort(key=lambda record: record.get("occurred_at", ""))
-            self.assert_healthy()
+            self.assert_healthy(force=True)
             domain_events = self._domain_events()
             if self.domain_config is None:
                 dns_logs = self.dns_proxy.logs(since=self.started_at)

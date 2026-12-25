@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import io
 import mimetypes
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, BinaryIO
 
 import redis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -198,6 +201,19 @@ def _unique_filename(name: str, used: set[str]) -> str:
     raise AppError("INVALID_INPUT", "制品重名数量超过上限")
 
 
+def close_artifact_streams(artifacts: Iterable[Any]) -> None:
+    """P4：幂等关闭沙箱制品列表中的临时流句柄（SpooledTemporaryFile / IOBase），防止 FD 泄漏。"""
+    for item in artifacts:
+        if isinstance(item, dict):
+            stream = item.get("stream")
+            if stream is not None and hasattr(stream, "close"):
+                with contextlib.suppress(OSError, ValueError):
+                    stream.close()
+        elif hasattr(item, "close"):
+            with contextlib.suppress(OSError, ValueError):
+                item.close()
+
+
 def _persist_artifact(
     db: AsyncSession,
     *,
@@ -205,7 +221,7 @@ def _persist_artifact(
     execution_id: str,
     step_id: str | None,
     name: str,
-    data: bytes,
+    data: bytes | io.IOBase | BinaryIO,
     size: int,
     used: set[str],
 ) -> Artifact:
@@ -214,6 +230,42 @@ def _persist_artifact(
     mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
     object_key, sha256 = artifact_service.put_bytes(
         run_id, execution_id, filename, data, mime=mime
+    )
+    artifact = Artifact(
+        run_id=run_id,
+        step_id=step_id,
+        object_key=object_key,
+        filename=filename,
+        size_bytes=size,
+        mime_type=mime,
+        sha256=sha256,
+    )
+    db.add(artifact)
+    return artifact
+
+
+async def _persist_artifact_async(
+    db: AsyncSession,
+    *,
+    run_id: str,
+    execution_id: str,
+    step_id: str | None,
+    name: str,
+    source: bytes | io.IOBase | BinaryIO,
+    size: int,
+    used: set[str],
+) -> Artifact:
+    """P4：在线程池中流式上传制品至 MinIO，不阻塞 asyncio 事件循环。"""
+    filename = _unique_filename(name, used)
+    used.add(filename)
+    mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    object_key, sha256 = await asyncio.to_thread(
+        artifact_service.put_bytes,
+        run_id,
+        execution_id,
+        filename,
+        source,
+        mime=mime,
     )
     artifact = Artifact(
         run_id=run_id,
@@ -263,30 +315,44 @@ async def persist_sandbox_result(
         )
     await finish_execution(db, execution, normalized, user_id=user_id)
 
-    used: set[str] = set()
-    for item in payload.get("artifacts") or []:
-        if not isinstance(item, dict) or not isinstance(item.get("data"), bytes):
-            continue
-        _persist_artifact(
-            db,
-            run_id=run_id,
-            execution_id=execution.id,
-            step_id=step_id,
-            name=str(item.get("name") or "unnamed"),
-            data=item["data"],
-            size=int(item.get("size") or len(item["data"])),
-            used=used,
-        )
+    raw_artifacts = list(payload.get("artifacts") or [])
+    try:
+        used: set[str] = set()
+        for item in raw_artifacts:
+            if not isinstance(item, dict):
+                continue
+            stream = item.get("stream")
+            raw_data = item.get("data")
+            if stream is not None and hasattr(stream, "read"):
+                source: bytes | io.IOBase | BinaryIO = stream
+                declared_size = int(item.get("size") or 0)
+            elif isinstance(raw_data, bytes):
+                source = raw_data
+                declared_size = int(item.get("size") or len(raw_data))
+            else:
+                continue
+            await _persist_artifact_async(
+                db,
+                run_id=run_id,
+                execution_id=execution.id,
+                step_id=step_id,
+                name=str(item.get("name") or "unnamed"),
+                source=source,
+                size=declared_size,
+                used=used,
+            )
 
-    truncated = payload.get("artifact_truncated")
-    if truncated:
-        await write_audit(
-            db,
-            user_id=user_id,
-            action="artifact_truncated",
-            target_type="sandbox_execution",
-            target_id=execution.id,
-            detail=truncated,
-        )
-    await db.flush()
-    return execution
+        truncated = payload.get("artifact_truncated")
+        if truncated:
+            await write_audit(
+                db,
+                user_id=user_id,
+                action="artifact_truncated",
+                target_type="sandbox_execution",
+                target_id=execution.id,
+                detail=truncated,
+            )
+        await db.flush()
+        return execution
+    finally:
+        close_artifact_streams(raw_artifacts)

@@ -392,11 +392,30 @@ class SandboxExecutor(ToolExecutor):
                         * 1024
                         * 1024,
                     ):
-                        files.append(
-                            {"name": item.name, "size": item.size, "data": item.data}
-                        )
+                        if item.stream is not None:
+                            files.append(
+                                {
+                                    "name": item.name,
+                                    "size": item.size,
+                                    "stream": item.stream,
+                                    "sha256": item.sha256,
+                                }
+                            )
+                        else:
+                            files.append(
+                                {
+                                    "name": item.name,
+                                    "size": item.size,
+                                    "data": item.data,
+                                }
+                            )
                 except SandboxOutputLimit as exc:
                     artifact_truncated = {"reason": exc.reason, "message": str(exc)}
+                except BaseException:
+                    from app.services.sandbox_service import close_artifact_streams
+
+                    close_artifact_streams(files)
+                    raise
                 result["_sandbox_artifacts"] = files
                 result["_sandbox_artifact_truncated"] = artifact_truncated
                 return result

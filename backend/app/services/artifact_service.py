@@ -614,7 +614,7 @@ def put_bytes(
     run_id: str,
     execution_id: str,
     filename: str,
-    data: bytes | io.IOBase,
+    data: bytes | io.IOBase | BinaryIO,
     mime: str | None = None,
 ) -> tuple[str, str]:
     """服务端直传一个制品到对象存储，返回 `(object_key, sha256)`。

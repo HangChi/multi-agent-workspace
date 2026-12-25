@@ -1079,20 +1079,26 @@ class ReActRunner:
                 "cost_cents": 0,
                 "duration_ms": tool_duration_ms,
             }
-            await save_step(tool_step)
-            if sandbox_payload is not None and self.on_sandbox_result is not None:
-                await self.on_sandbox_result(
-                    {
-                        "run_id": run_id,
-                        "step_seq": seq,
-                        "tool_name": tc.name,
-                        "step_id": tool_step["id"],
-                        "step": tool_step,
-                        "payload": sandbox_payload,
-                        "result": sandbox_payload.get("_result", output),
-                        "duration_ms": tool_duration_ms,
-                    }
-                )
+            try:
+                await save_step(tool_step)
+                if sandbox_payload is not None and self.on_sandbox_result is not None:
+                    await self.on_sandbox_result(
+                        {
+                            "run_id": run_id,
+                            "step_seq": seq,
+                            "tool_name": tc.name,
+                            "step_id": tool_step["id"],
+                            "step": tool_step,
+                            "payload": sandbox_payload,
+                            "result": sandbox_payload.get("_result", output),
+                            "duration_ms": tool_duration_ms,
+                        }
+                    )
+            finally:
+                if sandbox_payload is not None:
+                    from app.services.sandbox_service import close_artifact_streams
+
+                    close_artifact_streams(sandbox_payload.get("artifacts") or [])
             await publish_event(
                 {
                     "type": "step_update",

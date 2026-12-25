@@ -43,16 +43,19 @@
 from __future__ import annotations
 
 import codecs
+import contextlib
+import hashlib
 import io
 import ipaddress
 import logging
 import tarfile
+import tempfile
 import threading
 import time
 import types
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, Self
+from typing import Any, BinaryIO, Literal, Self, cast
 
 import requests
 from docker.errors import APIError, DockerException, ImageNotFound
@@ -96,8 +99,15 @@ _LANG_SPEC: dict[str, tuple[str, list[str]]] = {
     "shell": ("run.sh", ["bash", f"{CODE_DIR}/run.sh"]),
 }
 
-# 等待轮询步长（秒）。R-06 要求分段等待，否则取消要等到超时才生效。
+# 等待轮询步长（秒）。配合内存级 _CancelWatchdog（100ms 探针、0 Docker 请求），
+# 常规等待保持 1.0s 长轮询不增加 Daemon 负载，取消触发时立即 SIGKILL 唤醒（<300ms）。
 _POLL_INTERVAL = 1.0
+_STATS_SAMPLE_INTERVAL = 0.5
+_CANCEL_WATCH_INTERVAL = 0.1
+
+# 沙箱制品流式溢盘阈值（2 MiB）：小文件留存内存零磁盘开销，大文件自动溢盘不占 Worker RAM（P4）。
+SPOOLED_ARTIFACT_MAX_MEMORY_BYTES = 2 * 1024 * 1024
+_STREAM_CHUNK_BYTES = 64 * 1024
 
 # 单次 get_archive 读入内存的硬上限（防止 tar 流把 Worker 撑爆）。
 # 真正的业务上限由调用方传入的 max_* 参数控制，这里只是兜底。
@@ -153,13 +163,53 @@ class InputFile:
     data: bytes
 
 
-@dataclass(frozen=True)
 class OutputFile:
-    """从 `output/` 取回的一个产物文件。"""
+    """从 `output/` 取回的一个产物文件（P4：支持 SpooledTemporaryFile 流式溢盘，同时兼容 `.data` 按需读取）。"""
 
-    name: str
-    size: int
-    data: bytes
+    def __init__(
+        self,
+        name: str,
+        size: int,
+        data: bytes | None = None,
+        *,
+        stream: tempfile.SpooledTemporaryFile[bytes]
+        | io.IOBase
+        | BinaryIO
+        | None = None,
+        sha256: str | None = None,
+    ) -> None:
+        self.name = name
+        self.size = size
+        self._data = data
+        self.stream = stream
+        self.sha256 = sha256
+
+    @property
+    def data(self) -> bytes:
+        if self._data is not None:
+            return self._data
+        if self.stream is not None:
+            pos = self.stream.tell()
+            self.stream.seek(0)
+            raw = self.stream.read()
+            self.stream.seek(pos)
+            return raw if isinstance(raw, bytes) else bytes(raw)
+        return b""
+
+    @property
+    def is_spooled_to_disk(self) -> bool:
+        return bool(getattr(self.stream, "_rolled", False))
+
+    def open_stream(self) -> BinaryIO:
+        if self.stream is not None:
+            self.stream.seek(0)
+            return cast(BinaryIO, self.stream)
+        return io.BytesIO(self._data or b"")
+
+    def close(self) -> None:
+        if self.stream is not None:
+            with contextlib.suppress(OSError, ValueError):
+                self.stream.close()
 
 
 @dataclass(frozen=True)
@@ -411,8 +461,14 @@ class _OutputCapture:
 class _ResourceSampler:
     """Retain live cgroup samples without delaying cancellation or time limits."""
 
-    def __init__(self, sample: Callable[[], tuple[int | None, int | None]]) -> None:
+    def __init__(
+        self,
+        sample: Callable[[], tuple[int | None, int | None]],
+        *,
+        interval: float = _STATS_SAMPLE_INTERVAL,
+    ) -> None:
         self._sample = sample
+        self._interval = max(0.05, interval)
         self._stop = threading.Event()
         self.values: tuple[int | None, int | None] = (None, None)
         self._thread = threading.Thread(target=self._consume, daemon=True)
@@ -428,13 +484,49 @@ class _ResourceSampler:
                 for previous, current in zip(self.values, measured, strict=True)
             )
             self.values = cpu, memory
-            if self._stop.wait(0.1):
+            if self._stop.wait(self._interval):
                 return
 
     def finish(self) -> tuple[int | None, int | None]:
         self._stop.set()
         self._thread.join(timeout=0.5)
         return self.values
+
+
+class _CancelWatchdog:
+    """P5: 零 Docker 请求的内存级取消看门狗，在阻塞 wait 期间 <300ms 触发幂等 SIGKILL。"""
+
+    def __init__(
+        self,
+        abort_check: Callable[[], bool],
+        on_cancel: Callable[[], None],
+        *,
+        interval: float = _CANCEL_WATCH_INTERVAL,
+    ) -> None:
+        self._abort_check = abort_check
+        self._on_cancel = on_cancel
+        self._interval = max(0.02, interval)
+        self._stop = threading.Event()
+        self.triggered = threading.Event()
+        self._thread = threading.Thread(target=self._watch, daemon=True)
+        self._thread.start()
+
+    def _watch(self) -> None:
+        while not self._stop.wait(self._interval):
+            try:
+                should_abort = bool(self._abort_check())
+            except Exception as exc:  # noqa: BLE001 - 取消探针异常不得杀死看门狗或误杀容器
+                logger.debug("沙箱取消探针检查异常，忽略单轮：%s", exc)
+                continue
+            if should_abort:
+                self.triggered.set()
+                self._on_cancel()
+                return
+
+    def finish(self) -> bool:
+        self._stop.set()
+        self._thread.join(timeout=0.5)
+        return self.triggered.is_set()
 
 
 class SandboxRun:
@@ -496,6 +588,8 @@ class SandboxRun:
         self._metrics: _ResourceSampler | None = None
         self._output_callback = output_callback
         self._executed = False
+        self._kill_lock = threading.Lock()
+        self._killed_once = False
         # Filled after the process exits. These are facts for the caller to persist,
         # not a substitute for the kernel policy decision.
         self.egress_accesses: list[dict[str, Any]] = []
@@ -653,8 +747,7 @@ class SandboxRun:
                             "file_size",
                             f"产物 {name} 大小 {member.size} 超过单文件上限 {limit_file}",
                         )
-                    total += member.size
-                    if total > limit_total:
+                    if total + member.size > limit_total:
                         raise SandboxOutputLimit(
                             "total_size",
                             f"产物总量超过上限 {limit_total} 字节",
@@ -662,7 +755,40 @@ class SandboxRun:
                     handle = tar.extractfile(member)
                     if handle is None:  # pragma: no cover - isfile 已过滤
                         continue
-                    yield OutputFile(name=name, size=member.size, data=handle.read())
+                    # 生命周期跨 yield 移交调用方与 persist_sandbox_result finally 关闭
+                    spool: tempfile.SpooledTemporaryFile[bytes] = (
+                        tempfile.SpooledTemporaryFile(  # noqa: SIM115
+                            max_size=SPOOLED_ARTIFACT_MAX_MEMORY_BYTES, mode="w+b"
+                        )
+                    )
+                    hasher = hashlib.sha256()
+                    written = 0
+                    try:
+                        while chunk := handle.read(_STREAM_CHUNK_BYTES):
+                            written += len(chunk)
+                            if written > limit_file:
+                                raise SandboxOutputLimit(
+                                    "file_size",
+                                    f"产物 {name} 大小 {written} 超过单文件上限 {limit_file}",
+                                )
+                            if total + written > limit_total:
+                                raise SandboxOutputLimit(
+                                    "total_size",
+                                    f"产物总量超过上限 {limit_total} 字节",
+                                )
+                            hasher.update(chunk)
+                            spool.write(chunk)
+                        total += written
+                        spool.seek(0)
+                    except BaseException:
+                        spool.close()
+                        raise
+                    yield OutputFile(
+                        name=name,
+                        size=written,
+                        stream=spool,
+                        sha256=hasher.hexdigest(),
+                    )
         except tarfile.TarError as exc:
             raise SandboxInfraError(f"产物归档解析失败：{exc}") from exc
 
@@ -921,10 +1047,16 @@ class SandboxRun:
             )
             self._storage.start()
             deadline = time.monotonic() + 5
+            attempt = 0
             while time.monotonic() < deadline:
                 if b"storage-ready" in self._storage.logs(tail=1):
                     return
-                time.sleep(0.02)
+                delay = min(0.02 * (2 ** min(attempt, 3)), 0.16)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(delay, remaining))
+                attempt += 1
             raise SandboxInfraError("有界沙箱存储未就绪，拒绝启动脚本")
         except (APIError, DockerException) as exc:
             raise SandboxInfraError("无法启动有界沙箱存储，拒绝启动脚本") from exc
@@ -1088,43 +1220,56 @@ class SandboxRun:
             raise SandboxInfraError(f"启动沙箱容器失败：{exc}") from exc
 
         self._metrics = _ResourceSampler(lambda: self._sample_stats(container))
+        watchdog = (
+            _CancelWatchdog(self._abort_check, lambda: self._kill(container))
+            if self._abort_check is not None
+            else None
+        )
         started = time.monotonic()
         timed_out = False
         cancelled = False
         exit_code: int | None = None
         deadline = started + self.limits.timeout_s
 
-        while True:
-            try:
-                self._assert_egress_healthy()
-            except SandboxInfraError:
-                self._kill(container)
-                raise
-            if self._capture.error is not None:
-                self._kill(container)
-                raise SandboxInfraError(
-                    "沙箱输出采集失败，已终止脚本"
-                ) from self._capture.error
-            if self._abort_check is not None and self._abort_check():
+        try:
+            while True:
+                try:
+                    self._assert_egress_healthy()
+                except SandboxInfraError:
+                    self._kill(container)
+                    raise
+                if self._capture.error is not None:
+                    self._kill(container)
+                    raise SandboxInfraError(
+                        "沙箱输出采集失败，已终止脚本"
+                    ) from self._capture.error
+                if (watchdog is not None and watchdog.triggered.is_set()) or (
+                    self._abort_check is not None and self._abort_check()
+                ):
+                    cancelled = True
+                    self._kill(container)
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    self._kill(container)
+                    break
+                try:
+                    # timeout 是 HTTP 请求超时：常规保持 1s 长轮询减少 Daemon 请求，
+                    # 运行中取消由 _CancelWatchdog 在 <300ms 内发送 SIGKILL 立即唤醒 wait（R-06 / P5）。
+                    result = container.wait(timeout=min(_POLL_INTERVAL, remaining))
+                    exit_code = int(result["StatusCode"])
+                    if watchdog is not None and watchdog.triggered.is_set():
+                        cancelled = True
+                    break
+                except requests.exceptions.RequestException:
+                    # 超时轮询的正常路径（实测是 ConnectionError 而非 ReadTimeout）
+                    continue
+                except (APIError, DockerException) as exc:
+                    raise SandboxInfraError(f"等待沙箱容器失败：{exc}") from exc
+        finally:
+            if watchdog is not None and watchdog.finish():
                 cancelled = True
-                self._kill(container)
-                break
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                timed_out = True
-                self._kill(container)
-                break
-            try:
-                # timeout 是 HTTP 请求超时：用它做 1s 轮询，而不是一次性阻塞到
-                # 超时点——否则取消要等满 timeout 才生效（R-06）
-                result = container.wait(timeout=min(_POLL_INTERVAL, remaining))
-                exit_code = int(result["StatusCode"])
-                break
-            except requests.exceptions.RequestException:
-                # 超时轮询的正常路径（实测是 ConnectionError 而非 ReadTimeout）
-                continue
-            except (APIError, DockerException) as exc:
-                raise SandboxInfraError(f"等待沙箱容器失败：{exc}") from exc
 
         duration_ms = int((time.monotonic() - started) * 1000)
 
@@ -1165,11 +1310,15 @@ class SandboxRun:
         )
 
     def _kill(self, container: Any) -> None:
-        """SIGKILL 立即终止。
+        """幂等 SIGKILL 立即终止（单次执行内最多向同一容器发送一次 SIGKILL）。
 
         用 SIGKILL 而不是 SIGTERM：脚本可以在 SIGTERM 里挂个 handler 赖着不走，
         而 FR-014 要求取消立即生效。
         """
+        with self._kill_lock:
+            if self._killed_once:
+                return
+            self._killed_once = True
         try:
             container.kill(signal="SIGKILL")
         except (APIError, DockerException) as exc:
