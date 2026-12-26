@@ -18,6 +18,9 @@ import hashlib
 import os
 import pathlib
 import platform
+import random
+import time
+import urllib.error
 import urllib.request
 
 # 版本与校验和必须与发布页一致；升级时三处同改（release + 两个 digest + license commit）。
@@ -32,14 +35,22 @@ MAX_BYTES = 150_000_000
 
 _ASSETS = (
     (
-        f"https://github.com/minio/minio/releases/download/{RELEASE}/minio.linux-{{arch}}.{RELEASE}",
+        (
+            f"https://github.com/minio/minio/releases/download/{RELEASE}/minio.linux-{{arch}}.{RELEASE}",
+        ),
         "/usr/local/bin/minio",
     ),
     (
-        f"https://raw.githubusercontent.com/minio/minio/{LICENSE_COMMIT}/LICENSE",
+        (
+            f"https://raw.githubusercontent.com/minio/minio/{LICENSE_COMMIT}/LICENSE",
+            f"https://github.com/minio/minio/raw/{LICENSE_COMMIT}/LICENSE",
+        ),
         "/usr/share/licenses/minio/LICENSE",
     ),
 )
+
+_RETRYABLE_HTTP_CODES = {408, 429, 500, 502, 503, 504}
+_MAX_ATTEMPTS = 6
 
 
 def build_arch() -> str:
@@ -52,23 +63,49 @@ def build_arch() -> str:
     return arch
 
 
-def fetch(url: str, expected_sha256: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=120) as response:
-        data = response.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
-        raise SystemExit(f"asset too large: {url}")
-    actual = hashlib.sha256(data).hexdigest()
-    if actual != expected_sha256:
-        raise SystemExit(f"checksum mismatch for {url}: {actual}")
-    return data
+def fetch(urls: tuple[str, ...], expected_sha256: str) -> bytes:
+    last_exc: Exception | None = None
+    for attempt in range(_MAX_ATTEMPTS):
+        url = urls[attempt % len(urls)]
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "agent-workbench-minio-installer/1.0"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120) as response:
+                data = response.read(MAX_BYTES + 1)
+            if len(data) > MAX_BYTES:
+                raise SystemExit(f"asset too large: {url}")
+            actual = hashlib.sha256(data).hexdigest()
+            if actual != expected_sha256:
+                raise SystemExit(f"checksum mismatch for {url}: {actual}")
+            return data
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if exc.code not in _RETRYABLE_HTTP_CODES or attempt == _MAX_ATTEMPTS - 1:
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            last_exc = exc
+            if attempt == _MAX_ATTEMPTS - 1:
+                raise
+        delay = min(1.5 * (2**attempt), 20.0) + random.uniform(0.0, 0.5)
+        print(
+            f"transient error fetching {url} ({last_exc}); retrying in {delay:.1f}s "
+            f"(attempt {attempt + 1}/{_MAX_ATTEMPTS})",
+            flush=True,
+        )
+        time.sleep(delay)
+    raise SystemExit(f"failed to fetch MinIO asset after {_MAX_ATTEMPTS} attempts: {last_exc}")
 
 
 def main() -> None:
     arch = build_arch()
-    for template, target in _ASSETS:
-        url = template.format(arch=arch) if "{arch}" in template else template
-        expected = DIGESTS[arch] if url.endswith(f".{RELEASE}") else LICENSE_DIGEST
-        data = fetch(url, expected)
+    for templates, target in _ASSETS:
+        urls = tuple(
+            tpl.format(arch=arch) if "{arch}" in tpl else tpl for tpl in templates
+        )
+        expected = DIGESTS[arch] if urls[0].endswith(f".{RELEASE}") else LICENSE_DIGEST
+        data = fetch(urls, expected)
         path = pathlib.Path(target)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)

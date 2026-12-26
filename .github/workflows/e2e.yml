@@ -37,7 +37,8 @@ jobs:
           sed -i 's|@localhost:5432|@postgres:5432|g' deploy/.env
           sed -i 's|redis://localhost:6379|redis://redis:6379|g' deploy/.env
           sed -i 's|^CORS_ORIGINS=.*|CORS_ORIGINS=http://127.0.0.1:8080,http://localhost:8080|' deploy/.env
-          docker compose -p aw -f deploy/docker-compose.yml up -d --build
+          docker compose -p aw -f deploy/docker-compose.yml build api frontend minio dns-proxy
+          docker compose -p aw -f deploy/docker-compose.yml up -d
 
       - name: 等健康与就绪（最多 5 分钟）
         run: |

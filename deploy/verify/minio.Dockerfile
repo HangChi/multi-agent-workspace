@@ -11,6 +11,9 @@ RUN ARCH="$TARGETARCH" python - <<'PY'
 import hashlib
 import os
 import pathlib
+import random
+import time
+import urllib.error
 import urllib.request
 
 arch = os.environ['ARCH']
@@ -23,15 +26,30 @@ digests = {
 }
 release = 'RELEASE.2025-09-07T16-13-09Z'
 assets = [
-    (f'https://github.com/minio/minio/releases/download/{release}/minio.linux-{arch}.{release}',
+    ((f'https://github.com/minio/minio/releases/download/{release}/minio.linux-{arch}.{release}',),
      '/usr/local/bin/minio', digests[arch]),
-    ('https://raw.githubusercontent.com/minio/minio/07c3a429bfed433e49018cb0f78a52145d4bedeb/LICENSE',
+    (('https://raw.githubusercontent.com/minio/minio/07c3a429bfed433e49018cb0f78a52145d4bedeb/LICENSE',
+      'https://github.com/minio/minio/raw/07c3a429bfed433e49018cb0f78a52145d4bedeb/LICENSE'),
      '/usr/share/licenses/minio/LICENSE',
      '0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0'),
 ]
-for url, target, expected in assets:
-    with urllib.request.urlopen(url, timeout=120) as response:
-        data = response.read(150_000_001)
+retryable = {408, 429, 500, 502, 503, 504}
+for urls, target, expected in assets:
+    data = b''
+    for attempt in range(6):
+        url = urls[attempt % len(urls)]
+        req = urllib.request.Request(url, headers={'User-Agent': 'aw-verify-minio-installer/1.0'})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as response:
+                data = response.read(150_000_001)
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code not in retryable or attempt == 5:
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if attempt == 5:
+                raise
+        time.sleep(min(1.5 * (2 ** attempt), 20.0) + random.uniform(0.0, 0.5))
     if len(data) > 150_000_000 or hashlib.sha256(data).hexdigest() != expected:
         raise SystemExit('official MinIO asset checksum/size mismatch')
     path = pathlib.Path(target)
