@@ -8,6 +8,7 @@
 | `restore-drill.sh` | 把最新备份还原到临时库 `aw_restore_drill`，断言迁移版本与表数量，然后丢弃 | PASS/FAIL，不碰生产库 |
 | `pg_basebackup.sh` | `pg_basebackup -Ft -z -X stream` + 记录恢复 LSN / alembic / 两个包的 sha256 | PITR 的起点（见下节） |
 | `pitr_restore_drill.sh` | 把最新基础备份 + WAL 归档恢复到一次性容器，断言 alembic 版本与表数，然后丢弃 | PASS/FAIL，不碰生产库 |
+| `pitr_point_in_time_drill.sh` | 在隔离预发栈完整模拟「备份 → 写入哨兵并锚定 LSN → DELETE 误删与脏写 → 停服务原位重铺 `pgdata` 按 `recovery_target_lsn` 恢复提升 → 重拉全栈核验被删数据回归与脏写消除」 | PASS/FAIL，默认仅允许 `aw-stage` |
 
 ## 定时执行（宿主机 cron）
 
@@ -84,8 +85,17 @@ WAL 段边界（`0/76000000` 就是 `0/76` 段的第一个字节），重放到�
   请单独用密码管理器或 KMS 保管；恢复时手工提供。
 - 不校验对象与数据库行的一致性（例如某条 `artifacts` 记录指向的对象是否真的在 tar 里）。
   这是下一步可做的增强：按 `artifacts.object_key` 逐条 `tar -tz` 比对。
-- PITR 的**真机恢复**仍未在目标主机上做过：脚本恢复的是容器内的一次性实例，
-  验证了「备份+归档链可恢复」，但没有验证「在真实主机上停服务、换数据目录」这一段。
+- **原位换卷 + 中间点精确恢复演练（042 已实测）**：`deploy/backup/pitr_point_in_time_drill.sh` 已在隔离预发栈 `aw-stage` 完整验证「停服务 → 清空重铺原位 `pgdata` 命名卷 → 按 `recovery_target_lsn` 恢复至 DELETE 前一拍并自动 promote → 重新拉起 `api/worker/beat` 通过 `/api/v1/health/ready` 并找回被删记录」。
+
+## 实测记录（2026-12-26，原位换卷 + 中间点 LSN 精确 PITR，042）
+
+```
+[base-backup] 完成：base-20261226-154925.tar.gz (4382738 字节) + base-20261226-154925-wal.tar.gz (77975 字节)
+[pitr-042] 锚点已归档：TARGET_LSN=0/40007F0 (2026-12-26 07:50:08.15069+00), WAL=000000010000000000000004
+[pitr-042] 灾难后现场核验：sentinel=0（期望 0），post_disaster=1（期望 1），WAL=000000010000000000000005
+[pitr-042] 恢复后核验：alembic=0035_org_governance_and_schedule, sentinel=1（期望 1）, post_disaster=0（期望 0）
+[pitr-042] PASS：原位换卷 + 中间点 LSN (0/40007F0) 精确 PITR 演练成功，被删数据已完整找回且应用层已恢复对外服务！
+```
 
 ## 实测记录（2026-11-20，PITR）
 

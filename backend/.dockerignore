@@ -5,9 +5,8 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 
-# 测试、覆盖率与静态检查缓存（避免数百 MB 缓存与临时私钥进入构建上下文）
+# 测试、覆盖率与静态检查缓存（避免数百 MB 缓存与临时私钥进入构建上下文；scripts/ 需进镜像供空库 bootstrap 使用）
 tests/
-scripts/
 .pytest_cache/
 .pytest-tmp/
 .mypy_cache/

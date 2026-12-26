@@ -23,7 +23,7 @@ services:
   # ---------- 基础设施 ----------
   postgres:
     image: postgres:16-alpine
-    container_name: aw-postgres
+    container_name: ${AW_CONTAINER_PREFIX:-aw}-postgres
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-aw}
@@ -52,7 +52,7 @@ services:
           -c "archive_command=test ! -f /wal-archive/%f && cp %p /wal-archive/%f" \
           -c archive_timeout=${POSTGRES_ARCHIVE_TIMEOUT:-300}
     ports:
-      - '127.0.0.1:5432:5432'
+      - '127.0.0.1:${AW_PG_PORT:-5432}:5432'
     volumes:
       - pgdata:/var/lib/postgresql/data
       - pgwal:/wal-archive
@@ -70,10 +70,10 @@ services:
 
   redis:
     image: redis:7-alpine
-    container_name: aw-redis
+    container_name: ${AW_CONTAINER_PREFIX:-aw}-redis
     restart: unless-stopped
     ports:
-      - '127.0.0.1:6379:6379'
+      - '127.0.0.1:${AW_REDIS_PORT:-6379}:6379'
     volumes:
       - redisdata:/data
     logging: *default-logging
@@ -96,15 +96,15 @@ services:
     build:
       context: ./minio
     image: aw-minio:RELEASE.2025-09-07T16-13-09Z
-    container_name: aw-minio
+    container_name: ${AW_CONTAINER_PREFIX:-aw}-minio
     restart: unless-stopped
     command: server /data --console-address ':9001'
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
     ports:
-      - '127.0.0.1:9000:9000'
-      - '127.0.0.1:9001:9001'
+      - '127.0.0.1:${AW_MINIO_API_PORT:-9000}:9000'
+      - '127.0.0.1:${AW_MINIO_CONSOLE_PORT:-9001}:9001'
     volumes:
       - miniodata:/data
     logging: *default-logging
@@ -129,7 +129,7 @@ services:
     build:
       context: ./dns-proxy
     image: aw-dns-proxy:1
-    container_name: aw-dns-proxy
+    container_name: ${AW_CONTAINER_PREFIX:-aw}-dns-proxy
     restart: unless-stopped
     environment:
       # 上游解析器，逗号分隔；多个时 dnsmasq 同时查询并取最快应答。
@@ -167,14 +167,14 @@ services:
   # 启动方式：docker compose --profile mock up -d
   llm-gateway:
     image: python:3.12-slim
-    container_name: aw-llm-gateway
+    container_name: ${AW_CONTAINER_PREFIX:-aw}-llm-gateway
     restart: unless-stopped
     profiles: ['mock']
     command: python /app/server.py
     # 仅 mock profile 暴露：验收脚本要能重置失败计数器（s7_run_retry.py）。
     # 生产 profile 不起这个服务，因此不增加生产攻击面。
     ports:
-      - "127.0.0.1:4000:4000"
+      - "127.0.0.1:${AW_MOCK_LLM_PORT:-4000}:4000"
     environment:
       PORT: '4000'
       MOCK_LLM_MODE: ${MOCK_LLM_MODE:-auto}
@@ -196,8 +196,8 @@ services:
   # 一次性迁移：建表（alembic upgrade head），api/worker/beat 依赖其完成
   migrate:
     # 复用 aw-api 镜像（同一份代码；见 api 服务上的说明）
-    image: aw-api
-    container_name: aw-migrate
+    image: ${AW_API_IMAGE:-aw-api}
+    container_name: ${AW_CONTAINER_PREFIX:-aw}-migrate
     command: alembic upgrade head
     environment: &app_env
       APP_ENV: ${APP_ENV:-production}
@@ -230,6 +230,8 @@ services:
       # 018：外部通知是否允许私网目标。默认 false（只放行公网，防 SSRF）；
       # 纯内网部署、接收端是内网告警网关时置 true（仍拦云元数据地址）。
       NOTIFICATION_ALLOW_PRIVATE_HOSTS: ${NOTIFICATION_ALLOW_PRIVATE_HOSTS:-false}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      FRONTEND_SENTRY_DSN: ${FRONTEND_SENTRY_DSN:-}
     logging: *default-logging
     depends_on:
       postgres:
@@ -245,8 +247,8 @@ services:
     # 后端只构建**一份**镜像：worker/beat/migrate/app 全部用 image: aw-api 复用。
     # 此前每个服务各自 build，于是出现 5 个内容几乎相同的 aw-* 镜像（各 881MB），
     # 每次改一行代码要重复构建 5 次，还容易漏建某个服务→版本漂移。
-    image: aw-api
-    container_name: aw-api
+    image: ${AW_API_IMAGE:-aw-api}
+    container_name: ${AW_CONTAINER_PREFIX:-aw}-api
     restart: unless-stopped
     environment: *app_env
     logging: *default-logging
@@ -277,8 +279,8 @@ services:
 
   worker:
     # 复用 aw-api 镜像（同一份代码；见 api 服务上的说明）
-    image: aw-api
-    container_name: aw-worker
+    image: ${AW_API_IMAGE:-aw-api}
+    container_name: ${AW_CONTAINER_PREFIX:-aw}-worker
     restart: unless-stopped
     # 并发度可配：每个任务会调 LLM + 工具，过高会同时打满 API 限流与内存
     command: celery -A app.tasks.celery_app:celery_app worker --loglevel=${LOG_LEVEL:-info} --concurrency=${WORKER_CONCURRENCY:-2}
@@ -304,7 +306,7 @@ services:
       SBX_ARTIFACT_MAX_FILE_MB: ${SBX_ARTIFACT_MAX_FILE_MB:-20}
       SBX_ARTIFACT_MAX_TOTAL_MB: ${SBX_ARTIFACT_MAX_TOTAL_MB:-50}
       SBX_NETWORK_PREFIX: ${SBX_NETWORK_PREFIX:-aw-sbx}
-      EGRESS_DNS_PROXY: ${EGRESS_DNS_PROXY:-aw-dns-proxy}
+      EGRESS_DNS_PROXY: ${EGRESS_DNS_PROXY:-${AW_CONTAINER_PREFIX:-aw}-dns-proxy}
       EGRESS_BUILTIN_BLACKLIST: ${EGRESS_BUILTIN_BLACKLIST:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,127.0.0.0/8}
       EGRESS_RECORD_ENABLED: ${EGRESS_RECORD_ENABLED:-true}
       TOOL_DENY_THRESHOLD: ${TOOL_DENY_THRESHOLD:-5}
@@ -349,8 +351,8 @@ services:
 
   beat:
     # 复用 aw-api 镜像（同一份代码；见 api 服务上的说明）
-    image: aw-api
-    container_name: aw-beat
+    image: ${AW_API_IMAGE:-aw-api}
+    container_name: ${AW_CONTAINER_PREFIX:-aw}-beat
     restart: unless-stopped
     command: celery -A app.tasks.celery_app:celery_app beat --loglevel=${LOG_LEVEL:-info}
     # beat 也会执行 DB 任务（僵尸 Run 回收），同样需要 NullPool（与 worker 同理）
@@ -396,7 +398,7 @@ services:
   app:
     extends:
       service: worker
-    container_name: aw-app
+    container_name: ${AW_CONTAINER_PREFIX:-aw}-app
     profiles: ['single']
     command: ['/opt/aw/docker/all-in-one.sh']
     # 合并后 API 也在这台容器里，需要把 8000 暴露给 frontend 所在网络。
@@ -430,7 +432,7 @@ services:
   # 已就绪，接任何接收端都不用改规则。
   prometheus:
     image: prom/prometheus:v3.14.0
-    container_name: aw-prometheus
+    container_name: ${AW_CONTAINER_PREFIX:-aw}-prometheus
     restart: unless-stopped
     profiles: ['observability']
     command:
@@ -441,7 +443,7 @@ services:
       - ./observability/alerts.yml:/etc/prometheus/alerts.yml:ro
       - promdata:/prometheus
     ports:
-      - '127.0.0.1:9090:9090'
+      - '127.0.0.1:${AW_PROMETHEUS_PORT:-9090}:9090'
     logging: *default-logging
     deploy:
       resources:
@@ -458,7 +460,7 @@ services:
   # 只绑定 127.0.0.1：看板里有成本与错误率，属于内部运维视图。
   grafana:
     image: grafana/grafana:11.5.2
-    container_name: aw-grafana
+    container_name: ${AW_CONTAINER_PREFIX:-aw}-grafana
     restart: unless-stopped
     profiles: ['observability']
     environment:
@@ -474,7 +476,7 @@ services:
       - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafanadata:/var/lib/grafana
     ports:
-      - '127.0.0.1:3000:3000'
+      - '127.0.0.1:${AW_GRAFANA_PORT:-3000}:3000'
     logging: *default-logging
     deploy:
       resources:
@@ -487,7 +489,8 @@ services:
   frontend:
     build:
       context: ../frontend
-    container_name: aw-frontend
+    image: ${AW_FRONTEND_IMAGE:-aw-frontend}
+    container_name: ${AW_CONTAINER_PREFIX:-aw}-frontend
     restart: unless-stopped
     # 默认仅绑定宿主机回环口供 Caddy 反代与本机健康检查（O-05），避免 Docker iptables 绕过防火墙对公网裸露明文 HTTP；
     # 无外层反代的纯内网直连部署可在 .env 中显式设置 FRONTEND_BIND_HOST=0.0.0.0

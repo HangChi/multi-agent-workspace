@@ -40,6 +40,7 @@ RUN uv sync --locked --no-dev --no-install-project
 
 # 应用代码（必须在依赖装好之后复制，否则任何代码改动都会让上面那层缓存失效）
 COPY app ./app
+COPY scripts ./scripts
 COPY alembic.ini ./
 COPY alembic ./alembic
 # 单容器模式的启动脚本（api+worker+beat 同进程组）；多容器模式不用它
@@ -65,7 +66,9 @@ WORKDIR /opt/aw
 # Stdio MCP Server，生产 Worker / API 容器需直接具备对应运行时。
 COPY --from=ghcr.io/astral-sh/uv:0.12.5@sha256:e85be844203885286c60ffad8a858d48afb6c5a5c237ca0e67f12e74b8f174b1 /uv /uvx /usr/local/bin/
 
-RUN apt-get update && \
+RUN (apt-get -o Acquire::http::Timeout=10 -o Acquire::Retries=1 update || \
+     (sed -i 's|deb.debian.org|mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || true; \
+      apt-get -o Acquire::Retries=2 update)) && \
     apt-get install -y --no-install-recommends nodejs npm ca-certificates && \
     rm -rf /var/lib/apt/lists/* && \
     # 非 root 运行：创建低权限用户；应用目录归 app 所有（beat 需写 celerybeat-schedule，npx/uvx 需写缓存）

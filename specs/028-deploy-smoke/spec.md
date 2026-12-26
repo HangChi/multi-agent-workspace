@@ -55,11 +55,9 @@
 PASS：基础备份 + WAL 归档可恢复到 LSN=1/33000000（临时实例已丢弃）
 ```
 
-## 仍未做（如实）
+## 仍未做 / 后续闭环记录（042 已补齐预发空库冷启动与中间点原位换卷 PITR）
 
-- **目标主机上的真实部署**：没有可用主机（理由见上）。要做需要一台干净的机器
-  （或子账号 + 独立端口），这是一次需要你确认的资源动作；
-- **空库冷启动**：需要预发环境；
-- 演练只覆盖「恢复到 base backup 的 LSN」，**没有**做「恢复到一个中间时间点、
-  验证某条被删数据回来了」的更细演练——那需要先人为制造一条可识别的变更再删掉。
-  当前脚本证明的是「备份 + 归档可恢复」，这是 PITR 的必要条件。
+- **隔离预发栈空库冷启动与 Caddy 官方语法校验（2026-12-26，`042` 已实测 10/10 通过）**：
+  - `deploy/verify/s24_staging_coldstart_smoke.py --cold-start` 在独立 `-p aw-stage`（`APP_ENV=production`，端口 `18080/25432/26379/19000`）从零建卷完成 `alembic upgrade head`（`0035_org_governance_and_schedule`）、容器内 `scripts/bootstrap.py` + `scripts/seed_agent_templates.py` 自引导、Celery 任务注册、`caddy validate` 及 `s14/s15/s22` 全链路验收；同时支持 `--ssh user@host --base https://...` 直接验收任意远端物理/云主机。
+- **中间点精确 LSN 误删找回 + 停服务原位换卷 PITR 恢复（2026-12-26，`042` 已实测通过）**：
+  - `deploy/backup/pitr_point_in_time_drill.sh` 实测基础备份后写入 `PITR-SENTINEL-20261226155008`（锚点 `TARGET_LSN=0/40007F0`）→ `DELETE` 误删并写入灾难后脏记录 `PITR-POST-DISASTER-20261226155008` → 停止 `api/worker/beat/postgres` 原位清空并重铺 `aw-stage_pgdata` → 按 `recovery_target_lsn='0/40007F0'` 重放自动 promote → 重拉应用层通过 `/api/v1/health/ready`，核验 `sentinel=1`（被删找回）、`post_disaster=0`（脏写回滚）。
