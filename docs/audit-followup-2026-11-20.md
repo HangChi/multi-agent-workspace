@@ -28,11 +28,11 @@
 | 项 | 状态 | 为什么现在不做 |
 |---|---|---|
 | 3.15 上 2~3 个集成用例偶发失败 | **根因已定位**；缓解措施保留（CI 仅 3.15 job 允许 `--reruns 2`） | 抓到 traceback：`asyncpg connect -> TimeoutError`。NullPool 下 ~2000 用例各建连接，容器内经端口映射连库时偶发超时。尝试改池化被否决——WS 测试跨 event loop（`Event loop is closed`），且 `SET search_path` 会泄漏给后续用例（已修为 `SET LOCAL`）。结论：隔离性优先，保留 NullPool + 重试 |
-| 视觉回归基线（015 T024） | 暂缓 | 需要常驻 Playwright e2e 基建；没有稳定基线时截图 diff 全是噪声 |
-| Sentry 真实上报到项目 | 接线已**验证**（`test_sentry_capture.py` 用假 transport 断言异常能出 SDK） | 剩下的只是填 DSN 与确认留存策略，属配置而非代码。不往真实项目发测试事件的理由：CI 不该依赖外部服务，也不该污染别人的事件流 |
-| 真机 PITR 恢复 / 生产部署 smoke | 未做 | 需要有目标主机与域名；容器内一次性实例的恢复演练已通过 |
-| 告警阈值调优 | 未做 | 依赖真实流量；阈值是实测基线推的，但没在生产量级下验证 |
-| `external-tools/observability` 的多 worker 聚合 | 未做 | 计数器是进程本地，页面已注明只代表单个 worker；全局口径看 Prometheus |
+| 视觉回归基线（015 T024） | **已闭环（025 + 043）** | 覆盖 3 张空态页 + 4 张动态业务页（经典看板、项目管理、排期甘特弹窗、仪表盘）共 7 张 Pillow 视觉基线，且 `.github/workflows/e2e.yml` 已在远端实测通过 |
+| Sentry 真实上报到项目 | **前后端均已接线（040）** | 后端 `SENTRY_DSN` + 前端 `FRONTEND_SENTRY_DSN`（运行时 `/api/v1/client-config` 下发，Envelope v7 零依赖直报、敏感脱敏、60s 指纹去重），均已通过假 transport 单测验证；填 DSN 即可投产 |
+| 真机 PITR 恢复 / 生产部署 smoke | **已在隔离预发栈闭环（042）** | `s24_staging_coldstart_smoke.py --cold-start` 完成 `APP_ENV=production` 空库冷启动 10/10 验收（并支持 `--ssh` 远端主机一键验收）；`pitr_point_in_time_drill.sh` 完成停服务原位重铺 `pgdata` + 中间点 `recovery_target_lsn` 误删找回演练 |
+| 告警阈值调优 | **已校准闭环（040）** | 8 条 Prometheus 告警规则补充低流量最小样本防抖阈值并通过 `promtool test rules` 正反向时序仿真测试 |
+| `external-tools/observability` 的多 worker 聚合 | **已闭环（040）** | 升级为 Redis Hash + 原子 Lua 跨 Worker / 多 API 进程汇总（`source=redis_cluster`，Redis 不可达时自动降级 `process_local`） |
 
 ## 三、本轮新增的守卫（防止同类问题复发）
 

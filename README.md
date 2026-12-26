@@ -237,7 +237,7 @@ frontend/
     hooks/          # useAuth / useRequests / useRunSocket
 deploy/             # docker-compose / Caddyfile / .env.example / mock-llm / verify
 docs/               # 架构文档（入口见 docs/README.md）
-specs/              # Spec Kit 规格（001–039，SDD + TDD 工作流）
+specs/              # Spec Kit 规格（001–043，SDD + TDD 工作流）
 ```
 
 ---
@@ -552,6 +552,10 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
 | [037-workflow-graph-orchestration](specs/037-workflow-graph-orchestration/spec.md) | 自研有向图工作流引擎（`graph` 策略：6 类条件分支、`join_mode=all` 并行汇聚、受界循环互评熔断）与前端可视化拓扑编辑器 | ✅ 9/9 |
 | [038-sandbox-hardening-and-multipart](specs/038-sandbox-hardening-and-multipart/spec.md) | 沙箱内核级强隔离（默认 `seccomp` + 可配 `gVisor runsc` + 可选 GPU 透传 + Playwright 浏览器沙箱镜像）与 ≤200MB S3 分片断点续传及 `.docx`/`.xlsx`/`.pdf` 安全解析 | ✅ 9/9 |
 | [039-org-governance-and-scheduling](specs/039-org-governance-and-scheduling/spec.md) | 部门负责人自治与跨部门派单审批/`isolated` 严格隔离 + 项目 `maintainer` 协管员与细粒度权限 + 需求工期排期甘特图/工时加权关键路径与安全批量启动 | ✅ 8/8 |
+| [040-frontend-sentry-and-observability](specs/040-frontend-sentry-and-observability/spec.md) | 前端零依赖 Sentry Envelope v7 异常上报（敏感凭证脱敏/60s 指纹去重/DSN 为空零开销）+ 外部工具可观测性 Redis 跨 Worker 聚合 + Prometheus 告警低流量防抖校准 | ✅ 5/5 |
+| [041-sandbox-perf-p4-p5](specs/041-sandbox-perf-p4-p5/spec.md) | 沙箱高并发性能优化：P4 `SpooledTemporaryFile(2MiB)` 流式溢盘与 `asyncio.to_thread` 非阻塞落库；P5 内存级取消看门狗（`<300ms` 单次 `SIGKILL`）与 Docker Daemon 轮询降频 | ✅ 5/5 |
+| [042-staging-coldstart-and-pitr](specs/042-staging-coldstart-and-pitr/spec.md) | 隔离预发栈 `APP_ENV=production` 空库冷启动与容器内自引导验收（10/10）+ Caddy 官方语法校验 + 停服务原位换卷按中间点 `recovery_target_lsn` 精确找回误删数据的 PITR 演练 | ✅ 5/5 |
+| [043-e2e-visual-and-remote-ci](specs/043-e2e-visual-and-remote-ci/spec.md) | 常驻 E2E 套件扩展至 28 例（含 7 张静态空态 + 动态业务数据页视觉回归基线）与 GitHub Actions `e2e.yml` 远端全栈实测闭环 | ✅ 5/5 |
 
 分支约定：特性开发走 `feat/<name>`，每个 Phase 一次提交，完成后 fast-forward 合并回
 `master` 并删除特性分支。宪法见 [.specify/memory/constitution.md](.specify/memory/constitution.md)。
@@ -603,35 +607,26 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
 - 出网规则管理、Agent 限制模式和访问查询端点已接入；TLS 解密、URL 路径/请求体级记录仍不在范围内。
 - 定时调度已实现：`/schedules` 页面可建规则的周期（cron）、目标（Agent 或组）与建单模板，Celery Beat 每分钟扫描到期的规则自动建单并分配执行。错过的计划时刻**不补跑**，合并记一条 `missed` 并注明次数。周期表达式的「日期」与「星期」同时限定时按**交集**求值（`0 9 1 * 1` 只在既是 1 号又是周一那天触发），页面上已明示。beat 的资源限额按实测定（1.0 CPU / 512MB，峰值 268 MiB、无 `max` 事件、CPU 节流 12%）。
 - 运行自动重试已实现（`006`）：仅对**瞬时类失败**（网关 5xx、连接失败、超时、限流）自动重试，默认「首次 + 2 次重试」共 3 次尝试，指数退避 2s→4s 带 full jitter、60s 封顶；业务类失败（配额/成本/步数/超时/取消/策略拒绝）与未知异常一律不重试。重试等待中以 `retrying` 中间态呈现，僵尸回收不会误杀它。**成本跨重试累计**（手动重试同口径）：重试花的 token 照计入配额与熔断，不再因重试重置——这让看板数字对得上真实支出，也堵住了「每次各花 490 分、上限 500 分」绕过熔断的洞。重复执行由 Redis 锁 + 状态校验双重防线拦截。
-- **指标与告警**：`/metrics`（Prometheus 文本格式，零依赖实现）已接入，覆盖 HTTP/WS/LLM/沙箱/队列深度/成本；
-  Celery 进程通过 Redis 快照合并进同一端点。`deploy/observability/` 有抓取配置与 8 条告警规则，
-  但**阈值尚未在真实流量下验证**（这也是 003 发布状态里未闭环的那一项）。
+- **指标与告警（040 已校准闭环）**：`/metrics`（Prometheus 文本格式，零依赖实现）已接入，覆盖 HTTP/WS/LLM/沙箱/队列深度/成本；
+  Celery 进程通过 Redis 快照合并进同一端点；`/api/v1/external-tools/observability` 已升级为基于 Redis Hash + 原子 Lua 脚本的跨 Worker 集群汇总（Redis 异常时自动平滑降级为单进程内存口径）。`deploy/observability/` 抓取配置与 8 条告警规则已补充低流量最小样本防抖门禁并通过 `promtool test rules` 正反向时序校验。
   Grafana 总览看板已就绪（`deploy/observability/grafana/`，数据源与看板全部由 provisioning
   装配，`--profile observability` 拉起即用，默认只绑 `127.0.0.1`）；管理页也有运行指标卡片。
-- **备份**：两条链路并存，都成对配了演练脚本（cron 写法见该目录 README）。
-  ① `backup.sh`（pg_dump + 对象目录 + manifest）+ `restore-drill.sh`：开发机实测通过
-  （2026-11-19：备份 192K / 对象 108K，还原后 alembic=0016、32 表、14 用户、20 运行）；
-  ② `pg_basebackup.sh`（基础备份 + **WAL 归档**）+ `pitr_restore_drill.sh`：**PITR 已可用**，
-  开发机实测恢复到 LSN=0/76000000（alembic=0016、32 表、14 用户），临时实例已丢弃。
-  排障记录：备份结束点常落在「已归档的 WAL」与「数据目录里尚未归档的片段」之间，
-  恢复会撞上 `recovery ended before`，脚本按 manifest 的 `recovery_lsn` 对齐解决。
-  两者的**真机恢复**都还没在目标主机上做过（脚本恢复的是容器内一次性实例），
-  真机演练要等部署链路打通。
-- **部署**：`deploy/deploy.sh`（迁移 → 换容器 → 健康门禁 → 失败回滚）+ CI 手动触发的 `deploy` job；
-  真正的生产环境部署 smoke 仍需有主机与域名时执行。
-- **异常上报**：Sentry 已接线（`SENTRY_DSN` 为空时零开销，缺依赖只告警不阻断启动），
-  API 与 Celery 两侧都挂；**前端未接**（浏览器侧错误仍只有控制台与 ErrorBanner）。
-  采样率默认 `0.0`，不送 PII。
+- **备份（042 已补齐原位中间点 PITR 演练）**：两条链路并存，都成对配了演练脚本（cron 写法见该目录 README）。
+  ① `backup.sh`（pg_dump + 对象目录 + manifest）+ `restore-drill.sh`：开发机实测通过；
+  ② `pg_basebackup.sh`（基础备份 + **WAL 归档**）+ `pitr_restore_drill.sh` + `pitr_point_in_time_drill.sh`：**PITR 已全链路验证**，
+  不仅验证了一致点恢复，还在隔离预发栈 `aw-stage` 完整实测了「基础备份 → 写入哨兵业务数据并锚定 `TARGET_LSN` → 人为 `DELETE` 误删并写入后续脏数据 → 停止应用与数据库原位重铺 `pgdata` 命名卷 → 按 `recovery_target_lsn` 精确恢复并自动 promote → 重拉全栈确认被删数据回归、后续脏写回滚」。
+- **部署（042 已补齐空库冷启动与远端 SSH 双模验收）**：`deploy/deploy.sh`（迁移 → 换容器 → 健康门禁 → 失败回滚）+ `deploy/verify/s24_staging_coldstart_smoke.py`（支持本机 `-p aw-stage` 隔离预发栈 `APP_ENV=production` 空库冷启动 10/10 验收与 `--ssh user@host --base https://...` 远端主机一键验收，含官方 `caddy validate` 配置校验）。
+- **异常上报（040 前后端全接入）**：后端（API + Celery，`SENTRY_DSN`）与前端（React `ErrorBoundary` + 全局 `error`/`unhandledrejection` 捕获，`FRONTEND_SENTRY_DSN` 经 `GET /api/v1/client-config` 运行时下发）均已接线；DSN 为空时零网络与运行时开销，前端内置敏感 Token/密钥脱敏、`ChunkLoadError` 过滤与 60s 同指纹限流去重，默认不送 PII。
 - **压力验证**：`deploy/verify/load_test.py` 实测 100 并发 818 req/s、200 并发 0 错误，
   但 P95 在 100 并发下突破 500ms（2 vCPU 开发机），详见 `docs/load-test-2026-11-17.md`。
-- 前端单测覆盖页面、store 与组件（26 文件 / 143 例）；浏览器回归另有**常驻 e2e 套件**
-  （`e2e/`，pytest + Playwright，14 例：登录 / 五个主导航 / 设置二级页 / 项目新建改名 /
-  成员共享可见 / 需求项目归属 / 看板 project 深链筛选 / 前置依赖阻塞与移除刷新）。
+- 前端单测覆盖页面、store 与组件；浏览器回归另有**常驻 e2e 套件**
+  （`e2e/`，pytest + Playwright，28 例：登录 / 五个主导航 / 设置二级页 / 项目新建改名 /
+  成员共享可见 / 需求项目归属 / 看板 project 深链筛选 / 前置依赖阻塞与移除刷新 / 依赖图谱 / 通知通道 / 所有权移交 / 7 张视觉回归基线）。
   跑法 `cd e2e && AW_E2E_INVITE=<码> ../backend/.venv/bin/python -m pytest -q`，
   没起栈或缺邀请码时全部 skip 而不是报红；失败自动落截图与页面文本到 `e2e/.artifacts/`。
   008/009/010 的 15 项历史清单仍由 `deploy/verify/s12_browser_walkthrough.py` 承载。
-  CI 另有独立的手动 / 每周触发的 e2e job（`.github/workflows/e2e.yml`，**尚未在远端实测**）。
-- **视觉回归基线（025）**：已覆盖 `/login`、新账号看板空态、新账号模板空态三个稳定页面的 Pillow 像素比对（2% 容差）；带随机动态业务数据的列表/详情页不做像素快照，避免跨环境字体渲染与动态文案产生假红。
+  CI 另有独立的手动 / 每周触发的 e2e job（`.github/workflows/e2e.yml`，已在 GitHub Actions 远端实测通过）。
+- **视觉回归基线（025 + 043）**：覆盖 3 张隔离空态页（`/login`、纯净账号看板空态、模板中心）与 4 张含确定性业务数据的核心动态页（经典看板多优先级与前置阻塞卡片态、项目管理页、039 项目排期甘特图与关键路径弹窗、运营仪表盘总览）共 7 张 Pillow 像素基线（同平台 2% 容差 + DOM 动态时间/邮箱归一化）。
 - **测试稳定性（如实记录）**：CI 现在在 **Python 3.12 与 3.15 两个版本**上跑全量测试。
   3.15 上有 2~3 个集成用例对异步时序/列表顺序敏感——单跑必过、全量偶发红，且
   每次失败的用例都不一样（三次实测分别红 6 / 3 / 2 个，互不重复）。处理方式：
@@ -664,5 +659,5 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
 | [docs/llm-pricing.md](docs/llm-pricing.md) | LLM 单价表口径（成本核算与熔断的基准） |
 | [docs/load-test-2026-11-17.md](docs/load-test-2026-11-17.md) | 100/200 并发压测记录 |
 | [docs/code-audit-2026-11-17.md](docs/code-audit-2026-11-17.md) | 2026-11-17 全量代码审查报告（含修复进度） |
-| [specs/](specs/) | 001–039 三十九个特性的规格、任务清单与实测记录 |
+| [specs/](specs/) | 001–043 四十三个特性的规格、任务清单与实测记录 |
 | [.specify/memory/constitution.md](.specify/memory/constitution.md) | 项目宪法（SDD + TDD、质量门禁、安全边界） |

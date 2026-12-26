@@ -1,11 +1,8 @@
 # 浏览器 e2e 回归（常驻套件，见 e2e/README.md）
 #
-# 为什么不在 push/PR 上跑：起全栈要构建镜像 + 拉 10 个容器，5～10 分钟起步，
+# 为什么不在 push/PR 上跑：起全栈要构建镜像 + 拉容器，5～10 分钟起步，
 # 而单元测试与 s12 已覆盖大部分回归面。这里做成**手动 + 每周一次**，
-# 用来替代「改 UI 就临时写个脚本」的做法。
-#
-# ⚠️ 这个 job 尚未在远端实测过（本地 14/14 已通过）。
-# 如果首次手动触发失败，先看「等健康」步骤的 `docker compose ps` 输出。
+# 完整覆盖登录、导航、项目协作、需求依赖、所有权移交及 7 张静态+动态业务页视觉回归基线（043）。
 
 name: E2E 浏览器回归
 
@@ -37,23 +34,27 @@ jobs:
       - name: 准备环境变量并起全栈
         run: |
           cp deploy/.env.example deploy/.env
+          sed -i 's|@localhost:5432|@postgres:5432|g' deploy/.env
+          sed -i 's|redis://localhost:6379|redis://redis:6379|g' deploy/.env
+          sed -i 's|^CORS_ORIGINS=.*|CORS_ORIGINS=http://127.0.0.1:8080,http://localhost:8080|' deploy/.env
           docker compose -p aw -f deploy/docker-compose.yml up -d --build
 
-      - name: 等健康（最多 5 分钟）
+      - name: 等健康与就绪（最多 5 分钟）
         run: |
           for _ in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:8080/api/v1/health >/dev/null 2>&1; then
+            if curl -fsS http://127.0.0.1:8080/api/v1/health/ready >/dev/null 2>&1; then
               echo "栈已就绪"
               exit 0
             fi
             sleep 5
           done
-          echo "栈没起来，下面是各服务状态与 api 日志尾部："
-          docker compose -p aw -f deploy/docker-compose.yml ps
+          echo "栈没起来，下面是各服务状态与 api/migrate 日志尾部："
+          docker compose -p aw -f deploy/docker-compose.yml ps -a
+          docker logs aw-migrate --tail 60 || true
           docker logs aw-api --tail 80 || true
           exit 1
 
-      - name: 种一个 e2e 邀请码
+      - name: 种 e2e 邀请码与内置 Agent 模板
         env:
           INPUT_INVITE: ${{ inputs.invite }}
         run: |
@@ -66,6 +67,7 @@ jobs:
             "INSERT INTO invite_codes (id, code, role, max_uses, used_count) \
              VALUES (gen_random_uuid(), :'code', 'member', 500, 0) \
              ON CONFLICT (code) DO NOTHING;"
+          docker exec aw-api python scripts/seed_agent_templates.py
           printf 'AW_E2E_INVITE=%s\n' "$CODE" >> "$GITHUB_ENV"
 
       - uses: actions/setup-python@v7
@@ -74,13 +76,16 @@ jobs:
           cache: pip
           cache-dependency-path: backend/pyproject.toml
 
-      - name: 安装依赖（playwright 在 dev extras 里）
-        run: python -m pip install -e './backend[dev]'
+      - name: 安装依赖（playwright + pillow 视觉像素比对）
+        run: python -m pip install -e './backend[dev]' 'pillow>=10.0'
 
-      - name: 安装 Chromium
-        run: python -m playwright install --with-deps chromium
+      - name: 安装中文字体与 Chromium
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          python -m playwright install --with-deps chromium
 
-      - name: 跑 e2e
+      - name: 跑 e2e（含静态+动态业务页视觉基线）
         working-directory: e2e
         env:
           AW_E2E_BASE: http://127.0.0.1:8080
@@ -88,7 +93,7 @@ jobs:
 
       - name: 上传失败留证
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-artifacts-${{ github.run_id }}
           path: e2e/.artifacts

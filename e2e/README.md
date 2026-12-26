@@ -89,18 +89,17 @@ e2e/
 - viewer 角色门（013 的 C5）需要第二个邀请码（viewer 角色），暂由 s12 覆盖。
 
 
-## 视觉回归基线（015 T024）
+## 视觉回归基线（025 + 043）
 
 `tests/test_visual.py` + `tests/screenshots/*.png`。
 
-只覆盖三个**结构稳定、数据为空**的页面：登录页、新账号看板空态、模板页空态。
-看板/项目/需求里都是用例造的随机数据，给它们做像素基线只会收获假红。
+覆盖 **7 张**核心页面基线（3 张隔离空态页 + 4 张确定性动态业务数据页）：
+- 静态空态页：`login.png`（登录页）、`board-empty.png`（纯净账号看板空态）、`templates-empty.png`（模板中心）；
+- 动态业务页：`board-populated.png`（经典看板多优先级与前置依赖阻塞卡片态）、`projects-populated.png`（项目管理协作栏）、`project-schedule-modal.png`（039 项目排期甘特图与 40h 关键路径弹窗）、`dashboard-populated.png`（运营仪表盘总览与 7 日趋势）。
+通过专用隔离账号、`route.fetch()` 真实后端响应过滤与截图前 DOM 动态时间/邮箱归一化消除跨用例与跨日期噪声。
 
-- **比对实现**：原生 `sync_playwright` 没有 `to_have_screenshot`（那是
-  pytest-playwright 插件的语义），所以这里用 Pillow 自己做：尺寸必须一致，
-  单像素通道差 >12 才算「变了」，变化像素占比 ≤2% 通过。
-- **依赖**：`Pillow`（`uv pip install pillow`，与 backend venv 共用）。
+- **比对实现**：原生 `sync_playwright` + Pillow `ImageChops`：尺寸必须一致，
+  单像素通道差 >12 才算「变了」，同平台变化像素占比 ≤2% 通过（Linux 回退比对 macOS CJK 基线时容差 6%）。比对失败时自动输出 `actual-*` 与 `diff-*` 至 `e2e/.artifacts/visual/`。
+- **依赖**：`Pillow`（`uv pip install pillow`，CI `e2e.yml` 已自动安装 `pillow>=10.0` 与 `fonts-noto-cjk`）。
 - **更新基线**：确认视觉变更是预期之后，删掉对应 PNG 再跑一次（会重新生成并
   skip 一次，第二次开始比对）。不要「看到红就删」——先看截图。
-- **首次运行**三个用例会 skip（基线刚生成），这是刻意的：让「基线是我刚造的」
-  这件事显式可见，而不是静默通过。

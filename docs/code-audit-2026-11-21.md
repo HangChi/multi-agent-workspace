@@ -40,8 +40,8 @@
 | P1 | `list_schedules` 列表 N+1 | ✅ 已修 | `ee85349` | SELECT 次数 7 → 22（随条数增长） |
 | P2 | `_persist_steps` 逐条 SELECT + 整批重放 | ✅ 已修 | `9b55e3e` | 2 步 → 2 次多余 SELECT；10 预建 → 10 次 |
 | P3 | `_load_context` 白加载历史 steps | ✅ 已修 | `1be23e1` | `inspect(run).unloaded` 含 steps |
-| P4 | MinIO 同步上传阻塞事件循环 | ⏸ 保留 | — | 见下方说明 |
-| P5 | 每秒十余次 Docker API 往返 | ⏸ 保留 | — | 见下方说明 |
+| P4 | MinIO 同步上传阻塞事件循环 | ✅ 已修（`041`） | `041-sandbox-perf-p4-p5` | `SpooledTemporaryFile` 溢盘 + 20ms 并发探针无饥饿 |
+| P5 | 每秒十余次 Docker API 往返 | ✅ 已修（`041`） | `041-sandbox-perf-p4-p5` | 运行中取消响应 `<300ms` 且单次 `SIGKILL` + 轮询压降 |
 | P6 | 全局 staleTime: 0 | ✅ 已修 | `fd85bb4` | — |
 | P7 | 分页闪空 + 看板全量重算 | ✅ 已修 | `fd85bb4`、`8a86d84` | 回退 memo 后 `$$typeof` 断言变红 |
 | R1–R5 | 重复与漂移 | ⏸ 记录待办 | — | 属于「下次改动会漏」类，见第五节 |
@@ -280,44 +280,17 @@ stmt = select(Run).options(selectinload(Run.steps)).where(Run.id == run_id)
 
 **修法**：删掉 `selectinload(Run.steps)`（连带 import），把 `max(Step.seq)` 合并进 `_load_context` 返回。
 
-### P4【后端】`_persist_artifact` 在事件循环里同步上传 MinIO
+### P4【后端】`_persist_artifact` 在事件循环里同步上传 MinIO　✅ 已修（`041-sandbox-perf-p4-p5`）
 
-`backend/app/services/sandbox_service.py:202-229` → `artifact_service.put_bytes`（同步 minio 客户端）
+`backend/app/services/sandbox_service.py` → `artifact_service.put_bytes` + `backend/app/executors/sandbox_client.py`
 
-注意：11-17 审计 #6 修的是 **API 层 presign 路径**（`presign_*_async`），这条是
-**沙箱产物落库路径，当时未覆盖**，不是回归。
+**已闭环处置（041）**：`SandboxRun.iter_output_files` 改用 `SpooledTemporaryFile(max_size=2MiB)` 流式提取 tar 产物并增量计算 `sha256`（≤2MiB 留存内存，>2MiB 自动溢盘不再占用 Worker 常驻 RAM，同时保留 `OutputFile.data` 按需读取兼容）；`persist_sandbox_result` 通过 `await asyncio.to_thread(artifact_service.put_bytes, ...)` 非阻塞上传至 MinIO，并在全路径 `finally` 中通过 `close_artifact_streams` 强制关闭全部临时句柄（见 `test_041_sandbox_perf_p4_p5.py`）。
 
-`persist_sandbox_result` 由 `runner.on_sandbox_result` 在事件循环内 await。上传 N 个文件（累计上限 50MB）
-期间事件循环完全停摆 → 取消探针 `cancellation_probe`（`result(timeout=2)`，超时即判定"已取消"）
-可能误杀正在跑的沙箱。
+### P5【后端】每秒钟十余次 Docker API 往返　✅ 已修（`041-sandbox-perf-p4-p5`）
 
-**修法**：最小改动 `await asyncio.to_thread(_persist_artifact, ...)`。进一步可把
-`payload["artifacts"]` 里的 `bytes` 换成 `SpooledTemporaryFile`，把峰值内存从 4 并发 × 50MB 降到常数
-（`put_bytes` 已支持 `BinaryIO`）。
+`backend/app/executors/sandbox_client.py` & `backend/app/executors/egress_network.py`
 
-**本轮未修（保留）**：改成 `to_thread` 只需一行，但真正的问题是 `payload["artifacts"]`
-里挂着 `bytes` 导致峰值内存 ×4 并发；只挪线程不改内存模型，等于把「阻塞事件循环」
-换成「4 个线程同时各持 50MB」。要一次改对就得连 `SpooledTemporaryFile` 一起做，
-而那会动到 `sandbox_service` / `artifact_service` / runner 三处的数据形状——
-需要一轮真实压测确认峰值，不是顺手能收的。留待独立特性。
-
-### P5【后端】每秒钟十余次 Docker API 往返
-
-`backend/app/executors/sandbox_client.py:397`（`_ResourceSampler` 每 100ms 一次 `stats`）、
-`:983-1013`（每轮 `reload()` + `exec_run()` 两次往返）、`:851` / `:1254`（20ms 轮询 `logs()`）
-
-一次 60s 执行 ≈ 600 次 stats + 120 次 reload + 120 次 exec ≈ **840 次 daemon 往返**，
-全部在 docker daemon 同一把锁上排队。
-
-**修法**（原本写作「纯收益、无风险」，修复时复查后修正见下）：
-- stats 采样降到 500ms~1s，或只在 `finish()` 前采一次（cgroup 的 `peak` 已覆盖 OOM/CPU 峰值）；
-- 健康检查降到 3~5s（内核 lease ≤1s 过期，helper 死了下一轮照样抓得到），并把 reload+exec 合成一次；
-- 就绪轮询改指数退避，或 `logs(follow=True)` 读到标记即停。
-
-**本轮未修（保留）**：这三处频率都是**刻意的**——stats 100ms 是为了资源熔断能及时
-掐断失控脚本，20ms 轮询 `logs()` 是为了取消探针能快速响应，reload+exec 是沙箱存活的
-心跳。降频会直接拉长「取消/熔断生效」的延迟，这是安全属性换吞吐，不能凭「往返次数多」
-就改。要降频得先有一份真实的「取消响应时间」基线，本轮没有。
+**已闭环处置（041）**：引入零 Docker API 开销的内存级 `_CancelWatchdog`（`100ms` 检查 `abort_check`，命中即幂等发送单次 `SIGKILL` 唤醒阻塞 `wait`，实测运行中取消响应延迟 `<300ms`）；`_ResourceSampler` 保留启动首帧立即采样并将周期放宽至 `500ms`（`stats` 请求压降 80%）；存储与网络辅助容器启动就绪改为 `20ms→160ms` 指数退避；`NetworkCapture.assert_healthy` 增加 `500ms` 短窗口合并（严格小于 `800ms` 心跳阈值与 `1s` 内核 nft 租约，且终态 `collect()` 强制 `force=True` 实时核验、失败绝不缓存）。
 
 ### P6【前端】全局 `staleTime: 0`，字典数据每次挂载都重取　✅ 已修 `fd85bb4`
 

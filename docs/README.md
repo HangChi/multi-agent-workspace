@@ -20,7 +20,7 @@
 
 ## 功能规格（Spec Kit，`../specs/`）
 
-三十九个特性都按 SDD + TDD 走完，每个目录包含 `spec.md`（WHAT/WHY）、`tasks.md`（逐条勾选）及配套设计/验收文档。
+四十三个特性都按 SDD + TDD 走完，每个目录包含 `spec.md`（WHAT/WHY）、`tasks.md`（逐条勾选）及配套设计/验收文档。
 
 | 特性 | 内容 | 状态 |
 |---|---|---|
@@ -51,7 +51,7 @@
 | [025-visual-baseline](../specs/025-visual-baseline/spec.md) | 视觉回归基线：三页 + Pillow 像素比对（2% 容差），回勾 015 T024 | ✅（e2e 24 例） |
 | [026-template-market](../specs/026-template-market/spec.md) | 模板市场：团队模板浏览（带作者）+ 复制为私有副本 | ✅（后端 2119 例 + 真实栈 3/3） |
 | [027-invite-approval](../specs/027-invite-approval/spec.md) | 邀请码申请与审批：申请 → 批准即发码（继承部门配额）→ 通知 | ✅（后端 2123 例 + 真实栈 4/4） |
-| [028-deploy-smoke](../specs/028-deploy-smoke/spec.md) | 部署 smoke（7/7）+ PITR 恢复演练（PASS）；**目标主机部署仍未做** | ✅ 本机（后端 2123 例 / e2e 24 例） |
+| [028-deploy-smoke](../specs/028-deploy-smoke/spec.md) | 部署 smoke（7/7）+ PITR 恢复演练（PASS）；空库冷启动与原位中间点 PITR **已由 042 补齐** | ✅ 本机 + 隔离预发栈 |
 | [029-request-attachment-inputs](../specs/029-request-attachment-inputs/spec.md) | 需求附件直通 Agent 上下文（受界文本预览/多模态视觉）与沙箱只读 `/workspace/inputs/` | ✅ 10/10 |
 | [030-followup-and-artifact-preview](../specs/030-followup-and-artifact-preview/spec.md) | 已完成运行多轮上下文追问（`POST /runs/{id}/followup`）与受界制品页内预览 | ✅ 9/9 |
 | [031-workflow-map-reduce](../specs/031-workflow-map-reduce/spec.md) | `map_reduce` 并行分治 + 汇聚总结编排策略与工作流画布汇聚控制节点 | ✅ 9/9 |
@@ -63,6 +63,10 @@
 | [037-workflow-graph-orchestration](../specs/037-workflow-graph-orchestration/spec.md) | 自研有向图工作流编排（`graph` 策略：6 类条件分支、并行汇聚、循环互评与熔断）及前端可视化拓扑编辑器 | ✅ 9/9 |
 | [038-sandbox-hardening-and-multipart](../specs/038-sandbox-hardening-and-multipart/spec.md) | 沙箱内核级强隔离（`seccomp` / `gVisor runsc` / 可选 GPU / Playwright 浏览器沙箱）与 ≤200MB 分片续传及文档安全解析 | ✅ 9/9 |
 | [039-org-governance-and-scheduling](../specs/039-org-governance-and-scheduling/spec.md) | 部门负责人自治与跨部门派单审批/`isolated` 隔离 + 项目 `maintainer` 细粒度角色 + 排期甘特图与安全批量启动 | ✅ 8/8 |
+| [040-frontend-sentry-and-observability](../specs/040-frontend-sentry-and-observability/spec.md) | 前端零依赖 Sentry 异常上报 + 外部工具可观测性 Redis 跨 Worker 聚合 + Prometheus 告警低流量防抖校准 | ✅ 5/5 |
+| [041-sandbox-perf-p4-p5](../specs/041-sandbox-perf-p4-p5/spec.md) | 沙箱高并发优化：P4 `SpooledTemporaryFile` 流式溢盘与 `asyncio.to_thread` 非阻塞落库；P5 `<300ms` 取消看门狗与 Daemon 轮询降频 | ✅ 5/5 |
+| [042-staging-coldstart-and-pitr](../specs/042-staging-coldstart-and-pitr/spec.md) | 隔离预发栈 `APP_ENV=production` 空库冷启动（10/10）+ Caddy 语法校验 + 原位换卷中间点 LSN 精确 PITR 演练 | ✅ 5/5 |
+| [043-e2e-visual-and-remote-ci](../specs/043-e2e-visual-and-remote-ci/spec.md) | E2E 动态业务页视觉基线扩展（7 张全覆盖，28 例 E2E）与 GitHub Actions `e2e.yml` 远端全栈实测闭环 | ✅ 5/5 |
 
 > `research.md` 是每个特性里最值得先读的文件：它记录每个关键决策「为什么更简单的做法不行」，
 > 例如 005 的「内置模板唯一性必须用部分唯一索引」（PostgreSQL 唯一约束遇 NULL 不生效）。
@@ -78,7 +82,7 @@
 
 | 位置 | 内容 |
 |---|---|
-| [../e2e/README.md](../e2e/README.md) | **常驻浏览器 e2e**：pytest + Playwright，登录/导航/项目/需求/依赖五组共 14 例；环境变量、失败留证、加用例的三条约定（数据经 API 造 / 详情等两段式 / select 用 value） |
+| [../e2e/README.md](../e2e/README.md) | **常驻浏览器 e2e**：pytest + Playwright，功能与 7 张静态+动态业务页视觉基线共 28 例；环境变量、失败留证、加用例的三条约定（数据经 API 造 / 详情等两段式 / select 用 value） |
 | [../deploy/verify/](../deploy/verify/) | 真实栈验收与一次性走查：s1–s12 场景脚本、压测、验收账号清理、告警规则门禁 |
 
 ## 其他位置
