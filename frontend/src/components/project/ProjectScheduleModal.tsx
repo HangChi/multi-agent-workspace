@@ -2,7 +2,7 @@
  * 项目排期甘特视图与两步预检式安全批量启动弹窗（039）。
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { extractError } from '../../api/client'
@@ -42,7 +42,7 @@ export function ProjectScheduleModal({ project, onClose }: Props) {
   const { user } = useAuth()
   const isViewer = user?.role === 'viewer'
 
-  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [selectedIdsOverride, setSelectedIdsOverride] = useState<string[] | null>(null)
   const [targetValue, setTargetValue] = useState('')
   const [strictBudget, setStrictBudget] = useState(true)
   const [preview, setPreview] = useState<BatchStartResult | null>(null)
@@ -70,30 +70,26 @@ export function ProjectScheduleModal({ project, onClose }: Props) {
     [groupsData?.items]
   )
 
-  useEffect(() => {
-    if (schedule && selectedIds.length === 0 && schedule.bars.length > 0) {
-      setSelectedIds(schedule.bars.map((b) => b.id))
-    }
-  }, [schedule, selectedIds.length])
+  const selectedIds = useMemo(
+    () => selectedIdsOverride ?? (schedule ? schedule.bars.map((b) => b.id) : []),
+    [selectedIdsOverride, schedule]
+  )
 
-  useEffect(() => {
-    if (!targetValue) {
-      if (agents.length > 0) {
-        setTargetValue(`agent:${agents[0].id}`)
-      } else if (groups.length > 0) {
-        setTargetValue(`group:${groups[0].id}`)
-      }
-    }
+  const effectiveTargetValue = useMemo(() => {
+    if (targetValue) return targetValue
+    if (agents.length > 0) return `agent:${agents[0].id}`
+    if (groups.length > 0) return `group:${groups[0].id}`
+    return ''
   }, [agents, groups, targetValue])
 
   const parsedTarget = useMemo(() => {
-    if (!targetValue.includes(':')) return null
-    const [type, id] = targetValue.split(':', 2)
+    if (!effectiveTargetValue.includes(':')) return null
+    const [type, id] = effectiveTargetValue.split(':', 2)
     if ((type === 'agent' || type === 'group') && id) {
       return { assignee_type: type as 'agent' | 'group', assignee_id: id }
     }
     return null
-  }, [targetValue])
+  }, [effectiveTargetValue])
 
   const previewMut = useMutation({
     mutationFn: async () => {
@@ -144,7 +140,10 @@ export function ProjectScheduleModal({ project, onClose }: Props) {
 
   const toggleId = (id: string) => {
     setPreview(null)
-    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+    setSelectedIdsOverride((prev) => {
+      const base = prev ?? (schedule ? schedule.bars.map((b) => b.id) : [])
+      return base.includes(id) ? base.filter((x) => x !== id) : [...base, id]
+    })
   }
 
   return (
@@ -252,7 +251,7 @@ export function ProjectScheduleModal({ project, onClose }: Props) {
                 <div className="flex flex-wrap items-end gap-3">
                   <Select
                     label="批量分配执行目标"
-                    value={targetValue}
+                    value={effectiveTargetValue}
                     onChange={(e) => {
                       setTargetValue(e.target.value)
                       setPreview(null)

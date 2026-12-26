@@ -397,8 +397,12 @@ describe('039 组织治理、项目协管员与排期甘特批量启动', () => 
     expect(screen.getByText('A 数据库迁移脚本')).toBeInTheDocument()
     expect(screen.getByText('B 核心接口联调')).toBeInTheDocument()
 
-    // 第一步：点击「预检批量启动」触发 dry_run=true
-    fireEvent.click(screen.getByRole('button', { name: '预检批量启动' }))
+    // 第一步：等待 Agent 列表查询就绪、按钮解除禁用后点击「预检批量启动」触发 dry_run=true
+    const previewBtn = await screen.findByRole('button', { name: '预检批量启动' })
+    await waitFor(() => {
+      expect(previewBtn).toBeEnabled()
+    })
+    fireEvent.click(previewBtn)
     await waitFor(() => {
       expect(batchStartMock).toHaveBeenCalledWith(
         expect.objectContaining({
