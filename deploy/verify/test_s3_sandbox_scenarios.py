@@ -154,6 +154,53 @@ class MockGatewayTests(unittest.TestCase):
         status, _ = self.post({"messages": [{"role": "user", "content": "FAIL"}]})
         self.assertEqual(status, 500)
 
+    def test_sse_stream_protocol_returns_indexed_tool_calls_content_and_usage(self):
+        def post_stream(payload):
+            request = urllib.request.Request(
+                self.base + "/v1/chat/completions",
+                data=json.dumps({**payload, "stream": True}).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(request, timeout=3) as response:
+                content_type = response.headers.get("Content-Type", "")
+                raw = response.read().decode()
+            events = []
+            done = False
+            for line in raw.splitlines():
+                if not line.startswith("data: "):
+                    continue
+                item = line[len("data: "):]
+                if item == "[DONE]":
+                    done = True
+                else:
+                    events.append(json.loads(item))
+            return content_type, events, done
+
+        ctype, tool_events, done = post_stream(
+            {"messages": messages("python_sum"), "tools": tools("run_python")}
+        )
+        self.assertIn("text/event-stream", ctype)
+        self.assertTrue(done)
+        tc = tool_events[0]["choices"][0]["delta"]["tool_calls"][0]
+        self.assertEqual(tc["index"], 0)
+        self.assertEqual(tc["function"]["name"], "run_python")
+        self.assertEqual(
+            json.loads(tc["function"]["arguments"]),
+            mock.SANDBOX_CALLS["python_sum"][1],
+        )
+        self.assertEqual(tool_events[1]["choices"][0]["finish_reason"], "tool_calls")
+        self.assertEqual(tool_events[2]["usage"]["total_tokens"], 150)
+
+        ctype, text_events, done = post_stream({"messages": messages("no_tools")})
+        self.assertIn("text/event-stream", ctype)
+        self.assertTrue(done)
+        self.assertEqual(
+            text_events[0]["choices"][0]["delta"]["content"], "SANDBOX_NO_TOOLS_OK"
+        )
+        self.assertEqual(text_events[1]["choices"][0]["finish_reason"], "stop")
+        self.assertEqual(text_events[2]["usage"]["total_tokens"], 150)
+
 
 class VerifierTests(unittest.TestCase):
     def test_csv_hash_size_and_exact_rows(self):

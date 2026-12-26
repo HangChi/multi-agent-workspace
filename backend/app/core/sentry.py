@@ -14,6 +14,9 @@
 
 from __future__ import annotations
 
+import contextlib
+from typing import Any
+
 import structlog
 
 from app import __version__
@@ -43,20 +46,36 @@ def init_sentry() -> bool:
         )
         return False
 
-    sentry_sdk.init(
-        dsn=settings.sentry_dsn,
-        environment=settings.app_env,
-        release=f"{settings.app_name}@{__version__}",
+    init_kwargs: dict[str, Any] = {
+        "dsn": settings.sentry_dsn,
+        "environment": settings.app_env,
+        "release": f"{settings.app_name}@{__version__}",
         # 夹紧到 [0, 1]：填成 5 或 -1 都会被 SDK 拒绝，不如在这里收口
-        traces_sample_rate=max(0.0, min(1.0, settings.sentry_traces_sample_rate)),
-        # 默认关：请求体里有需求正文、Agent 提示词，属于业务数据。
-        # 要开就必须先确认 Sentry 项目的留存策略。
-        send_default_pii=settings.sentry_send_default_pii,
-        integrations=[
+        "traces_sample_rate": max(0.0, min(1.0, settings.sentry_traces_sample_rate)),
+        "integrations": [
             FastApiIntegration(),
             SqlalchemyIntegration(),
             CeleryIntegration(),
         ],
-    )
+    }
+
+    # 默认关：请求体里有需求正文、Agent 提示词，属于业务数据。
+    # sentry-sdk 2.x 使用 send_default_pii；3.x 已移除该参数（默认关闭 PII，改用 data_collection）。
+    consts = getattr(sentry_sdk, "consts", None)
+    if consts is None and hasattr(sentry_sdk, "__path__"):
+        with contextlib.suppress(ImportError):
+            from sentry_sdk import consts  # type: ignore[attr-defined,no-redef]
+    default_options = getattr(consts, "DEFAULT_OPTIONS", None)
+    if default_options is None or "send_default_pii" in default_options:
+        init_kwargs["send_default_pii"] = settings.sentry_send_default_pii
+    elif "data_collection" in default_options and settings.sentry_send_default_pii:
+        init_kwargs["data_collection"] = {
+            "user_info": True,
+            "database_query_data": True,
+            "queues": True,
+            "gen_ai": {"inputs": True, "outputs": True},
+        }
+
+    sentry_sdk.init(**init_kwargs)
     logger.info("sentry_initialized", environment=settings.app_env)
     return True

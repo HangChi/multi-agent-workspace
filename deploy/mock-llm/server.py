@@ -282,6 +282,7 @@ class Handler(BaseHTTPRequestHandler):
 
         messages = body.get("messages", [])
         tools = body.get("tools", [])
+        stream = bool(body.get("stream"))
         last_user = next(
             (m.get("content", "") for m in reversed(messages) if m.get("role") == "user"),
             "",
@@ -298,7 +299,9 @@ class Handler(BaseHTTPRequestHandler):
         if scenario_reply is not None:
             content, tool_calls = scenario_reply
             usage = {"prompt_tokens": 100, "completion_tokens": 50}
-            self._json(200, self._completion(content, usage, tools, has_tool_call, tool_calls))
+            self._respond_completion(
+                stream, content, usage, tools, has_tool_call, tool_calls
+            )
             return
 
         try:
@@ -309,7 +312,9 @@ class Handler(BaseHTTPRequestHandler):
         if external_scenario_reply is not None:
             content, tool_calls = external_scenario_reply
             usage = {"prompt_tokens": 100, "completion_tokens": 50}
-            self._json(200, self._completion(content, usage, tools, has_tool_call, tool_calls))
+            self._respond_completion(
+                stream, content, usage, tools, has_tool_call, tool_calls
+            )
             return
 
         mode = MODE
@@ -352,7 +357,7 @@ class Handler(BaseHTTPRequestHandler):
         if mode == "needs_input":
             content = "__NEEDS_INPUT__ 请提供更多上下文：这个需求的验收标准是什么？"
             usage = {"prompt_tokens": 60000, "completion_tokens": 20000}
-            self._json(200, self._completion(content, usage, tools, has_tool_call))
+            self._respond_completion(stream, content, usage, tools, has_tool_call)
             return
 
         if tools and not has_tool_call:
@@ -370,13 +375,26 @@ class Handler(BaseHTTPRequestHandler):
                 }
             ]
             usage = {"prompt_tokens": 60000, "completion_tokens": 10000}
-            self._json(200, self._completion(content, usage, tools, has_tool_call, tool_calls))
+            self._respond_completion(
+                stream, content, usage, tools, has_tool_call, tool_calls
+            )
             return
 
         # 最终轮：直接返回答案
         content = f"【mock 完成】已处理需求：{last_user[:40] or '（空）'}。模拟执行结果：分析完成，产出报告摘要 3 行。"
         usage = {"prompt_tokens": 60000, "completion_tokens": 20000}
-        self._json(200, self._completion(content, usage, tools, has_tool_call))
+        self._respond_completion(stream, content, usage, tools, has_tool_call)
+
+    def _respond_completion(
+        self, stream, content, usage, tools, has_tool_call, tool_calls=None
+    ):
+        if not stream:
+            self._json(
+                200,
+                self._completion(content, usage, tools, has_tool_call, tool_calls),
+            )
+            return
+        self._sse_completion(content, usage, tool_calls)
 
     def _completion(self, content, usage, tools, has_tool_call, tool_calls=None):
         message = {"role": "assistant", "content": content}
@@ -391,6 +409,64 @@ class Handler(BaseHTTPRequestHandler):
                          "finish_reason": "tool_calls" if tool_calls else "stop"}],
             "usage": usage,
         }
+
+    def _sse_completion(self, content, usage, tool_calls=None):
+        finish_reason = "tool_calls" if tool_calls else "stop"
+        delta = {"role": "assistant", "content": content or None}
+        if tool_calls:
+            delta["tool_calls"] = [
+                {
+                    "index": idx,
+                    "id": tc["id"],
+                    "type": tc.get("type", "function"),
+                    "function": {
+                        "name": tc["function"]["name"],
+                        "arguments": tc["function"]["arguments"],
+                    },
+                }
+                for idx, tc in enumerate(tool_calls)
+            ]
+        prompt_tokens = int(usage.get("prompt_tokens", 0))
+        completion_tokens = int(usage.get("completion_tokens", 0))
+        full_usage = {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens,
+        }
+        chunks = [
+            {
+                "id": "chatcmpl-mock",
+                "object": "chat.completion.chunk",
+                "created": 1700000000,
+                "model": MODEL,
+                "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+            },
+            {
+                "id": "chatcmpl-mock",
+                "object": "chat.completion.chunk",
+                "created": 1700000000,
+                "model": MODEL,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+            },
+            {
+                "id": "chatcmpl-mock",
+                "object": "chat.completion.chunk",
+                "created": 1700000000,
+                "model": MODEL,
+                "choices": [],
+                "usage": full_usage,
+            },
+        ]
+        frames = "".join(
+            f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n" for chunk in chunks
+        )
+        data = f"{frames}data: [DONE]\n\n".encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def _json(self, code, payload):
         data = json.dumps(payload).encode()

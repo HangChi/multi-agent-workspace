@@ -132,3 +132,69 @@ def test_negative_sample_rate_is_clamped_to_zero(
 
     assert sentry_module.init_sentry() is True
     assert captured["traces_sample_rate"] == 0.0
+
+
+def test_sentry_sdk_v3_options_omit_removed_send_default_pii(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """sentry-sdk 3.x 移除 send_default_pii 后：默认不传未知参数；显式开启时映射为 data_collection。"""
+    monkeypatch.setattr(settings, "sentry_dsn", "https://key@sentry.example.com/1")
+    monkeypatch.setattr(settings, "sentry_traces_sample_rate", 0.1)
+
+    captured: dict[str, object] = {}
+    fake_sdk = types.ModuleType("sentry_sdk")
+    fake_consts = types.ModuleType("sentry_sdk.consts")
+    fake_consts.DEFAULT_OPTIONS = {  # type: ignore[attr-defined]
+        "dsn": None,
+        "environment": None,
+        "release": None,
+        "traces_sample_rate": None,
+        "integrations": [],
+        "data_collection": None,
+    }
+    fake_sdk.consts = fake_consts  # type: ignore[attr-defined]
+
+    def _strict_v3_init(**kwargs: object) -> None:
+        unknown = set(kwargs) - set(fake_consts.DEFAULT_OPTIONS)  # type: ignore[attr-defined]
+        if unknown:
+            raise TypeError(f"Unknown option {min(unknown)!r}")
+        captured.update(kwargs)
+
+    fake_sdk.init = _strict_v3_init  # type: ignore[attr-defined]
+
+    def _integration_module(dotted: str, class_name: str) -> types.ModuleType:
+        module = types.ModuleType(dotted)
+        setattr(module, class_name, type(class_name, (), {}))
+        return module
+
+    monkeypatch.setitem(sys.modules, "sentry_sdk", fake_sdk)
+    monkeypatch.setitem(sys.modules, "sentry_sdk.consts", fake_consts)
+    monkeypatch.setitem(
+        sys.modules,
+        "sentry_sdk.integrations",
+        types.ModuleType("sentry_sdk.integrations"),
+    )
+    for dotted, class_name in (
+        ("sentry_sdk.integrations.celery", "CeleryIntegration"),
+        ("sentry_sdk.integrations.fastapi", "FastApiIntegration"),
+        ("sentry_sdk.integrations.sqlalchemy", "SqlalchemyIntegration"),
+    ):
+        monkeypatch.setitem(
+            sys.modules, dotted, _integration_module(dotted, class_name)
+        )
+
+    monkeypatch.setattr(settings, "sentry_send_default_pii", False)
+    assert sentry_module.init_sentry() is True
+    assert "send_default_pii" not in captured
+    assert "data_collection" not in captured
+
+    captured.clear()
+    monkeypatch.setattr(settings, "sentry_send_default_pii", True)
+    assert sentry_module.init_sentry() is True
+    assert "send_default_pii" not in captured
+    assert captured["data_collection"] == {
+        "user_info": True,
+        "database_query_data": True,
+        "queues": True,
+        "gen_ai": {"inputs": True, "outputs": True},
+    }
