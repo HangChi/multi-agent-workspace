@@ -66,6 +66,7 @@ class ExternalObservability:
         self.use_redis = use_redis
         self.redis_prefix = redis_prefix
         self.ttl_seconds = ttl_seconds
+        self._redis: redis.Redis | None = None
 
     @property
     def _counts_key(self) -> str:
@@ -76,12 +77,14 @@ class ExternalObservability:
         return f"{self.redis_prefix}:last_seen"
 
     def _redis_client(self) -> redis.Redis:
-        return redis.from_url(
-            settings.redis_url,
-            decode_responses=True,
-            socket_connect_timeout=0.5,
-            socket_timeout=0.5,
-        )
+        if self._redis is None:
+            self._redis = redis.from_url(
+                settings.redis_url,
+                decode_responses=True,
+                socket_connect_timeout=0.5,
+                socket_timeout=0.5,
+            )
+        return self._redis
 
     def increment(self, name: str, *, amount: int = 1) -> None:
         key = str(name)[:100]
@@ -97,30 +100,24 @@ class ExternalObservability:
         if self.use_redis:
             with contextlib.suppress(redis.RedisError, OSError):
                 client = self._redis_client()
-                try:
-                    client.eval(
-                        _REDIS_INCR_SCRIPT,
-                        2,
-                        self._counts_key,
-                        self._seen_key,
-                        key,
-                        inc,
-                        now.isoformat(),
-                        _MAX_COUNTERS,
-                        self.ttl_seconds,
-                    )
-                finally:
-                    client.close()
+                client.eval(
+                    _REDIS_INCR_SCRIPT,
+                    2,
+                    self._counts_key,
+                    self._seen_key,
+                    key,
+                    inc,
+                    now.isoformat(),
+                    _MAX_COUNTERS,
+                    self.ttl_seconds,
+                )
 
     def _read_state(self) -> tuple[dict[str, int], dict[str, datetime], str]:
         if self.use_redis:
             with contextlib.suppress(redis.RedisError, OSError):
                 client = self._redis_client()
-                try:
-                    raw_counts = client.hgetall(self._counts_key)
-                    raw_seen = client.hgetall(self._seen_key)
-                finally:
-                    client.close()
+                raw_counts = client.hgetall(self._counts_key)
+                raw_seen = client.hgetall(self._seen_key)
                 counts = {str(k): int(v) for k, v in raw_counts.items()}
                 seen: dict[str, datetime] = {}
                 for k, iso_str in raw_seen.items():

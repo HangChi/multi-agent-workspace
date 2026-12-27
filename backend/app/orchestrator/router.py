@@ -84,7 +84,9 @@ def _describe(members: list[Agent]) -> str:
     lines = []
     for index, agent in enumerate(members, start=1):
         desc = (agent.description or "").strip() or "（无描述）"
-        lines.append(f"{index}. {agent.name}：{desc}")
+        tools = [str(t) for t in (getattr(agent, "tools", None) or []) if str(t)]
+        tools_hint = f"（可用工具：{', '.join(tools)}）" if tools else ""
+        lines.append(f"{index}. {agent.name}：{desc}{tools_hint}")
     return "\n".join(lines)
 
 
@@ -120,8 +122,8 @@ async def route(
     ]
 
     try:
-        # temperature=0：同一需求应稳定命中同一成员，避免抖动
-        response = await client.chat(messages, temperature=0.0, max_tokens=8)
+        # temperature=0：同一需求应稳定命中同一成员；64 tokens 兼容推理模型输出
+        response = await client.chat(messages, temperature=0.0, max_tokens=64)
     except LLMClientError as exc:
         logger.warning("router_llm_failed", group_id=group_id[:8], error=str(exc))
         return RoutingDecision(

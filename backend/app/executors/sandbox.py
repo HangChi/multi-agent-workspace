@@ -247,8 +247,12 @@ class SandboxExecutor(ToolExecutor):
                 break
             if slot is not None:
                 slots.append(slot)
+                waited = asyncio.get_running_loop().time() - started
+                effective_timeout = max(1, int(timeout_s - waited))
                 try:
-                    result = await asyncio.to_thread(self._execute_sync, raw, timeout_s)
+                    result = await asyncio.to_thread(
+                        self._execute_sync, raw, effective_timeout
+                    )
                 except Exception as exc:  # noqa: BLE001 - 工具边界必须返回结构化失败
                     status, category = classify_error(exc)
                     result = {

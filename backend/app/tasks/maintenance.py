@@ -161,3 +161,18 @@ def reap_orphan_sandbox_resources_task() -> dict[str, int]:
     if any(summary.values()):
         logger.info("reap_orphan_sandbox_resources_done", **summary)
     return summary
+
+
+@celery_app.task(name="app.tasks.maintenance.probe_llm_providers")
+def probe_llm_providers_task() -> dict[str, int]:
+    """周期探活已启用的多模型供应商，及时摘除宕机节点并自动恢复已自愈节点。"""
+    from app.services.llm_provider_service import probe_all_enabled_providers
+
+    async def _run() -> dict[str, int]:
+        async with SessionLocal() as db:
+            return await probe_all_enabled_providers(db)
+
+    summary = asyncio.run(_run())
+    if summary.get("unhealthy"):
+        logger.warning("probe_llm_providers_unhealthy", **summary)
+    return summary

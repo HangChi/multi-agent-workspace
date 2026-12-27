@@ -410,6 +410,7 @@ class ReActRunner:
         should_abort: Callable[[], Awaitable[bool]] | None = None,
         fast_abort_check: Callable[[], bool | None] | None = None,
         initial_seq: int = 0,
+        initial_llm_steps: int = 0,
         user_content: str | list[dict[str, Any]] | None = None,
         prior_turns: list[dict[str, Any]] | None = None,
     ) -> str:
@@ -506,7 +507,7 @@ class ReActRunner:
         for reply in extra_user_messages or []:
             messages.append({"role": "user", "content": reply})
 
-        step_count = 0
+        step_count = max(0, int(initial_llm_steps))
         # 全局单调步骤序号（LLM/tool/final 共用，避免跨轮重复）；恢复执行时从历史最大值续写
         seq = max(0, int(initial_seq))
         denied_count = 0
@@ -688,7 +689,7 @@ class ReActRunner:
                 )
                 raise CostLimitExceeded(run.error)
 
-            # 5. 写 LLM 步骤 + 发布事件
+            # 5. 写 LLM 步骤 + 发布事件（含真实 token 用量）
             llm_output: dict[str, Any] = {
                 "content": resp.content,
                 "tool_calls": _redact_tool_calls(resp.tool_calls),
@@ -696,6 +697,15 @@ class ReActRunner:
             reasoning_text = getattr(resp, "reasoning", "") or ""
             if reasoning_text:
                 llm_output["reasoning"] = reasoning_text
+            prompt_toks = int(getattr(resp, "prompt_tokens", 0) or 0)
+            completion_toks = int(getattr(resp, "completion_tokens", 0) or 0)
+            total_toks = int(getattr(resp, "total_tokens", 0) or 0)
+            if prompt_toks or completion_toks or total_toks:
+                llm_output["usage"] = {
+                    "prompt_tokens": prompt_toks,
+                    "completion_tokens": completion_toks,
+                    "total_tokens": total_toks or (prompt_toks + completion_toks),
+                }
 
             llm_step: dict[str, Any] = {
                 "seq": seq,
@@ -857,7 +867,61 @@ class ReActRunner:
         assistant_tool_calls: list[dict[str, Any]] = []
         tool_messages: list[dict[str, Any]] = []
 
-        for tc in resp.tool_calls:
+        # P1：当单轮返回多个独立只读工具调用且无需审批时，并发预执行以压降多路 IO 延迟，
+        # 下方仍按严格确定顺序落库与拼装 tool_messages。
+        readonly_names = {
+            "web_search",
+            "read_url",
+            "calculate",
+            "search_project_knowledge",
+        }
+        precomputed: dict[int, tuple[Any, int]] = {}
+        if len(resp.tool_calls) > 1:
+            batch_indices: list[int] = []
+            for idx, candidate in enumerate(resp.tool_calls):
+                if (
+                    candidate.name in readonly_names
+                    and candidate.name in self.executors
+                    and not (
+                        candidate.name in self.approval_required
+                        and candidate.name not in self.approved_tools
+                    )
+                    and (
+                        self.authorize_tool is None
+                        or await self.authorize_tool(candidate.name)
+                    )
+                ):
+                    batch_indices.append(idx)
+            if len(batch_indices) > 1:
+
+                async def _run_readonly(idx: int) -> tuple[int, Any, int]:
+                    call = resp.tool_calls[idx]
+                    ex = self.executors[call.name]
+                    spec = CATALOG.get(call.name)
+                    per_timeout = (
+                        float(spec.timeout_seconds) if spec is not None else 30.0
+                    )
+                    t0 = time.monotonic()
+                    try:
+                        raw_res = await asyncio.wait_for(
+                            ex.execute(call.arguments), timeout=per_timeout
+                        )
+                        out: Any = _jsonable(raw_res)
+                    except TimeoutError:
+                        out = {
+                            "error": f"工具 {call.name} 执行超时（{per_timeout:.0f}s）"
+                        }
+                    except Exception as exc:  # noqa: BLE001
+                        out = {"error": f"工具 {call.name} 执行异常: {exc}"}
+                    return idx, out, int((time.monotonic() - t0) * 1000)
+
+                gathered = await asyncio.gather(
+                    *(_run_readonly(i) for i in batch_indices)
+                )
+                for idx, out, dur_ms in gathered:
+                    precomputed[idx] = (out, dur_ms)
+
+        for tc_idx, tc in enumerate(resp.tool_calls):
             seq += 1
             tool_started = time.monotonic()
             tool_created_at = datetime.now(UTC).isoformat()
@@ -940,7 +1004,7 @@ class ReActRunner:
                             "id": f"pending-tool-{seq}",
                             "seq": seq,
                             "kind": "tool",
-                            "status": "failed",
+                            "status": "waiting_approval",
                             "tool_name": tc.name,
                             "duration_ms": 0,
                             "cost_cents": 0,
@@ -1012,6 +1076,11 @@ class ReActRunner:
                                 "available_tools": sorted(self.executors),
                             }
                         )
+            elif tc_idx in precomputed:
+                output, pre_dur_ms = precomputed[tc_idx]
+                tool_name = tc.name
+                tool_started = time.monotonic() - (pre_dur_ms / 1000.0)
+                denied_count = 0
             else:
                 # 沙箱执行在工作线程内轮询取消状态。通过线程安全桥接回当前
                 # asyncio loop，确保运行中的容器也能响应 Run 取消，而非仅在
@@ -1232,14 +1301,24 @@ class ReActRunner:
                 if external_failure.category == "cancelled":
                     await settle(RunStatus.CANCELLED, event_type="run_cancelled")
                     return run.status, seq, denied_count
-                await settle(
-                    RunStatus.FAILED,
-                    event_type="run_failed",
-                    error=f"外部工具调用失败（{external_failure.category}）",
-                )
-                return run.status, seq, denied_count
+                # P1：参数校验失败或远端工具业务报错回填给 LLM 自我修正；
+                # 鉴权/策略拒绝/基础设施故障仍立即终止 Run（保持 fail-closed 契约）。
+                if external_failure.category in {"parameter_error", "tool_error"}:
+                    output = {
+                        "ok": False,
+                        "error_category": external_failure.category,
+                        "error": str(external_failure),
+                        "hint": "请检查工具参数定义修正入参后重试，或换用其他方式完成任务。",
+                    }
+                else:
+                    await settle(
+                        RunStatus.FAILED,
+                        event_type="run_failed",
+                        error=f"外部工具调用失败（{external_failure.category}）",
+                    )
+                    return run.status, seq, denied_count
 
-            if getattr(executor, "is_external_tool", False):
+            elif getattr(executor, "is_external_tool", False):
                 await publish_event(
                     {
                         "type": "external_tool_call_update",

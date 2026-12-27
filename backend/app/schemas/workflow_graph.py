@@ -33,6 +33,8 @@ class GraphNodeSpec(BaseModel):
     agent_id: str = Field(min_length=1, max_length=64)
     label: str | None = Field(default=None, max_length=100)
     join_mode: Literal["any", "all"] = "any"
+    # P1：当 join_mode="all" 时可显式指定必须到齐的前驱子集（排除条件分支或循环回边，防止死锁）
+    join_sources: list[str] | None = Field(default=None, max_length=25)
     max_visits: int = Field(default=3, ge=1, le=10)
 
     @field_validator("id")
@@ -61,3 +63,5 @@ class WorkflowGraphSpec(BaseModel):
     edges: list[GraphEdgeSpec] = Field(default_factory=list, max_length=60)
     entry_node_ids: list[str] = Field(default_factory=list, max_length=25)
     max_steps: int = Field(default=10, ge=1, le=30)
+    # P1：达到 max_visits/max_steps 时的处理策略：fail（默认硬失败）或 complete_with_last（保留最后有效产出优雅收口）
+    on_limit: Literal["fail", "complete_with_last"] = "fail"

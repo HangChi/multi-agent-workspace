@@ -94,13 +94,13 @@ async def validate_provider_base_url(raw_url: str) -> str:
     return normalized
 
 
-def select_provider_from_list(
+def select_providers_from_list(
     providers: Sequence[LlmProvider], model: str
-) -> LlmProvider | None:
-    """按模型精确/不区分大小写匹配启用供应商，健康（非 unhealthy）与 priority 数字小者优先；未命中回退默认供应商。"""
+) -> list[LlmProvider]:
+    """返回指定模型的全部候选启用供应商（按健康优先、priority 升序排列），用于运行时 Failover。"""
     enabled = [p for p in providers if p.enabled]
     if not enabled:
-        return None
+        return []
 
     clean_target = (model or "").split("/", 1)[-1].strip().lower()
     matched: list[LlmProvider] = []
@@ -117,15 +117,120 @@ def select_provider_from_list(
         unhealthy_penalty = 1 if p.last_probe_status == "unhealthy" else 0
         return (unhealthy_penalty, int(p.priority or 100), p.name or "")
 
+    ordered: list[LlmProvider] = []
+    seen_ids: set[str] = set()
     if matched:
         matched.sort(key=_sort_key)
-        return matched[0]
+        for item in matched:
+            ordered.append(item)
+            seen_ids.add(item.id)
 
-    defaults = [p for p in enabled if p.is_default]
+    defaults = [p for p in enabled if p.is_default and p.id not in seen_ids]
     if defaults:
         defaults.sort(key=_sort_key)
-        return defaults[0]
+        ordered.extend(defaults)
+    return ordered
+
+
+def select_provider_from_list(
+    providers: Sequence[LlmProvider], model: str
+) -> LlmProvider | None:
+    """按模型精确/不区分大小写匹配启用供应商，健康（非 unhealthy）与 priority 数字小者优先；未命中回退默认供应商。"""
+    candidates = select_providers_from_list(providers, model)
+    return candidates[0] if candidates else None
+
+
+def _provider_custom_price(provider: LlmProvider) -> tuple[float, float] | None:
+    in_p = getattr(provider, "input_price_usd_per_1k", None)
+    out_p = getattr(provider, "output_price_usd_per_1k", None)
+    if in_p is not None and out_p is not None:
+        return (float(in_p), float(out_p))
     return None
+
+
+async def resolve_llm_candidates(
+    db: AsyncSession | Any, model: str
+) -> list[dict[str, Any]]:
+    """返回有序多模型供应商候选列表（供运行时自动 Failover 与自定义单价计费）。"""
+    execute_fn = getattr(db, "execute", None)
+    if not callable(execute_fn):
+        return []
+    try:
+        res = await execute_fn(
+            select(LlmProvider)
+            .where(LlmProvider.enabled.is_(True))
+            .order_by(LlmProvider.priority.asc(), LlmProvider.created_at.asc())
+        )
+        scalars_fn = getattr(res, "scalars", None)
+        if not callable(scalars_fn):
+            return []
+        rows = list(scalars_fn().all())
+    except Exception:  # noqa: BLE001 - 轻量单测假 DB 不含 llm_providers 时平滑回退全局配置
+        return []
+
+    ordered = select_providers_from_list(rows, model)
+    candidates: list[dict[str, Any]] = []
+    for chosen in ordered:
+        try:
+            api_key = decrypt_api_key(chosen.api_key_ciphertext, chosen.key_version)
+        except ValueError:
+            continue
+        candidates.append(
+            {
+                "provider_id": chosen.id,
+                "base_url": chosen.base_url,
+                "api_key": api_key,
+                "custom_price_usd_per_1k": _provider_custom_price(chosen),
+            }
+        )
+    return candidates
+
+
+async def record_provider_runtime_health(
+    db: AsyncSession,
+    provider_id: str,
+    *,
+    healthy: bool,
+    error: str | None = None,
+) -> None:
+    """运行期调用结果回写供应商健康态，支持自动降级故障网关与自动恢复。"""
+    provider = await db.get(LlmProvider, provider_id)
+    if provider is None:
+        return
+    new_status = "healthy" if healthy else "unhealthy"
+    if provider.last_probe_status == new_status and (
+        healthy or provider.last_probe_error == (error or "")[:500]
+    ):
+        return
+    provider.last_probe_status = new_status
+    provider.last_probe_error = None if healthy else (error or "")[:500]
+    provider.last_probed_at = datetime.now(UTC)
+    await db.commit()
+
+
+async def probe_all_enabled_providers(db: AsyncSession) -> dict[str, int]:
+    """周期探活全部启用的模型供应商，及时发现宕机网关并恢复已自愈网关。"""
+    providers = list(
+        (
+            await db.execute(
+                select(LlmProvider)
+                .where(LlmProvider.enabled.is_(True))
+                .order_by(LlmProvider.priority.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    summary = {"total": len(providers), "healthy": 0, "unhealthy": 0}
+    for provider in providers:
+        result = await probe_provider_instance(provider)
+        if result["ok"]:
+            summary["healthy"] += 1
+        else:
+            summary["unhealthy"] += 1
+    if providers:
+        await db.commit()
+    return summary
 
 
 async def resolve_llm_credentials(
@@ -200,6 +305,8 @@ async def create_provider(
         is_default=payload.is_default,
         enabled=payload.enabled,
         priority=payload.priority,
+        input_price_usd_per_1k=payload.input_price_usd_per_1k,
+        output_price_usd_per_1k=payload.output_price_usd_per_1k,
         created_by=user_id,
     )
     db.add(provider)
@@ -230,6 +337,10 @@ async def update_provider(
         provider.enabled = bool(changes["enabled"])
     if "priority" in changes and changes["priority"] is not None:
         provider.priority = int(changes["priority"])
+    if "input_price_usd_per_1k" in changes:
+        provider.input_price_usd_per_1k = changes["input_price_usd_per_1k"]
+    if "output_price_usd_per_1k" in changes:
+        provider.output_price_usd_per_1k = changes["output_price_usd_per_1k"]
     if "is_default" in changes and changes["is_default"] is not None:
         if changes["is_default"]:
             await db.execute(

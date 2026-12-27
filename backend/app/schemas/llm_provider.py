@@ -27,6 +27,8 @@ class LlmProviderCreate(BaseModel):
     is_default: bool = False
     enabled: bool = True
     priority: int = Field(default=100, ge=1, le=10000)
+    input_price_usd_per_1k: float | None = Field(default=None, ge=0.0, le=1000.0)
+    output_price_usd_per_1k: float | None = Field(default=None, ge=0.0, le=1000.0)
 
     @field_validator("name")
     @classmethod
@@ -50,6 +52,8 @@ class LlmProviderUpdate(BaseModel):
     is_default: bool | None = None
     enabled: bool | None = None
     priority: int | None = Field(default=None, ge=1, le=10000)
+    input_price_usd_per_1k: float | None = Field(default=None, ge=0.0, le=1000.0)
+    output_price_usd_per_1k: float | None = Field(default=None, ge=0.0, le=1000.0)
 
     @field_validator("name")
     @classmethod
@@ -78,6 +82,8 @@ class LlmProviderOut(BaseModel):
     is_default: bool
     enabled: bool
     priority: int
+    input_price_usd_per_1k: float | None = None
+    output_price_usd_per_1k: float | None = None
     last_probe_status: str | None = None
     last_probe_latency_ms: int | None = None
     last_probe_error: str | None = None

@@ -612,3 +612,83 @@ async def test_graph_group_blocks_removing_referenced_member(client, make_header
         f"/api/v1/groups/{group_id}/members/{ag2['id']}", headers=headers
     )
     assert blocked.status_code == 409
+
+
+async def test_graph_cyclic_loop_completes_gracefully_with_on_limit_complete_with_last(
+    client, make_headers, db_session, monkeypatch
+):
+    """P1：循环互评达到 max_visits 时，on_limit=complete_with_last 保留最后有效产出优雅收敛为 completed。"""
+    headers = await make_headers(role="member")
+    draft_ag = await _create_agent(client, headers, "p1-drafter")
+    review_ag = await _create_agent(client, headers, "p1-reviewer")
+
+    grp = await client.post(
+        "/api/v1/groups",
+        headers=headers,
+        json={
+            "name": "cyclic-graceful-limit",
+            "routing_strategy": "graph",
+            "graph_spec": {
+                "entry_node_ids": ["draft"],
+                "max_steps": 10,
+                "on_limit": "complete_with_last",
+                "nodes": [
+                    {
+                        "id": "draft",
+                        "agent_id": draft_ag["id"],
+                        "label": "起草",
+                        "max_visits": 2,
+                    },
+                    {
+                        "id": "review",
+                        "agent_id": review_ag["id"],
+                        "label": "评审",
+                        "max_visits": 2,
+                    },
+                ],
+                "edges": [
+                    {"source": "draft", "target": "review"},
+                    {
+                        "source": "review",
+                        "target": "draft",
+                        "condition": {"kind": "contains", "value": "REVISE"},
+                    },
+                ],
+            },
+        },
+    )
+    assert grp.status_code == 201
+
+    round_num = [0]
+
+    async def _loop_chat(_self, messages, **kwargs):
+        sys_p = messages[0]["content"]
+        if "You are p1-drafter" in sys_p:
+            round_num[0] += 1
+            return LLMResponse(content=f"草稿第 {round_num[0]} 版", cost_cents=1)
+        return LLMResponse(content="REVISE: 继续微调细节", cost_cents=1)
+
+    monkeypatch.setattr("app.tasks.execute_run.LiteLLMClient.chat", _loop_chat)
+
+    req = await client.post(
+        "/api/v1/requests",
+        headers=headers,
+        json={"title": "循环优雅收敛测试", "priority": "normal"},
+    )
+    assigned = await client.post(
+        f"/api/v1/requests/{req.json()['id']}/assign",
+        headers=headers,
+        json={"assignee_type": "group", "assignee_id": grp.json()["id"]},
+    )
+    assert assigned.status_code == 202
+    parent_id = assigned.json()["run_id"]
+
+    for _ in range(6):
+        ran = await _run_active_children_one_wave(db_session)
+        if not ran:
+            break
+
+    parent = await db_session.get(Run, parent_id)
+    await db_session.refresh(parent)
+    assert parent.status == "completed"
+    assert parent.result["answer"] == "REVISE: 继续微调细节"

@@ -149,11 +149,26 @@ def validate_graph_spec(
             f"存在从入口不可达的孤立节点：{', '.join(orphans)}",
         )
 
+    incoming_by_target: dict[str, set[str]] = {n.id: set() for n in spec.nodes}
+    for edge in normalized_edges:
+        incoming_by_target[edge.target].add(edge.source)
+    for node in spec.nodes:
+        if node.join_sources is not None:
+            invalid_sources = [
+                s for s in node.join_sources if s not in incoming_by_target[node.id]
+            ]
+            if invalid_sources:
+                raise AppError(
+                    "INVALID_INPUT",
+                    f"节点 {node.id} 的 join_sources 包含非入边前驱：{', '.join(invalid_sources)}",
+                )
+
     return WorkflowGraphSpec(
         nodes=spec.nodes,
         edges=normalized_edges,
         entry_node_ids=entry_ids,
         max_steps=spec.max_steps,
+        on_limit=spec.on_limit,
     )
 
 
@@ -215,6 +230,34 @@ def resolve_group_graph_spec(group: Any) -> WorkflowGraphSpec:
     )
 
 
+_GRAPH_UPSTREAM_ITEM_CAP = 6_000
+_GRAPH_UPSTREAM_TOTAL_CAP = 18_000
+
+
+def _slice_head_tail(text: str, *, head: int = 2_000, tail: int = 4_000) -> str:
+    """保留开头与结尾关键结论，避免长输出截断头部时切掉末尾裁决。"""
+    cleaned = (text or "").strip()
+    if len(cleaned) <= head + tail:
+        return cleaned
+    omitted = len(cleaned) - head - tail
+    return f"{cleaned[:head]}\n\n…（中间省略 {omitted} 字符）…\n\n{cleaned[-tail:]}"
+
+
+def _parse_yes_no_verdict(raw: str | None) -> bool:
+    """稳健解析 YES/NO 裁判结果，兼容纯文本与 JSON 包装格式。"""
+    text = (raw or "").strip()
+    if not text:
+        return False
+    upper = text.upper()
+    if upper.startswith("YES"):
+        return True
+    if upper.startswith("NO"):
+        return False
+    # 兼容 {"verdict": "YES"} 或带标点/换行的回答
+    match = re.search(r"\b(YES|NO)\b", upper)
+    return bool(match and match.group(1) == "YES")
+
+
 async def evaluate_llm_condition(
     db: AsyncSession,
     *,
@@ -226,24 +269,25 @@ async def evaluate_llm_condition(
         db, settings.llm_model
     )
     client = LiteLLMClient(base_url=base_url, api_key=api_key)
+    excerpt = _slice_head_tail(node_output, head=2_000, tail=4_000)
     messages = [
         {"role": "system", "content": _JUDGE_SYSTEM_PROMPT},
         {
             "role": "user",
             "content": (
                 f"判定条件：{rubric}\n\n"
-                f"上游节点产出：\n{node_output[:6000]}\n\n"
+                f"上游节点产出：\n{excerpt}\n\n"
                 "请只回答 YES 或 NO。"
             ),
         },
     ]
     try:
-        resp = await client.chat(messages, temperature=0.0, max_tokens=8)
+        # 放宽到 32 tokens：避免思考/推理模型在 max_tokens=8 时耗尽额度无输出
+        resp = await client.chat(messages, temperature=0.0, max_tokens=32)
     except LLMClientError as exc:
         logger.warning("graph_llm_judge_failed", error=str(exc))
         return False, 0, 0
-    verdict = (resp.content or "").strip().upper()
-    matched = verdict.startswith("YES")
+    matched = _parse_yes_no_verdict(resp.content)
     return matched, resp.cost_cents, resp.cost_micros
 
 
@@ -300,10 +344,9 @@ async def build_graph_upstream_context(
     if not rows:
         return None, []
 
-    blocks: list[str] = [
-        "## 上游节点与历史轮次产出（请综合以下前序结论或评审反馈继续执行，避免丢失关键上下文）"
-    ]
+    # 按最新优先分配预算再还原正序，避免循环图多轮叠加后上下文呈平方级爆炸
     artifact_sources: list[tuple[str, str]] = []
+    entries: list[tuple[str, str]] = []
     for prev_run, agent_name in rows:
         nid = prev_run.graph_node_id or f"step-{prev_run.sequence}"
         nlabel = labels_by_id.get(nid, nid)
@@ -313,9 +356,30 @@ async def build_graph_upstream_context(
         if isinstance(prev_run.result, dict):
             ans = prev_run.result.get("answer")
             if isinstance(ans, str) and ans.strip():
-                blocks.append(f"### {source_title}\n{ans.strip()}")
+                entries.append((source_title, ans.strip()))
 
-    context_text = "\n\n".join(blocks) if len(blocks) > 1 else None
+    selected_reversed: list[str] = []
+    remaining = _GRAPH_UPSTREAM_TOTAL_CAP
+    omitted_rounds = 0
+    for source_title, ans in reversed(entries):
+        if remaining <= 0:
+            omitted_rounds += 1
+            continue
+        item_cap = min(_GRAPH_UPSTREAM_ITEM_CAP, remaining)
+        head_c = max(200, item_cap // 3)
+        tail_c = max(400, item_cap - head_c)
+        snippet = _slice_head_tail(ans, head=head_c, tail=tail_c)
+        remaining -= len(snippet)
+        selected_reversed.append(f"### {source_title}\n{snippet}")
+
+    blocks: list[str] = [
+        "## 上游节点与历史轮次产出（请综合以下前序结论或评审反馈继续执行，避免丢失关键上下文）"
+    ]
+    if omitted_rounds > 0:
+        blocks.append(f"（已省略更早的 {omitted_rounds} 轮历史产出以控制上下文窗口）")
+    blocks.extend(reversed(selected_reversed))
+
+    context_text = "\n\n".join(blocks) if selected_reversed else None
     return context_text, artifact_sources
 
 
@@ -470,9 +534,11 @@ async def advance_graph(
     for edge in matched_edges:
         target_node = nodes_by_id[edge.target]
         if target_node.join_mode == "all":
-            required_sources = {
-                e.source for e in spec.edges if e.target == target_node.id
-            }
+            required_sources = (
+                set(target_node.join_sources)
+                if target_node.join_sources
+                else {e.source for e in spec.edges if e.target == target_node.id}
+            )
             arrived = set(pending_joins.get(target_node.id, []))
             arrived.add(edge.source)
             if required_sources.issubset(arrived):
@@ -500,9 +566,14 @@ async def advance_graph(
     next_seq = max((s.sequence or 0 for s in siblings), default=0)
     total_spawned = len(siblings)
 
+    allowed_spawn: list[GraphNodeSpec] = []
+    limit_converged = False
     for tnode in dedup_spawn:
         next_visit = visits_by_node.get(tnode.id, 0) + 1
         if next_visit > tnode.max_visits:
+            if spec.on_limit == "complete_with_last":
+                limit_converged = True
+                continue
             await _fail_graph_parent(
                 db,
                 parent,
@@ -515,6 +586,9 @@ async def advance_graph(
             return
         total_spawned += 1
         if total_spawned > spec.max_steps:
+            if spec.on_limit == "complete_with_last":
+                limit_converged = True
+                continue
             await _fail_graph_parent(
                 db,
                 parent,
@@ -526,6 +600,10 @@ async def advance_graph(
             )
             return
         visits_by_node[tnode.id] = next_visit
+        allowed_spawn.append(tnode)
+    dedup_spawn = allowed_spawn
+    if limit_converged:
+        parent_state["limit_converged"] = True
 
     new_run_ids: list[str] = []
     if dedup_spawn:

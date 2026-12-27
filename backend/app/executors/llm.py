@@ -85,7 +85,7 @@ class ToolCall:
 
 @dataclass
 class LLMResponse:
-    """归一化响应：content + reasoning + tool_calls + 成本（分 / 微分）。"""
+    """归一化响应：content + reasoning + tool_calls + 成本（分 / 微分）+ 真实 token 统计。"""
 
     content: str = ""
     reasoning: str = ""
@@ -93,6 +93,9 @@ class LLMResponse:
     cost_cents: int = 0
     # 精确成本（1 分 = 1e6 微分）：cost_cents 是它的四舍五入结果
     cost_micros: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
     needs_input: bool = False
     needs_input_message: str = ""
     multimodal_fallback: bool = False
@@ -218,7 +221,12 @@ def litellm_model_name(model: str, base_url: str) -> str:
     return f"openai/{model}"
 
 
-def usage_to_cost_micros(model: str, usage: dict[str, Any] | None) -> int:
+def usage_to_cost_micros(
+    model: str,
+    usage: dict[str, Any] | None,
+    *,
+    custom_price_usd_per_1k: tuple[float, float] | None = None,
+) -> int:
     """把 usage 换算成**人民币微分**（1 元 = 100 分 = 1e8 微分；1 分 = 1e6 微分）。
 
     为什么不直接算「分」：单次短对话往往只有 0.05~0.2 分，`round()` 到整分
@@ -229,7 +237,11 @@ def usage_to_cost_micros(model: str, usage: dict[str, Any] | None) -> int:
         return 0
     input_tokens = int(_field(usage, "prompt_tokens") or 0)
     output_tokens = int(_field(usage, "completion_tokens") or 0)
-    in_price, out_price = _price_for_model(model)
+    in_price, out_price = (
+        custom_price_usd_per_1k
+        if custom_price_usd_per_1k is not None
+        else _price_for_model(model)
+    )
     cost_usd = (input_tokens * in_price + output_tokens * out_price) / 1000
     cost_cny = cost_usd * USD_TO_CNY
     return max(0, round(cost_cny * 100 * 1_000_000))
@@ -360,14 +372,34 @@ class LiteLLMClient:
         base_url: str | None = None,
         model: str | None = None,
         timeout_seconds: float | None = None,
+        provider_id: str | None = None,
+        custom_price_usd_per_1k: tuple[float, float] | None = None,
+        fallback_endpoints: list[dict[str, Any]] | None = None,
+        on_endpoint_result: Callable[[str | None, bool, str | None], Any] | None = None,
     ) -> None:
         self.api_key = api_key or settings.llm_api_key
         self.base_url = base_url or settings.llm_base_url
         self.model = model or settings.llm_model
         self.timeout_seconds = timeout_seconds or settings.llm_timeout_seconds
+        self.provider_id = provider_id
+        self.custom_price_usd_per_1k = custom_price_usd_per_1k
+        self.fallback_endpoints = list(fallback_endpoints or [])
+        self.on_endpoint_result = on_endpoint_result
         # 测试环境不配 key 时用假 key，避免 LiteLLM 启动报错
         if not self.api_key:
             self.api_key = "sk-test-placeholder"
+
+    async def _notify_endpoint_result(
+        self, provider_id: str | None, healthy: bool, error: str | None
+    ) -> None:
+        if self.on_endpoint_result is None or not provider_id:
+            return
+        try:
+            res = self.on_endpoint_result(provider_id, healthy, error)
+            if hasattr(res, "__await__"):
+                await res
+        except Exception as exc:  # noqa: BLE001 - 健康回写异常不影响主执行流
+            logger.debug("llm_endpoint_health_callback_failed", error=str(exc)[:120])
 
     async def chat(
         self,
@@ -379,26 +411,88 @@ class LiteLLMClient:
         on_chunk: ChunkCallback | None = None,
         on_reasoning_chunk: ChunkCallback | None = None,
     ) -> LLMResponse:
-        """调用 LLM，解析 tool_call + 累计成本；传入回调时开启流式增量推送。
+        """调用 LLM，解析 tool_call + 累计成本；支持多供应商瞬时故障自动 Failover。
 
         Raises:
             LLMClientError: 连接/鉴权/限流/超时等失败（转为可读错误）
         """
+        endpoints: list[dict[str, Any]] = [
+            {
+                "provider_id": self.provider_id,
+                "base_url": self.base_url,
+                "api_key": self.api_key,
+                "custom_price_usd_per_1k": self.custom_price_usd_per_1k,
+            },
+            *self.fallback_endpoints,
+        ]
+        last_error: LLMClientError | None = None
+        for idx, ep in enumerate(endpoints):
+            ep_base_url = ep.get("base_url") or ""
+            ep_api_key = ep.get("api_key") or "sk-test-placeholder"
+            ep_provider_id = ep.get("provider_id")
+            ep_price = ep.get("custom_price_usd_per_1k")
+            try:
+                resp = await self._chat_single_endpoint(
+                    messages,
+                    base_url=ep_base_url,
+                    api_key=ep_api_key,
+                    custom_price_usd_per_1k=ep_price,
+                    tools=tools,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    on_chunk=on_chunk,
+                    on_reasoning_chunk=on_reasoning_chunk,
+                )
+                await self._notify_endpoint_result(ep_provider_id, True, None)
+                return resp
+            except LLMClientError as exc:
+                last_error = exc
+                if exc.transient:
+                    await self._notify_endpoint_result(
+                        ep_provider_id, False, str(exc)[:300]
+                    )
+                    if idx + 1 < len(endpoints):
+                        logger.warning(
+                            "llm_provider_failover",
+                            model=self.model,
+                            from_provider=ep_provider_id or "default",
+                            next_provider=endpoints[idx + 1].get("provider_id")
+                            or "fallback",
+                            error=str(exc)[:200],
+                        )
+                        continue
+                raise
+        assert last_error is not None
+        raise last_error
+
+    async def _chat_single_endpoint(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        base_url: str,
+        api_key: str,
+        custom_price_usd_per_1k: tuple[float, float] | None,
+        tools: list[dict[str, Any]] | None = None,
+        temperature: float = 0.7,
+        max_tokens: int = 4096,
+        on_chunk: ChunkCallback | None = None,
+        on_reasoning_chunk: ChunkCallback | None = None,
+    ) -> LLMResponse:
         want_stream = on_chunk is not None or on_reasoning_chunk is not None
         kwargs: dict[str, Any] = {
-            "model": litellm_model_name(self.model, self.base_url),
+            "model": litellm_model_name(self.model, base_url),
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
-            "api_key": self.api_key,
+            "api_key": api_key,
             # 超时必须显式传：SDK 默认等待时间远超一个 Run 的合理耗时，
             # 而本循环的超时检查只在轮次之间生效，拦不住卡在 HTTP 里的调用。
             "timeout": self.timeout_seconds,
             # 重试一次足够：再多的重试只是在放大 Worker 被占用的时间
             "num_retries": 1,
         }
-        if self.base_url:
-            kwargs["api_base"] = self.base_url
+        if base_url:
+            kwargs["api_base"] = base_url
         if tools:
             kwargs["tools"] = tools
 
@@ -536,8 +630,16 @@ class LiteLLMClient:
 
         metrics.LLM_CALLS.inc(model=self.model, outcome="ok")
         metrics.LLM_DURATION.observe(time.perf_counter() - started, model=self.model)
-        cost_micros = usage_to_cost_micros(self.model, usage)
+        cost_micros = usage_to_cost_micros(
+            self.model, usage, custom_price_usd_per_1k=custom_price_usd_per_1k
+        )
         metrics.LLM_COST.inc(cost_micros / 1_000_000, model=self.model)
+
+        prompt_tokens = int(_field(usage, "prompt_tokens") or 0) if usage else 0
+        completion_tokens = int(_field(usage, "completion_tokens") or 0) if usage else 0
+        total_tokens = (int(_field(usage, "total_tokens") or 0) if usage else 0) or (
+            prompt_tokens + completion_tokens
+        )
 
         needs_input, needs_input_message = _extract_needs_input({"content": content})
 
@@ -547,6 +649,9 @@ class LiteLLMClient:
             tool_calls=tool_calls,
             cost_cents=round(cost_micros / 1_000_000),
             cost_micros=cost_micros,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
             needs_input=needs_input,
             needs_input_message=needs_input_message,
             multimodal_fallback=multimodal_stripped,

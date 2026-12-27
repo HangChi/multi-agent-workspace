@@ -285,6 +285,13 @@ class ExternalToolExecutor:
                         break
                     result_dict[str(key)[:100]] = bound(item)
                 return result_dict
+            # 数值/布尔/None 等原始值也计入预算，防止 256 KiB 纯数字数组绕过截断上限
+            token_len = len(str(value))
+            if token_len > remaining:
+                truncated = True
+                remaining = 0
+                return None
+            remaining -= token_len
             return value
 
         bounded = bound(sanitized)

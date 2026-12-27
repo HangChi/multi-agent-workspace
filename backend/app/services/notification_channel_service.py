@@ -379,6 +379,9 @@ async def attempt_delivery(
     if delivery is None:
         # 事务尚未提交（enqueue 与 commit 之间入队）→ 让任务稍后再来一次
         return DeliveryOutcome.MISSING, 5
+    # 幂等守卫：Celery at-least-once 重投已成功的投递记录时直接返回，防止重复发送通知
+    if delivery.status == DELIVERY_SUCCEEDED:
+        return DeliveryOutcome.SUCCEEDED, 0
     channel = await db.get(NotificationChannel, delivery.channel_id)
     if channel is None or not channel.enabled:
         # 通道在排队期间被删/禁用：丢弃，不补发（FR-008）

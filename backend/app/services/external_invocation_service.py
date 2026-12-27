@@ -191,6 +191,7 @@ def _credential_headers(
         )
     except ValueError:
         return {}, "credential_unavailable"
+    credential.last_used_at = datetime.now(UTC)
     if credential.kind == "bearer":
         return {credential.header_name: f"Bearer {value}"}, None
     return {credential.header_name: value}, None

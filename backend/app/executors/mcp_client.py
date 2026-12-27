@@ -121,6 +121,8 @@ class MCPClient:
         self._next_id = 0
         self._inflight_request_id: int | None = None
         self._initialized = False
+        self._session_id: str | None = None
+        self._protocol_version: str = max(SUPPORTED_MCP_PROTOCOL_VERSIONS)
         self.max_response_bytes = max_response_bytes or settings.mcp_max_response_bytes
         self.handshake_timeout = (
             handshake_timeout or settings.mcp_handshake_timeout_seconds
@@ -131,7 +133,10 @@ class MCPClient:
         if self._http is None:
             self._owned_http = httpx.AsyncClient(
                 follow_redirects=False,
-                timeout=httpx.Timeout(self.call_timeout),
+                timeout=httpx.Timeout(
+                    self.call_timeout,
+                    connect=settings.mcp_connect_timeout_seconds,
+                ),
                 limits=httpx.Limits(
                     max_connections=settings.mcp_max_concurrency_per_server
                 ),
@@ -149,18 +154,26 @@ class MCPClient:
         self._next_id += 1
         return self._next_id
 
-    def _target_and_wire_options(self) -> tuple[str, dict[str, str], dict[str, Any]]:
+    def _target_and_wire_options(
+        self, address_index: int = 0
+    ) -> tuple[str, dict[str, str], dict[str, Any]]:
         """当使用自管 HTTP 客户端且有预校验 IP 时直连已校验 IP，阻断 DNS Rebinding（S-02）。"""
         base_headers = {
             "Accept": "application/json, text/event-stream",
             "Content-Type": "application/json",
+            "MCP-Protocol-Version": self._protocol_version,
             **self.headers,
         }
+        if self._session_id:
+            base_headers["Mcp-Session-Id"] = self._session_id
         if self._owned_http is None or not self.connect_addresses:
             return self.endpoint, base_headers, {}
         parsed = urlparse(self.endpoint)
         host = parsed.hostname or ""
-        pinned_url = build_pinned_connect_url(self.endpoint, self.connect_addresses[0])
+        addr = self.connect_addresses[
+            min(address_index, len(self.connect_addresses) - 1)
+        ]
+        pinned_url = build_pinned_connect_url(self.endpoint, addr)
         pinned_headers = {"Host": format_host_authority(parsed), **base_headers}
         extensions = {"sni_hostname": host} if parsed.scheme == "https" and host else {}
         return pinned_url, pinned_headers, extensions
@@ -185,38 +198,57 @@ class MCPClient:
         }
         if params is not None:
             message["params"] = params
-        target_url, wire_headers, extensions = self._target_and_wire_options()
         content_type: str | None = None
+        body = bytearray()
+        attempts = (
+            max(1, len(self.connect_addresses)) if self._owned_http is not None else 1
+        )
         try:
-            stream_kwargs: dict[str, Any] = {
-                "json": message,
-                "headers": wire_headers,
-                "follow_redirects": False,
-                "timeout": timeout or self.call_timeout,
-            }
-            if extensions:
-                stream_kwargs["extensions"] = extensions
-            async with self._http.stream(
-                "POST",
-                target_url,
-                **stream_kwargs,
-            ) as response:
-                if response.status_code in {401, 403}:
-                    raise MCPAuthError("MCP server authentication rejected")
-                response.raise_for_status()
-                content_type = response.headers.get("content-type")
-                content_length = response.headers.get("content-length")
-                if content_length and int(content_length) > self.max_response_bytes:
-                    raise MCPTransportError(
-                        "MCP server response exceeded the size limit"
-                    )
+            for addr_idx in range(attempts):
+                target_url, wire_headers, extensions = self._target_and_wire_options(
+                    addr_idx
+                )
+                stream_kwargs: dict[str, Any] = {
+                    "json": message,
+                    "headers": wire_headers,
+                    "follow_redirects": False,
+                    "timeout": timeout or self.call_timeout,
+                }
+                if extensions:
+                    stream_kwargs["extensions"] = extensions
                 body = bytearray()
-                async for chunk in response.aiter_bytes():
-                    body.extend(chunk)
-                    if len(body) > self.max_response_bytes:
-                        raise MCPTransportError(
-                            "MCP server response exceeded the size limit"
-                        )
+                try:
+                    async with self._http.stream(
+                        "POST",
+                        target_url,
+                        **stream_kwargs,
+                    ) as response:
+                        if response.status_code in {401, 403}:
+                            raise MCPAuthError("MCP server authentication rejected")
+                        response.raise_for_status()
+                        session_hdr = response.headers.get("mcp-session-id")
+                        if session_hdr:
+                            self._session_id = session_hdr.strip()
+                        content_type = response.headers.get("content-type")
+                        content_length = response.headers.get("content-length")
+                        if (
+                            content_length
+                            and int(content_length) > self.max_response_bytes
+                        ):
+                            raise MCPTransportError(
+                                "MCP server response exceeded the size limit"
+                            )
+                        async for chunk in response.aiter_bytes():
+                            body.extend(chunk)
+                            if len(body) > self.max_response_bytes:
+                                raise MCPTransportError(
+                                    "MCP server response exceeded the size limit"
+                                )
+                    break
+                except httpx.ConnectError:
+                    if addr_idx + 1 < attempts:
+                        continue
+                    raise
         except MCPTransportError:
             raise
         except (httpx.TimeoutException, TimeoutError):
@@ -264,6 +296,7 @@ class MCPClient:
             or version not in SUPPORTED_MCP_PROTOCOL_VERSIONS
         ):
             raise MCPProtocolError("MCP protocol version is not supported")
+        self._protocol_version = version
         self._initialized = True
         # Notifications have no response; servers that do not need it still accept the call.
         if self._http is not None:

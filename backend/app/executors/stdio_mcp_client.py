@@ -34,6 +34,7 @@ import json
 import os
 from typing import Any, Self
 
+from app.core.config import settings
 from app.executors.mcp_client import (
     MCPProtocolError,
     MCPTool,
@@ -270,19 +271,44 @@ class StdioMCPClient:
         return result
 
     async def list_tools(self) -> list[MCPTool]:
-        result = await self._request("tools/list", timeout=self.handshake_timeout)
+        cursor: str | None = None
         tools: list[MCPTool] = []
-        for raw in result.get("tools", []) or []:
-            if not isinstance(raw, dict) or not raw.get("name"):
-                continue
-            tools.append(
-                MCPTool(
-                    name=str(raw["name"]),
-                    description=str(raw.get("description") or ""),
-                    input_schema=raw.get("inputSchema") or {},
-                    output_schema=raw.get("outputSchema"),
-                )
+        seen: set[str] = set()
+        seen_cursors: set[str] = set()
+        while True:
+            params = {"cursor": cursor} if cursor else None
+            result = await self._request(
+                "tools/list", params, timeout=self.handshake_timeout
             )
+            raw_tools = result.get("tools", []) or []
+            if not isinstance(raw_tools, list):
+                raise MCPProtocolError("MCP tools/list returned invalid tools field")
+            for raw in raw_tools:
+                if not isinstance(raw, dict) or not raw.get("name"):
+                    continue
+                name = str(raw["name"])
+                if name in seen:
+                    raise MCPProtocolError(
+                        f"MCP server returned duplicate tool: {name}"
+                    )
+                seen.add(name)
+                tools.append(
+                    MCPTool(
+                        name=name,
+                        description=str(raw.get("description") or "")[:4000],
+                        input_schema=raw.get("inputSchema") or {},
+                        output_schema=raw.get("outputSchema"),
+                    )
+                )
+                if len(tools) > settings.mcp_max_tools_per_server:
+                    raise MCPProtocolError("MCP server exceeded the tool count limit")
+            next_cursor = result.get("nextCursor")
+            if not isinstance(next_cursor, str) or not next_cursor:
+                break
+            if next_cursor in seen_cursors:
+                raise MCPProtocolError("MCP tools/list pagination cursor looped")
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
         return tools
 
     async def call_tool(

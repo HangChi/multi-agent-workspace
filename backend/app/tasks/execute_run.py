@@ -28,6 +28,10 @@ from app.core.audit import write_audit
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.executors.catalog import CATALOG
+from app.executors.knowledge import (
+    PROJECT_KNOWLEDGE_TOOL_NAME,
+    ProjectKnowledgeSearchExecutor,
+)
 from app.executors.llm import LiteLLMClient, LLMClientError
 from app.executors.sandbox import build_executors
 from app.executors.sandbox_client import INPUT_DIR, UPSTREAM_DIR, InputFile
@@ -175,21 +179,37 @@ def _build_runner(
     external_executors: dict[str, Any] | None = None,
     llm_base_url: str | None = None,
     llm_api_key: str | None = None,
+    llm_provider_id: str | None = None,
+    llm_custom_price: tuple[float, float] | None = None,
+    llm_fallback_endpoints: list[dict[str, Any]] | None = None,
+    on_llm_endpoint_result=None,
+    system_prompt_appendix: str | None = None,
 ) -> ReActRunner:
     """按 Agent 配置构造 runner；无 Agent（组父 Run）用默认配置。"""
     if agent is not None:
         executors = build_executors(tool_names or [], abort_check=abort_check)
         executors.update(external_executors or {})
+        effective_system_prompt = agent.system_prompt
+        if system_prompt_appendix:
+            effective_system_prompt = (
+                f"{effective_system_prompt}\n\n{system_prompt_appendix}"
+            )
         return ReActRunner(
             llm=LiteLLMClient(
-                model=agent.model, base_url=llm_base_url, api_key=llm_api_key
+                model=agent.model,
+                base_url=llm_base_url,
+                api_key=llm_api_key,
+                provider_id=llm_provider_id,
+                custom_price_usd_per_1k=llm_custom_price,
+                fallback_endpoints=llm_fallback_endpoints,
+                on_endpoint_result=on_llm_endpoint_result,
             ),
             executors=executors,
             max_steps=agent.max_steps,
             timeout_seconds=agent.max_run_seconds,
             cost_limit_cents=agent.cost_limit_cents,
             temperature=agent.temperature,
-            system_prompt=agent.system_prompt,
+            system_prompt=effective_system_prompt,
             on_sandbox_result=on_sandbox_result,
             on_external_started=on_external_started,
         )
@@ -312,8 +332,27 @@ def _enqueue_with_delay(run_id: str, delay_seconds: float) -> None:
         )
 
 
+_PIPELINE_STAGE_CHAR_CAP = 12_000
+_MAP_BRANCH_CHAR_CAP = 6_000
+_MAP_TOTAL_CHAR_CAP = 20_000
+_ROUTER_DIGEST_CHAR_CAP = 4_000
+
+
+def _bound_head_tail(text: str, cap: int) -> str:
+    """超长上游文本保留头 1/3 + 尾 2/3（结论通常在末尾），防止上下文无限膨胀。"""
+    cleaned = text.strip()
+    if len(cleaned) <= cap:
+        return cleaned
+    head = max(200, cap // 3)
+    tail = max(400, cap - head - 40)
+    return (
+        f"{cleaned[:head]}\n\n…（中间省略 {len(cleaned) - head - tail} 字符）…\n\n"
+        f"{cleaned[-tail:]}"
+    )
+
+
 async def _previous_stage_output(db, run: Run) -> str | None:
-    """pipeline：取上一阶段的产出文本（result.answer）。"""
+    """pipeline：取上一阶段的产出文本（result.answer，受界头尾截断）。"""
     prev = (
         (
             await db.execute(
@@ -329,7 +368,9 @@ async def _previous_stage_output(db, run: Run) -> str | None:
     if prev is None or not isinstance(prev.result, dict):
         return None
     answer = prev.result.get("answer")
-    return answer if isinstance(answer, str) and answer.strip() else None
+    if not isinstance(answer, str) or not answer.strip():
+        return None
+    return _bound_head_tail(answer, _PIPELINE_STAGE_CHAR_CAP)
 
 
 async def _finalize_parent(
@@ -423,12 +464,21 @@ async def _advance_pipeline(db, run: Run) -> None:
 
 
 def _format_map_stage_summary(items: Sequence[tuple[str, str]]) -> str:
-    """将全部并行 Map 分支的署名产出拼装为供汇聚节点（Reducer）消费的结构化上下文。"""
+    """将全部并行 Map 分支的署名产出拼装为供汇聚节点（Reducer）消费的受界结构化上下文。"""
     lines = [
         f"## 并行分支产出汇总（Map 阶段共 {len(items)} 个节点，请综合以下各分支结论进行归纳、交叉对比与整合）"
     ]
+    remaining = _MAP_TOTAL_CHAR_CAP
     for idx, (agent_name, answer) in enumerate(items, start=1):
-        lines.append(f"### 分支 {idx}：{agent_name}\n{answer}")
+        if remaining <= 0:
+            lines.append(
+                f"### 分支 {idx}：{agent_name}\n（已达汇总字符上限，详见该分支运行结果）"
+            )
+            continue
+        per_cap = min(_MAP_BRANCH_CHAR_CAP, remaining)
+        snippet = _bound_head_tail(answer, per_cap)
+        remaining -= len(snippet)
+        lines.append(f"### 分支 {idx}：{agent_name}\n{snippet}")
     return "\n\n".join(lines)
 
 
@@ -866,12 +916,17 @@ def _build_upstream_artifacts_section(
     for item in loaded_upstream:
         if not item.available or item.data is None or remaining_budget <= 0:
             continue
-        if not _is_inline_text_attachment(item.resolved_name, item.mime):
-            continue
-        if b"\x00" in item.data[:4096]:
-            continue
-        decoded = item.data.decode("utf-8", errors="replace")
         cap = min(_UPSTREAM_FILE_CHAR_CAP, remaining_budget)
+        decoded: str | None = None
+        if _is_inline_text_attachment(item.resolved_name, item.mime):
+            if b"\x00" not in item.data[:4096]:
+                decoded = item.data.decode("utf-8", errors="replace")
+        else:
+            decoded = extract_document_preview(
+                item.resolved_name, item.mime, item.data, max_chars=cap + 1
+            )
+        if not decoded:
+            continue
         truncated = len(decoded) > cap
         snippet = decoded[:cap]
         remaining_budget -= len(snippet)
@@ -1127,6 +1182,8 @@ async def _authorize_tool_now(
     只查标量列（`Agent.tools` / `Tool.name`）而不是拿 ORM 对象：Worker 用的是
     长驻会话，改配置的人在别的连接上提交，ORM 身份映射里的旧对象看不见变化。
     """
+    if name == PROJECT_KNOWLEDGE_TOOL_NAME:
+        return True
     if name in external_executors:
         return True
     if agent is None or name not in (run.tool_grants_snapshot or []):
@@ -1208,16 +1265,16 @@ async def _execute(
                 agent = reused_agent
                 routing = dict(cached_routing)
             else:
-                router_prompt, _ = _build_request_prompt_and_parts(
-                    request, loaded_attachments, has_sandbox=False
-                )
+                # 路由决策仅选专家编号：使用紧凑摘要（≤4000 字符），避免把 50KB 附件和知识库灌给 router
+                digest_parts = [_request_text(request)[:2500]]
+                if loaded_attachments:
+                    att_names = ", ".join(
+                        a.resolved_name for a in loaded_attachments[:10]
+                    )
+                    digest_parts.append(f"附件清单：{att_names}")
                 if dependency_summary:
-                    router_prompt = f"{router_prompt}\n\n{dependency_summary}"
-                router_project_ctx = await project_context_service.load_project_context(
-                    db, getattr(request, "project_id", None)
-                )
-                if router_project_ctx:
-                    router_prompt = f"{router_prompt}\n\n{router_project_ctx}"
+                    digest_parts.append(dependency_summary[:800])
+                router_prompt = "\n\n".join(digest_parts)[:_ROUTER_DIGEST_CHAR_CAP]
                 decision = await route(
                     db, group_id=run.assignee_id, request_text=router_prompt
                 )
@@ -1325,23 +1382,47 @@ async def _execute(
         await db.flush()
         await db.commit()
 
-    resolved_base_url: str | None = None
-    resolved_api_key: str | None = None
-    if agent is not None:
-        (
-            resolved_base_url,
-            resolved_api_key,
-        ) = await llm_provider_service.resolve_llm_credentials(db, agent.model)
+    # 加载项目上下文包（P1：指令前移进 system 提示词吃缓存 + 知识库目录与混合检索 + 主动检索工具）
+    query_hint = f"{request.title}\n{request.description or ''}"
+    project_bundle = await project_context_service.load_project_context_bundle(
+        db, getattr(request, "project_id", None), query=query_hint
+    )
+
     runner_extra: dict[str, Any] = {}
-    if resolved_base_url or resolved_api_key:
-        runner_extra["llm_base_url"] = resolved_base_url
-        runner_extra["llm_api_key"] = resolved_api_key
+    if project_bundle.system_instructions:
+        runner_extra["system_prompt_appendix"] = project_bundle.system_instructions
+    if agent is not None:
+        candidates = await llm_provider_service.resolve_llm_candidates(db, agent.model)
+        if candidates:
+            primary = candidates[0]
+            runner_extra["llm_base_url"] = primary["base_url"]
+            runner_extra["llm_api_key"] = primary["api_key"]
+            runner_extra["llm_provider_id"] = primary["provider_id"]
+            runner_extra["llm_custom_price"] = primary["custom_price_usd_per_1k"]
+            if len(candidates) > 1:
+                runner_extra["llm_fallback_endpoints"] = candidates[1:]
+
+            async def _record_health(
+                pid: str | None, healthy: bool, error: str | None
+            ) -> None:
+                if pid:
+                    await llm_provider_service.record_provider_runtime_health(
+                        db, pid, healthy=healthy, error=error
+                    )
+
+            runner_extra["on_llm_endpoint_result"] = _record_health
+
+    runtime_extra_executors: dict[str, Any] = dict(external_executors)
+    if project_bundle.docs:
+        runtime_extra_executors[PROJECT_KNOWLEDGE_TOOL_NAME] = (
+            ProjectKnowledgeSearchExecutor(project_bundle.docs)
+        )
 
     runner = _build_runner(
         run,
         agent,
         tool_names=tool_names,
-        external_executors=external_executors,
+        external_executors=runtime_extra_executors,
         on_external_started=publish_external_started,
         **runner_extra,
     )
@@ -1473,11 +1554,8 @@ async def _execute(
     )
 
     extra_sections: list[str] = []
-    project_context = await project_context_service.load_project_context(
-        db, getattr(request, "project_id", None)
-    )
-    if project_context:
-        extra_sections.append(project_context)
+    if project_bundle.knowledge_section:
+        extra_sections.append(project_bundle.knowledge_section)
     if dependency_summary:
         extra_sections.append(dependency_summary)
 
@@ -1519,6 +1597,21 @@ async def _execute(
         else None
     )
 
+    # P1：恢复执行（needs_input/审批）继承历史 LLM 步数计数，防止反复暂停绕过 max_steps
+    # 多轮追问（prior_turns 非空）开启新一轮用户对话，按新轮次独立计步。
+    initial_llm_steps = 0
+    if last_seq and not prior_turns and callable(getattr(db, "execute", None)):
+        initial_llm_steps = int(
+            (
+                await db.execute(
+                    select(func.count())
+                    .select_from(Step)
+                    .where(Step.run_id == run.id, Step.kind == "llm")
+                )
+            ).scalar()
+            or 0
+        )
+
     try:
         final_status = await runner.run(
             run=run,
@@ -1533,6 +1626,7 @@ async def _execute(
             should_abort=check_cancelled,
             fast_abort_check=lambda: run_events.is_run_cancelled_fast(run.id),
             initial_seq=last_seq,
+            initial_llm_steps=initial_llm_steps,
         )
         # 不做整批补写：每个 step 都已在 save_step 里当场落库并提交（见那里
         # 的注释——终态可见时历史必须已完整）。此处只需提交 run 自身的字段变更

@@ -79,10 +79,13 @@ def _parse_port_range(raw: str | None) -> tuple[int, int] | None:
     return low, high
 
 
-def _port_matches(port_range: str | None, port: int) -> bool:
+def _port_matches(port_range: str | None, port: int, *, action: str = "deny") -> bool:
+    """匹配端口范围：空值匹配全部端口；畸形非空值采取 fail-closed（allow 不放行、deny 拦截）。"""
+    if port_range is None or not str(port_range).strip():
+        return True  # 空 = 全部端口
     parsed = _parse_port_range(port_range)
     if parsed is None:
-        return True  # 空 = 全部端口
+        return action == "deny"
     return parsed[0] <= port <= parsed[1]
 
 
@@ -134,7 +137,7 @@ def _rule_matches(
     port: int,
 ) -> bool:
     """规则是否命中该次连接（三个维度都要满足）。"""
-    if not _port_matches(rule.port_range, port):
+    if not _port_matches(rule.port_range, port, action=rule.action):
         return False
     if rule.target_type == "domain":
         return _domain_matches(rule.target, domain)

@@ -1,8 +1,13 @@
-"""项目共享上下文服务（033）：指令 + 知识库的格式化注入与知识库 CRUD。"""
+"""项目共享上下文服务（033 + P1）：指令前移、知识库全量目录与中英文混合分块检索。"""
 
 from __future__ import annotations
 
+import math
+import re
+from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,11 +18,249 @@ from app.models.project import Project
 from app.models.project_knowledge import ProjectKnowledgeDoc
 from app.services import project_member_service
 
-INSTRUCTIONS_CAP = 4_000
+# 与 schemas/project.py 的 instructions max_length=8000 对齐，避免后半段被静默腰斩
+INSTRUCTIONS_CAP = 8_000
 KNOWLEDGE_TOTAL_CAP = 12_000
 KNOWLEDGE_DOC_CAP = 4_000
+KNOWLEDGE_CHUNK_SIZE = 1_500
+KNOWLEDGE_CHUNK_OVERLAP = 200
 MAX_DOCS_PER_PROJECT = 30
 TRUNC_NOTE = "…（已截断）"
+
+_ASCII_WORD_RE = re.compile(r"[a-z0-9_.-]{2,}", re.IGNORECASE)
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+
+
+@dataclass(frozen=True)
+class ProjectContextBundle:
+    """拆分后的项目上下文：系统级指令（进 system 前缀吃缓存）+ 知识库检索章节 + 全量文档列表。"""
+
+    system_instructions: str
+    knowledge_section: str
+    docs: list[tuple[str, str]]
+
+
+def _tokenize_for_search(text: str) -> list[str]:
+    """零依赖中英文混合分词：英文/数字词 + 中文二元切片（含单字兜底），兼顾召回与精度。"""
+    if not text:
+        return []
+    tokens = [m.group(0).lower() for m in _ASCII_WORD_RE.finditer(text)]
+    for run in _CJK_RUN_RE.findall(text):
+        if len(run) == 1:
+            tokens.append(run)
+        else:
+            for i in range(len(run) - 1):
+                tokens.append(run[i : i + 2])
+            if len(run) <= 4:
+                tokens.append(run)
+    return tokens
+
+
+def _chunk_document(
+    content: str,
+    *,
+    chunk_size: int = KNOWLEDGE_CHUNK_SIZE,
+    overlap: int = KNOWLEDGE_CHUNK_OVERLAP,
+) -> list[str]:
+    """按段落边界优先切分文档；超长段落按固定窗口带重叠滑窗切分。"""
+    body = (content or "").strip()
+    if not body:
+        return []
+    if len(body) <= chunk_size:
+        return [body]
+
+    paragraphs = [p.strip() for p in re.split(r"\n{2,}", body) if p.strip()]
+    chunks: list[str] = []
+    buf: list[str] = []
+    buf_len = 0
+
+    def _flush() -> None:
+        nonlocal buf, buf_len
+        if buf:
+            chunks.append("\n\n".join(buf))
+            buf = []
+            buf_len = 0
+
+    for para in paragraphs:
+        if len(para) > chunk_size:
+            _flush()
+            step = max(200, chunk_size - overlap)
+            for start in range(0, len(para), step):
+                part = para[start : start + chunk_size].strip()
+                if part:
+                    chunks.append(part)
+                if start + chunk_size >= len(para):
+                    break
+            continue
+        sep = 2 if buf else 0
+        if buf and buf_len + sep + len(para) > chunk_size:
+            _flush()
+        buf.append(para)
+        buf_len += (2 if len(buf) > 1 else 0) + len(para)
+    _flush()
+    return chunks
+
+
+def search_project_docs(
+    docs: Sequence[tuple[str, str]],
+    query: str,
+    *,
+    top_k: int = 5,
+    chunk_size: int = KNOWLEDGE_CHUNK_SIZE,
+) -> list[dict[str, Any]]:
+    """BM25 风格中英文混合分块检索（标题词命中加权 2.5 倍）。"""
+    q_tokens = _tokenize_for_search(query)
+    if not q_tokens or not docs:
+        return []
+    q_terms = list(dict.fromkeys(q_tokens))
+
+    candidates: list[dict[str, Any]] = []
+    df: Counter[str] = Counter()
+    total_len = 0
+
+    for doc_idx, (title, content) in enumerate(docs):
+        title_tokens = set(_tokenize_for_search(title or ""))
+        for chunk_idx, chunk in enumerate(
+            _chunk_document(content or "", chunk_size=chunk_size)
+        ):
+            c_tokens = _tokenize_for_search(chunk)
+            if not c_tokens:
+                continue
+            tf = Counter(c_tokens)
+            for term in set(tf) | title_tokens:
+                df[term] += 1
+            total_len += len(c_tokens)
+            candidates.append(
+                {
+                    "doc_index": doc_idx,
+                    "title": title,
+                    "chunk_index": chunk_idx,
+                    "content": chunk,
+                    "tf": tf,
+                    "title_tokens": title_tokens,
+                    "length": len(c_tokens),
+                }
+            )
+
+    if not candidates:
+        return []
+
+    n_chunks = len(candidates)
+    avgdl = max(1.0, total_len / n_chunks)
+    k1 = 1.5
+    b = 0.75
+    scored: list[dict[str, Any]] = []
+    for cand in candidates:
+        score = 0.0
+        dl = cand["length"]
+        tf_map: Counter[str] = cand["tf"]
+        title_set: set[str] = cand["title_tokens"]
+        for term in q_terms:
+            freq = tf_map.get(term, 0)
+            in_title = term in title_set
+            if freq == 0 and not in_title:
+                continue
+            idf = math.log(
+                (n_chunks - df.get(term, 0) + 0.5) / (df.get(term, 0) + 0.5) + 1.0
+            )
+            if freq > 0:
+                score += idf * (
+                    (freq * (k1 + 1.0)) / (freq + k1 * (1.0 - b + b * dl / avgdl))
+                )
+            if in_title:
+                score += idf * 2.5
+        if score > 0.0:
+            scored.append(
+                {
+                    "doc_index": cand["doc_index"],
+                    "title": cand["title"],
+                    "chunk_index": cand["chunk_index"],
+                    "content": cand["content"],
+                    "score": score,
+                }
+            )
+
+    scored.sort(
+        key=lambda item: (-item["score"], item["doc_index"], item["chunk_index"])
+    )
+    return scored[: max(1, top_k)]
+
+
+def format_project_system_instructions(
+    project_name: str | None, instructions: str | None
+) -> str:
+    """格式化项目共享指令（供注入 system 提示词前缀，兼顾指令层级与 Prompt Cache 命中）。"""
+    text = (instructions or "").strip()
+    if not text:
+        return ""
+    snippet = text[:INSTRUCTIONS_CAP]
+    suffix = TRUNC_NOTE if len(text) > INSTRUCTIONS_CAP else ""
+    title = f"（项目：{project_name}）" if project_name else ""
+    return f"## 项目共享指令{title}\n{snippet}{suffix}"
+
+
+def format_project_knowledge_for_query(
+    docs: Sequence[tuple[str, str]],
+    *,
+    query: str = "",
+    total_cap: int = KNOWLEDGE_TOTAL_CAP,
+) -> str:
+    """格式化项目知识库：始终输出全量文档目录；超预算时按 query 检索 Top-K 切片，杜绝后排文档完全不可见。"""
+    non_empty = [(t, (c or "").strip()) for t, c in docs if (c or "").strip()]
+    if not non_empty:
+        return ""
+
+    toc_lines = [
+        f"- {idx}. 《{title}》（约 {len(body)} 字符）"
+        for idx, (title, body) in enumerate(non_empty, start=1)
+    ]
+    toc_block = (
+        "### 知识库目录（共 "
+        f"{len(non_empty)} 篇；如需查询目录中未展开的内容，请调用 `search_project_knowledge` 工具）\n"
+        + "\n".join(toc_lines)
+    )
+
+    total_chars = sum(len(body) for _, body in non_empty)
+    blocks: list[str] = []
+    remaining = max(0, total_cap - len(toc_block))
+
+    # 全量放得下或无 query：按顺序展开（仍受单篇与总预算约束）
+    if total_chars <= remaining or not query.strip():
+        for doc_title, body in non_empty:
+            if remaining <= 0:
+                break
+            cap = min(KNOWLEDGE_DOC_CAP, remaining)
+            snippet = body[:cap]
+            remaining -= len(snippet)
+            suffix = TRUNC_NOTE if len(body) > cap else ""
+            blocks.append(f"### {doc_title}\n{snippet}{suffix}")
+    else:
+        hits = search_project_docs(non_empty, query, top_k=8)
+        if hits:
+            for hit in hits:
+                if remaining <= 0:
+                    break
+                body = str(hit["content"])
+                cap = min(KNOWLEDGE_DOC_CAP, remaining)
+                snippet = body[:cap]
+                remaining -= len(snippet)
+                suffix = TRUNC_NOTE if len(body) > cap else ""
+                blocks.append(
+                    f"### {hit['title']}（相关切片 #{int(hit['chunk_index']) + 1}）\n"
+                    f"{snippet}{suffix}"
+                )
+        else:
+            for doc_title, body in non_empty:
+                if remaining <= 0:
+                    break
+                cap = min(KNOWLEDGE_DOC_CAP, remaining)
+                snippet = body[:cap]
+                remaining -= len(snippet)
+                suffix = TRUNC_NOTE if len(body) > cap else ""
+                blocks.append(f"### {doc_title}\n{snippet}{suffix}")
+
+    sections = [toc_block, *blocks]
+    return "## 项目知识库\n" + "\n\n".join(sections)
 
 
 def format_project_context(
@@ -25,14 +268,11 @@ def format_project_context(
     instructions: str | None,
     docs: Sequence[tuple[str, str]],
 ) -> str:
-    """把项目指令与知识库拼成提示词章节；两者皆空返回空串。"""
+    """把项目指令与知识库拼成提示词章节；两者皆空返回空串（兼容既有调用方）。"""
     parts: list[str] = []
-    text = (instructions or "").strip()
-    if text:
-        snippet = text[:INSTRUCTIONS_CAP]
-        suffix = TRUNC_NOTE if len(text) > INSTRUCTIONS_CAP else ""
-        title = f"（项目：{project_name}）" if project_name else ""
-        parts.append(f"## 项目共享指令{title}\n{snippet}{suffix}")
+    inst_block = format_project_system_instructions(project_name, instructions)
+    if inst_block:
+        parts.append(inst_block)
     blocks: list[str] = []
     remaining = KNOWLEDGE_TOTAL_CAP
     for doc_title, content in docs:
@@ -47,6 +287,35 @@ def format_project_context(
     if blocks:
         parts.append("## 项目知识库\n" + "\n\n".join(blocks))
     return "\n\n".join(parts)
+
+
+async def load_project_context_bundle(
+    db: AsyncSession,
+    project_id: str | None,
+    *,
+    query: str = "",
+) -> ProjectContextBundle:
+    """加载拆分后的项目上下文包：系统指令 + 检索化知识库章节 + 全量文档。"""
+    if not project_id:
+        return ProjectContextBundle("", "", [])
+    project = await db.get(Project, project_id)
+    if project is None:
+        return ProjectContextBundle("", "", [])
+    rows = (
+        await db.execute(
+            select(ProjectKnowledgeDoc.title, ProjectKnowledgeDoc.content)
+            .where(ProjectKnowledgeDoc.project_id == project_id)
+            .order_by(ProjectKnowledgeDoc.created_at.asc(), ProjectKnowledgeDoc.id)
+        )
+    ).all()
+    docs = [(str(r[0]), str(r[1])) for r in rows]
+    return ProjectContextBundle(
+        system_instructions=format_project_system_instructions(
+            project.name, project.instructions
+        ),
+        knowledge_section=format_project_knowledge_for_query(docs, query=query),
+        docs=docs,
+    )
 
 
 async def load_project_context(db: AsyncSession, project_id: str | None) -> str:
