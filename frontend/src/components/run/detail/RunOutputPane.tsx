@@ -12,6 +12,7 @@ import { ExternalToolInvocationCard } from '../ExternalToolInvocationCard'
 import { LogPanel, type LogEntry } from '../LogPanel'
 import type { StepStreamBuffer } from '../StepList'
 import { RunArtifactList } from './RunArtifactList'
+import { RunBlackboardPanel } from './RunBlackboardPanel'
 import { RunOutputBody } from './RunOutputBody'
 import { RunStepInspector } from './RunStepInspector'
 import type { RunStageTab } from './RunStageTabBar'
@@ -37,6 +38,9 @@ interface Props {
   previewArtifactId: string | null
   onPreviewArtifactChange: (artifactId: string | null) => void
   onDownloadArtifact: (artifactId: string) => void
+  sharedStateItems?: api.RunSharedStateItem[]
+  sharedStateLoading?: boolean
+  onRefreshSharedState?: () => void
 }
 
 export function RunOutputPane({
@@ -59,6 +63,9 @@ export function RunOutputPane({
   previewArtifactId,
   onPreviewArtifactChange,
   onDownloadArtifact,
+  sharedStateItems = [],
+  sharedStateLoading = false,
+  onRefreshSharedState,
 }: Props) {
   return (
     <div
@@ -73,6 +80,12 @@ export function RunOutputPane({
           socketConnected={socketConnected}
           socketLabel={socketLabel}
           onClear={onClearLogs}
+        />
+      ) : activeTab === 'blackboard' && !inspectedStep ? (
+        <RunBlackboardPanel
+          items={sharedStateItems}
+          loading={sharedStateLoading}
+          onRefresh={() => onRefreshSharedState?.()}
         />
       ) : inspectedStep ? (
         <RunStepInspector step={inspectedStep} stream={streams[inspectedStep.seq]} />

@@ -81,6 +81,72 @@ class ExternalToolExecutor:
         self.client_factory = client_factory
         self.max_result_chars = max_result_chars or settings.mcp_max_result_chars
         self.timeout_seconds = timeout_seconds or settings.mcp_call_timeout_seconds
+        self._session_reuse_enabled = False
+        self._session_client: Any = None
+        self._session_lock = asyncio.Lock()
+
+    def enable_session_reuse(self) -> None:
+        """在单次 Run 生命周期内开启 HTTP MCP 会话复用（保留 Mcp-Session-Id 与连接池）。"""
+        if not self.endpoint.startswith("stdio://"):
+            self._session_reuse_enabled = True
+
+    async def close_session(self) -> None:
+        """显式关闭当前复用的 HTTP MCP 会话，释放底层连接。"""
+        async with self._session_lock:
+            client = self._session_client
+            self._session_client = None
+            self._session_reuse_enabled = False
+            if client is not None:
+                with suppress(Exception):
+                    await client.__aexit__(None, None, None)
+
+    async def _discard_session_client(self, client: Any) -> None:
+        async with self._session_lock:
+            if self._session_client is client:
+                self._session_client = None
+        with suppress(Exception):
+            await client.__aexit__(None, None, None)
+
+    async def _invoke_on_client(
+        self,
+        client: Any,
+        arguments: dict[str, Any],
+        *,
+        call_id: str,
+        deadline: float,
+    ) -> Any:
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise ExternalToolExecutionError("timeout", "外部工具调用超时")
+        call = asyncio.create_task(
+            client.call_tool(self.external_name, arguments, timeout=remaining)
+        )
+        # 无论从哪条路径离开，都不能留下一个还在跑的 tools/call：它会在
+        # 客户端关闭、租约释放之后继续等远端（并对远端产生副作用），还会
+        # 以 "Task exception was never retrieved" 的形式把异常吞掉。
+        try:
+            if self.abort_check is None:
+                return await asyncio.wait_for(call, timeout=remaining)
+            while not call.done():
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise ExternalToolExecutionError("timeout", "外部工具调用超时")
+                done, _ = await asyncio.wait({call}, timeout=min(0.1, remaining))
+                if done:
+                    break
+                if await self.abort_check():
+                    await client.cancel(call_id)
+                    raise ExternalToolExecutionError("cancelled", "外部工具调用已取消")
+            result = await call
+            if await self.abort_check():
+                raise ExternalToolExecutionError("cancelled", "外部工具调用已取消")
+            return result
+        finally:
+            if not call.done():
+                call.cancel()
+                # 等待取消真正落地，避免任务比 httpx 客户端活得久
+                with suppress(BaseException):
+                    await call
 
     def set_invocation_context(self, step_id: str) -> None:
         self.invocation_step_id = step_id
@@ -157,55 +223,54 @@ class ExternalToolExecutor:
         try:
             if self.abort_check is not None and await self.abort_check():
                 raise ExternalToolExecutionError("cancelled", "外部工具调用已取消")
-            async with self.client_factory(
-                self.endpoint,
-                headers=self.headers,
-                call_timeout=max(0.001, deadline - asyncio.get_running_loop().time()),
-            ) as client:
-                init_timeout = deadline - asyncio.get_running_loop().time()
-                if init_timeout <= 0:
-                    raise ExternalToolExecutionError("timeout", "外部工具调用超时")
-                await asyncio.wait_for(client.initialize(), timeout=init_timeout)
-                remaining = deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
-                    raise ExternalToolExecutionError("timeout", "外部工具调用超时")
-                call = asyncio.create_task(
-                    client.call_tool(self.external_name, arguments, timeout=remaining)
-                )
-                # 无论从哪条路径离开，都不能留下一个还在跑的 tools/call：它会在
-                # 客户端关闭、租约释放之后继续等远端（并对远端产生副作用），还会
-                # 以 "Task exception was never retrieved" 的形式把异常吞掉。
-                try:
-                    if self.abort_check is None:
-                        result = await asyncio.wait_for(call, timeout=remaining)
-                    else:
-                        while not call.done():
-                            remaining = deadline - asyncio.get_running_loop().time()
-                            if remaining <= 0:
-                                raise ExternalToolExecutionError(
-                                    "timeout", "外部工具调用超时"
-                                )
-                            done, _ = await asyncio.wait(
-                                {call}, timeout=min(0.1, remaining)
-                            )
-                            if done:
-                                break
-                            if await self.abort_check():
-                                await client.cancel(call_id)
-                                raise ExternalToolExecutionError(
-                                    "cancelled", "外部工具调用已取消"
-                                )
-                        result = await call
-                        if await self.abort_check():
+            if self._session_reuse_enabled:
+                async with self._session_lock:
+                    client = self._session_client
+                    if client is None:
+                        init_timeout = deadline - asyncio.get_running_loop().time()
+                        if init_timeout <= 0:
                             raise ExternalToolExecutionError(
-                                "cancelled", "外部工具调用已取消"
+                                "timeout", "外部工具调用超时"
                             )
-                finally:
-                    if not call.done():
-                        call.cancel()
-                        # 等待取消真正落地，避免任务比 httpx 客户端活得久
-                        with suppress(BaseException):
-                            await call
+                        client = self.client_factory(
+                            self.endpoint,
+                            headers=self.headers,
+                            call_timeout=max(0.001, init_timeout),
+                        )
+                        await client.__aenter__()
+                        try:
+                            await asyncio.wait_for(
+                                client.initialize(), timeout=init_timeout
+                            )
+                        except BaseException:
+                            with suppress(Exception):
+                                await client.__aexit__(None, None, None)
+                            raise
+                        self._session_client = client
+                try:
+                    result = await self._invoke_on_client(
+                        client, arguments, call_id=call_id, deadline=deadline
+                    )
+                except BaseException as exc:
+                    # 业务工具报错可保留会话；网络/协议/超时/取消/鉴权故障丢弃当前会话避免污染后续调用
+                    if not isinstance(exc, MCPToolError):
+                        await self._discard_session_client(client)
+                    raise
+            else:
+                async with self.client_factory(
+                    self.endpoint,
+                    headers=self.headers,
+                    call_timeout=max(
+                        0.001, deadline - asyncio.get_running_loop().time()
+                    ),
+                ) as client:
+                    init_timeout = deadline - asyncio.get_running_loop().time()
+                    if init_timeout <= 0:
+                        raise ExternalToolExecutionError("timeout", "外部工具调用超时")
+                    await asyncio.wait_for(client.initialize(), timeout=init_timeout)
+                    result = await self._invoke_on_client(
+                        client, arguments, call_id=call_id, deadline=deadline
+                    )
         except ExternalToolExecutionError as exc:
             await record(exc.category, exc.category)
             raise

@@ -365,6 +365,8 @@ _STREAM_FLUSH_CHARS = 48
 class LiteLLMClient:
     """同步/异步 chat 封装：返回归一化 LLMResponse（含成本），支持流式增量回调。"""
 
+    supports_compaction: bool = True
+
     def __init__(
         self,
         *,

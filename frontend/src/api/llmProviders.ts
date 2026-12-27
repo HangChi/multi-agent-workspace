@@ -11,6 +11,8 @@ export interface LlmProvider {
   is_default: boolean
   enabled: boolean
   priority: number
+  input_price_usd_per_1k?: number | null
+  output_price_usd_per_1k?: number | null
   last_probe_status: 'healthy' | 'unhealthy' | null
   last_probe_latency_ms: number | null
   last_probe_error: string | null
@@ -27,6 +29,8 @@ export interface LlmProviderCreatePayload {
   is_default?: boolean
   enabled?: boolean
   priority?: number
+  input_price_usd_per_1k?: number | null
+  output_price_usd_per_1k?: number | null
 }
 
 export interface LlmProviderUpdatePayload {
@@ -37,6 +41,8 @@ export interface LlmProviderUpdatePayload {
   is_default?: boolean
   enabled?: boolean
   priority?: number
+  input_price_usd_per_1k?: number | null
+  output_price_usd_per_1k?: number | null
 }
 
 export interface LlmProviderProbeResult {

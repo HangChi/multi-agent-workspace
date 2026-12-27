@@ -43,6 +43,7 @@ export function TemplateForm({
     ...CONFIG_DEFAULTS,
     ...initial,
   })
+  const [schemaError, setSchemaError] = useState(false)
   const [touched, setTouched] = useState(false)
   const [touchedFields, setTouchedFields] = useState<
     Partial<Record<'name' | 'system_prompt', boolean>>
@@ -59,6 +60,7 @@ export function TemplateForm({
 
   const submit = () => {
     setTouched(true)
+    if (schemaError) return
     if (!values.name.trim() || !values.system_prompt.trim()) {
       const firstInvalid = !values.name.trim()
         ? document.getElementById('template-form-name')
@@ -108,6 +110,9 @@ export function TemplateForm({
         namePlaceholder="例如：代码审查助手"
         egressHint="限制模式需在具体 Agent 上配置域名白名单"
         toolsFootnote="模板引用的工具若在创建前被下线，用该模板创建时会自动过滤并提示，不会因此失败。"
+        showApproval
+        showVariablesSchema
+        onSchemaErrorChange={setSchemaError}
       />
 
       <ConfigSubmitBar

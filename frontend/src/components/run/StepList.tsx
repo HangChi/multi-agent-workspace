@@ -63,6 +63,9 @@ function summarizeStepSnippet(step: RunStep, stream?: StepStreamBuffer): string 
     if (step.status === 'running') {
       return `执行 ${step.tool_name ?? '工具'} 中…`
     }
+    if (step.status === 'waiting_approval') {
+      return `等待人工审批 ${step.tool_name ?? '工具'}…`
+    }
     const out = step.output
     if (out && typeof out === 'object') {
       if (typeof out.error === 'string' && out.error) return out.error.slice(0, 44)
@@ -159,20 +162,28 @@ export function StepList({ steps, streams, selectedSeq = null, onSelectSeq }: St
                   'relative z-10 mt-0.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full',
                   step.status === 'running'
                     ? 'bg-signal-soft ring-1 ring-inset ring-signal/55'
-                    : step.status === 'failed'
-                      ? 'bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-300'
-                      : step.kind === 'final'
-                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
-                        : step.kind === 'tool'
-                          ? 'bg-surface-brand text-accent'
-                          : 'bg-surface ring-1 ring-inset ring-line-strong text-ink-muted'
+                    : step.status === 'waiting_approval'
+                      ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
+                      : step.status === 'failed'
+                        ? 'bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-300'
+                        : step.kind === 'final'
+                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                          : step.kind === 'tool'
+                            ? 'bg-surface-brand text-accent'
+                            : 'bg-surface ring-1 ring-inset ring-line-strong text-ink-muted'
                 )}
               >
                 {step.status === 'running' ? (
                   <span className="h-1.5 w-1.5 rounded-full bg-signal signal-breathe" />
                 ) : (
                   <Icon
-                    name={step.status === 'failed' ? 'x' : kind.icon}
+                    name={
+                      step.status === 'failed'
+                        ? 'x'
+                        : step.status === 'waiting_approval'
+                          ? 'clock'
+                          : kind.icon
+                    }
                     className="h-2.5 w-2.5"
                     strokeWidth={2.1}
                   />
@@ -199,6 +210,8 @@ export function StepList({ steps, streams, selectedSeq = null, onSelectSeq }: St
                       <span className="font-medium text-signal-ink">
                         <LiveElapsed createdAt={step.created_at} />
                       </span>
+                    ) : step.status === 'waiting_approval' ? (
+                      <span className="text-amber-600 dark:text-amber-300">待审批</span>
                     ) : step.status === 'failed' ? (
                       <span className="text-rose-600 dark:text-rose-300">失败</span>
                     ) : (

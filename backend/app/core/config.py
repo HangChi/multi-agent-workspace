@@ -155,6 +155,14 @@ class Settings(BaseSettings):
     # 工具输出，只保留 system + 原始需求 + 最近若干轮，避免多步执行时 prompt
     # 无限膨胀（每一步都要为前面所有工具输出重复付费）。0 = 不裁剪。
     llm_max_context_chars: int = 48_000
+    # P2：渐进式上下文压缩（达到上下文预算 65% 时自动总结较早历史，失败无损降级为硬裁剪）
+    llm_compaction_enabled: bool = True
+    llm_compaction_ratio: float = 0.65
+    # P2：可选语义向量检索（配置模型名后启用 Embedding + BM25 RRF 混合检索；留空零开销）
+    embedding_model: str = ""
+    embedding_api_base: str = ""
+    embedding_api_key: str = ""
+    embedding_timeout_seconds: float = 10.0
 
     # CORS
     cors_origins: str = Field(default="http://localhost:5173")
@@ -240,6 +248,10 @@ class Settings(BaseSettings):
     mcp_credential_key: str = "dev-only-mcp-credential-key-change-me"
     # P2：多版本密钥环（格式 "v2:<新密钥>,v1:<旧密钥>"），首项用于新加密，全部项用于平滑解密
     mcp_credential_keyring: str = ""
+    # P2：可选将 stdio MCP 子进程隔离到只读无特权 Docker 容器中运行（默认关闭，保持本地兼容）
+    mcp_stdio_sandbox_enabled: bool = False
+    mcp_stdio_sandbox_image: str = "aw-sandbox-python:3.12"
+    mcp_stdio_sandbox_network: str = "none"
 
     # ===== 工具越权 =====
     # 同一 Run 内连续越权调用达到该次数即中止该步（data-model D-6）

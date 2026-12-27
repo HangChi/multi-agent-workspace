@@ -20,10 +20,12 @@
 | **项目共享（010）** | 项目从单人篮子变成团队工作区：owner 全权 + 成员项目内读写协作；成员可见彼此项目与需求，加人/移出即时生效并有通知 |
 | **浏览器走查（011）** | 一条命令用真实 Chromium 跑完 008/009/010 的前端走查清单（15 项逐条 ✅/❌ + 失败截图产物）；首轮抓出的 4 类前端 bug 已由 012/013 全部修掉，s12 终态 **15/15** |
 | **拖拽分配** | 需求卡片用 dnd-kit 拖到 Agent 卡或组卡，支持工作流画布直连与落点弹窗选策略，`POST /requests/{id}/assign` 毫秒级受理，重活交给 Celery |
-| **六种编排策略** | `direct` 单 Agent · `fan_out` 并行分发 · `pipeline` 顺序串联 · `map_reduce` 并行分治 + 汇聚总结（031）· `router` 模型选成员 · `graph` 自研有向图编排（支持 6 类条件分支、菱形并行汇聚、受界循环互评与防死循环熔断，037），支持上游阶段制品只读挂载与前置依赖结论自动注入（032） |
+| **七种编排策略** | `direct` 单 Agent · `fan_out` 并行分发 · `pipeline` 顺序串联 · `map_reduce` 并行分治 + 汇聚总结（031）· `router` 能力感知智能选成员 · `graph` 自研有向图编排（支持 7 类条件分支含零 LLM `json_path`、菱形并行汇聚 `join_sources`、节点级 `prompt_appendix`、`on_limit` 优雅收口与循环互评，037）· `supervisor` 主控 Agent 通过 `delegate_to_specialist` 动态委派专家并汇总（支持组级总成本预算与团队共享组） |
+| **三层记忆与上下文治理** | 个人长期记忆（`/memories/me`，注入系统提示词前缀）+ 项目长期记忆（决策/事实/避坑与 Run 完成自动沉淀情景摘要）+ 多 Agent 工作流共享黑板（`blackboard_read`/`blackboard_write`）；项目知识库支持全量目录 + 中英文 BM25 / 可选 Embedding RRF 混合分块检索与主动搜索工具 `search_project_knowledge`；长对话支持 65% 预算渐进式摘要压缩与 CJK 加权裁剪 |
+| **结构化契约与参数化模板** | Agent 与模板支持 `output_schema` JSON Schema 输出契约（自动提取 `result.structured_output` 驱动工作流 `json_path` 确定性路由）；模板支持 `approval_tools` 与 `variables_schema` / `{{var}}` 实例化变量插值 |
 | **多模态与大文件附件** | 支持 ≤20MB 单次表单直传与 ≤200MB S3 分片断点续传、`.docx`/`.xlsx`/`.pdf` 安全文本预览提取（038）；需求附件自动只读挂载至沙箱 `/workspace/inputs/` 并注入文本摘要/视觉多模态内容（029）；已完成运行支持多轮上下文追问与受界制品页内预览（030） |
 | **项目知识库与排期甘特** | 项目共享指令与知识库自动注入上下文（033），支持 `maintainer` 协管员与细粒度权限（039）、需求工期估算与项目排期甘特图/工时加权关键路径及带 `dry_run` 配额预检的安全批量启动（039）；需求卡片内置评论讨论流与 `@同事` 通知（034） |
-| **多模型网关与内核强隔离** | 管理员可动态配置多模型供应商（Fernet 加密密钥 + 连通性探针 + 健康优先路由，034）；代码沙箱默认注入 `seccomp` 系统调用过滤，支持 `gVisor (runsc)` 运行时、可选 GPU 透传与 Playwright 浏览器沙箱镜像（038）；支持高风险工具人工审批门禁（033）与 stdio/HTTP MCP 接入（032） |
+| **多模型网关与内核强隔离** | 管理员可动态配置多模型供应商（Fernet 多版本密钥环加密 + 自定义输入/输出单价 + 运行期瞬时故障自动 Failover + 5 分钟周期探针健康路由，034）；代码沙箱默认注入 `seccomp` 系统调用过滤，支持 `gVisor (runsc)` 运行时、可选 GPU 透传、孤儿资源定期回收与 Playwright 浏览器沙箱镜像（038）；支持高风险工具人工审批门禁（批准后直执免二次 LLM 往返，033）与 HTTP 会话复用 / 可选容器隔离 stdio MCP（032） |
 | **多维预算与组织治理** | 单 Agent 成本上限 + 个人/部门子树/项目月度预算双重熔断与账单报表（034）；支持部门负责人自治、跨部门派单负责人审批（`cross_approval`）与严格部门隔离（`isolated`，039） |
 | **全渠道外部通知** | 支持通用 Webhook、飞书交互卡片、企业微信、钉钉、Slack Block Kit 原生消息格式（033），以及标准 SMTP 邮件（纯文本+HTML）与多供应商短信（`webhook`/`twilio`/`aliyun`/`tencent`）外部通知通道（036） |
 | **ReAct 执行引擎** | 自研状态机 + 工具循环：LLM 推理 → 工具调用 → 结果回填 → 直到出最终答案；每步落库，可展开查看输入输出 |
@@ -41,9 +43,9 @@
 | 需求卡片 | — | 项目徽章 + 未完成前置徽章（hover 逐条标题）；被挡住时拖拽分配被 409 挡下 |
 | `/dashboard` | 仪表盘 | 运行中/排队数、今日完成与失败、7 日成功率与成本趋势 |
 | `/agents` | Agent 管理 | 名称、描述、系统提示词、模型、温度、最大步数、工具集、成本上限；「从模板创建」一键预填，「克隆」复制配置，「存为模板」沉淀配置 |
-| `/groups` | Agent 组 | 成员增删排序 + 六种默认路由策略（含 `graph` 可视化有向图拓扑编辑器，037） |
-| `/runs/:runId` | 运行详情 | 状态时间线、分步日志、成本、制品下载、取消/重试/回复 |
-| `/settings` | 设置 | 低频配置的统一入口：通用（外观/账号/自助改密/系统）、通知渠道、定时调度、工具市场、邀请与准入、组织架构、安全与审计 |
+| `/groups` | Agent 组 | 成员增删排序（含角色标签与提示词追加）+ 七种路由策略（含 `supervisor` 主控委派与 `graph` 可视化有向图拓扑编辑器）+ 组级预算上限与团队共享切换 |
+| `/runs/:runId` | 运行详情 | 状态时间线（含 `waiting_approval` 待审批态）、分步日志、工作流共享黑板面板、成本、制品下载、取消/重试/回复/追问 |
+| `/settings` | 设置 | 低频配置的统一入口：通用（外观/账号/个人长期记忆管理/自助改密/系统）、通知渠道、定时调度、工具市场、邀请与准入、组织架构、安全与审计 |
 | `/settings/templates` | Agent 模板 | 内置（只读）+ 我的（可改）+ **团队共享**（可用不可改）；每张模板可「历史 / 共享」（版本列表 + 回滚 + 共享开关 + 导出 JSON），支持导入 JSON（023，已整合至 `/agents?tab=templates`） |
 | `/settings/schedules` | 定时调度 | cron 周期规则 + 目标（Agent/组）+ 建单模板；触发历史与错过记录（仅 member/admin） |
 | `/settings/marketplace` | 工具市场 | 外部 MCP 工具的发布列表与我的安装（003，仅 member/admin） |
@@ -205,7 +207,8 @@ created ──拖到员工──▶ pending ──员工接收──▶ accepted
 | `pipeline` | 按 `position` 顺序串联，前一段产出作为后一段输入 | 父 Run + N 个顺序子 Run（`runs.sequence` 排序） |
 | `map_reduce` | 前 N-1 个成员并行分治，全员完成后最后 1 个成员汇聚总结（031） | 父 Run + N-1 个并行 Map 子 Run + 1 个 Reduce 汇聚子 Run |
 | `router` | LLM 按需求内容选最合适的成员 | 父 Run 自执行，决策写入 `result.routing`，路由成本计入 Run |
-| `graph` | 自研轻量有向图编排：支持 `always`/`contains`/`not_contains`/`regex`/`llm_judge`/`otherwise` 6 类条件边、`join_mode=any\|all` 并行汇聚与带 `max_visits`/`max_steps` 熔断的循环互评（037） | 父 Run（持状态快照）+ 按波次动态派生的节点子 Run |
+| `graph` | 自研轻量有向图编排：支持 `always`/`contains`/`not_contains`/`regex`/`json_path`/`llm_judge`/`otherwise` 7 类条件边、`join_mode=any\|all` + `join_sources` 并行汇聚、节点级 `prompt_appendix` 与 `on_limit=fail\|complete_with_last` 熔断策略（037） | 父 Run（持状态快照）+ 按波次动态派生的节点子 Run |
+| `supervisor` | 主控 Agent 根据任务复杂度通过 `delegate_to_specialist` 工具动态委派组内专家（支持组级 `max_total_cost_cents` 汇总熔断与共享黑板协同） | 主控 Run + 按需派生的专家子 Run（成本自动汇总） |
 
 `pipeline` 只入队第一阶段，父 Run 不直接入队（否则会立刻"完成"）；某段失败会取消剩余段并把父 Run 标 failed。
 `router` 解析或调用失败时全部降级到第一个成员，不会让需求卡死。
@@ -344,6 +347,12 @@ GET           /notifications               007：我的通知（?unread_only=）
 GET           /notifications/unread-count  007：未读数（铃铛轮询目标，≤30s）
 POST          /notifications/read          007：批量已读（ids 缺省 = 全部）
 
+GET|POST      /memories/me                 个人长期记忆列表 / 新增
+PATCH|DELETE  /memories/me/{id}            编辑 / 删除个人长期记忆
+GET|POST      /projects/{id}/memories      项目长期记忆列表 / 新增
+DELETE        /projects/{id}/memories/{mid} 删除项目长期记忆
+GET           /runs/{id}/shared-state      工作流共享黑板键值列表
+
 GET           /runs/{id}                   详情（状态、步骤、成本、错误）
 POST          /runs/{id}/cancel            取消
 POST          /runs/{id}/retry             重试
@@ -398,6 +407,11 @@ Agent 可挂载的工具由执行器注册表提供，当前实现 5 个：
 | `REFRESH_GRACE_SECONDS` | `30` | refresh 宽限期，`0` = 严格一次性 |
 | `INVITE_CODE` | — | 首个管理员邀请码 |
 | `LLM_API_KEY` / `LLM_MODEL` / `LLM_BASE_URL` | `gpt-4o-mini` / OpenAI | 走 LiteLLM 网关，任意 OpenAI 兼容端点 |
+| `LLM_MAX_CONTEXT_CHARS` | `48000` | 上下文预算（等效字符，CJK 按 2.5x 计权） |
+| `LLM_COMPACTION_ENABLED` / `LLM_COMPACTION_RATIO` | `true` / `0.65` | 达到上下文预算 65% 时自动摘要压缩早期交互（失败降级硬裁剪） |
+| `EMBEDDING_MODEL` / `EMBEDDING_API_BASE` / `EMBEDDING_API_KEY` | 留空 | 可选语义向量模型；配置后启用 Embedding + BM25 RRF 混合检索 |
+| `MCP_CREDENTIAL_KEYRING` | 留空 | 可选多版本密钥环（`v2:key2,v1:key1`）用于平滑轮换加密凭证 |
+| `MCP_STDIO_SANDBOX_ENABLED` / `MCP_STDIO_SANDBOX_IMAGE` | `false` / `aw-sandbox-python:3.12` | 可选将 stdio MCP 子进程隔离在只读无特权 Docker 容器中运行 |
 | `MINIO_*` | `localhost:9000` | 附件与制品存储（S3 兼容） |
 | `MONTHLY_QUOTA_CENTS` | `1000000` | 每用户月成本上限（分），用尽后新分配返回 429 |
 | `CORS_ORIGINS` | `http://localhost:5173` | 本地开发前端地址 |

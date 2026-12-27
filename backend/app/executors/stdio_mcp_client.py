@@ -94,6 +94,9 @@ class StdioMCPClient:
         max_response_bytes: int = _DEFAULT_MAX_BYTES,
         handshake_timeout: float = _DEFAULT_HANDSHAKE_TIMEOUT,
         call_timeout: float = _DEFAULT_CALL_TIMEOUT,
+        sandbox_enabled: bool | None = None,
+        sandbox_image: str | None = None,
+        sandbox_network: str | None = None,
     ) -> None:
         if not is_allowed_command(command, allowed_commands):
             raise StdioCommandRejected(
@@ -106,6 +109,13 @@ class StdioMCPClient:
         self.max_response_bytes = max_response_bytes
         self.handshake_timeout = handshake_timeout
         self.call_timeout = call_timeout
+        self.sandbox_enabled = (
+            settings.mcp_stdio_sandbox_enabled
+            if sandbox_enabled is None
+            else bool(sandbox_enabled)
+        )
+        self.sandbox_image = sandbox_image or settings.mcp_stdio_sandbox_image
+        self.sandbox_network = sandbox_network or settings.mcp_stdio_sandbox_network
 
         self._process: asyncio.subprocess.Process | None = None
         self._next_id = 0
@@ -120,25 +130,52 @@ class StdioMCPClient:
 
     # ---------- 生命周期 ----------
 
+    def build_exec_argv(self) -> tuple[str, list[str], dict[str, str]]:
+        """构建最终 exec 的 `(executable, argv, env)`；开启容器沙箱时以受限 Docker 容器包裹。"""
+        base_env = {k: os.environ[k] for k in ENV_ALLOWLIST if k in os.environ}
+        if not self.sandbox_enabled:
+            env = dict(base_env)
+            env.update(self.env_overrides)
+            return self.command, list(self.args), env
+
+        docker_args: list[str] = [
+            "run",
+            "--rm",
+            "-i",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--pids-limit=64",
+            "--memory=256m",
+            "--cpus=0.5",
+            f"--network={self.sandbox_network}",
+        ]
+        for key, value in sorted(self.env_overrides.items()):
+            docker_args.extend(["-e", f"{key}={value}"])
+        docker_args.append(self.sandbox_image)
+        docker_args.append(self.command)
+        docker_args.extend(self.args)
+        # 宿主环境仅保留最小可执行 PATH/HOME 供 docker CLI 运行，绝不透传第三方密钥到容器外层
+        return "docker", docker_args, base_env
+
     async def __aenter__(self) -> Self:
-        env = {k: os.environ[k] for k in ENV_ALLOWLIST if k in os.environ}
-        env.update(self.env_overrides)
+        executable, argv, env = self.build_exec_argv()
         try:
             # 刻意不用 shell：参数数组直接 exec。
             # 显式传入 StreamReader limit（高于 max_response_bytes）：Python 默认 64 KiB
             # 会在 >64 KiB 单行 JSON-RPC 响应时直接抛 LimitOverrunError/ValueError。
             self._process = await asyncio.create_subprocess_exec(
-                self.command,
-                *self.args,
+                executable,
+                *argv,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 limit=max(65536, self.max_response_bytes + 4096),
                 env=env,
-                cwd=self.cwd,
+                cwd=None if self.sandbox_enabled else self.cwd,
             )
         except FileNotFoundError as exc:
-            raise MCPTransportError(f"命令不存在：{self.command}") from exc
+            raise MCPTransportError(f"命令不存在：{executable}") from exc
         self._stderr_task = asyncio.create_task(self._drain_stderr())
         return self
 

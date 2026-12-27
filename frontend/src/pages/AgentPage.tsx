@@ -156,6 +156,12 @@ export function AgentPage() {
         max_steps: values.max_steps,
         max_run_seconds: values.max_run_seconds,
         tools: values.tools,
+        approval_tools: values.approval_tools,
+        output_schema: values.output_schema ?? null,
+        variables:
+          values.variables && Object.keys(values.variables).length > 0
+            ? values.variables
+            : undefined,
         cost_limit_cents: values.cost_limit_cents,
         egress_mode: values.egress_mode,
       }),
@@ -423,6 +429,8 @@ export function AgentPage() {
                           max_steps: fromTemplate.max_steps,
                           max_run_seconds: fromTemplate.max_run_seconds,
                           tools: fromTemplate.tools,
+                          approval_tools: fromTemplate.approval_tools ?? [],
+                          output_schema: fromTemplate.output_schema ?? null,
                           cost_limit_cents: fromTemplate.cost_limit_cents,
                           egress_mode: fromTemplate.egress_mode,
                           status: 'active',
@@ -431,6 +439,7 @@ export function AgentPage() {
                         }
                       : undefined)
                   }
+                  templateVariablesSchema={fromTemplate?.variables_schema ?? null}
                   onSubmit={fromTemplate ? onSubmitFromTemplate : onSubmit}
                   onCancel={closeForm}
                   submitting={

@@ -28,9 +28,19 @@ interface Props {
   error?: string | null
   /** 服务端字段级错误定位（409 撞名等）：把错误钉到具体字段上 */
   errorField?: 'name' | 'system_prompt' | null
+  /** P2：从模板实例化时传入模板的 variables_schema 以展示变量输入框 */
+  templateVariablesSchema?: Record<string, unknown> | null
 }
 
-export function AgentForm({ initial, onSubmit, onCancel, submitting, error, errorField }: Props) {
+export function AgentForm({
+  initial,
+  onSubmit,
+  onCancel,
+  submitting,
+  error,
+  errorField,
+  templateVariablesSchema,
+}: Props) {
   const [values, setValues] = useState<AgentConfigValues>({
     ...CONFIG_DEFAULTS,
     name: initial?.name ?? '',
@@ -44,7 +54,25 @@ export function AgentForm({ initial, onSubmit, onCancel, submitting, error, erro
     cost_limit_cents: initial?.cost_limit_cents ?? 500,
     egress_mode: initial?.egress_mode ?? 'default',
     approval_tools: initial?.approval_tools ?? [],
+    output_schema: initial?.output_schema ?? null,
+    variables: (() => {
+      if (!templateVariablesSchema) return undefined
+      const defaults: Record<string, string> = {}
+      for (const [k, rawMeta] of Object.entries(templateVariablesSchema)) {
+        if (
+          rawMeta &&
+          typeof rawMeta === 'object' &&
+          !Array.isArray(rawMeta) &&
+          'default' in rawMeta &&
+          (rawMeta as { default?: unknown }).default != null
+        ) {
+          defaults[k] = String((rawMeta as { default?: unknown }).default)
+        }
+      }
+      return defaults
+    })(),
   })
+  const [schemaError, setSchemaError] = useState(false)
   const [touched, setTouched] = useState(false)
   const [touchedFields, setTouchedFields] = useState<
     Partial<Record<'name' | 'system_prompt', boolean>>
@@ -61,6 +89,7 @@ export function AgentForm({ initial, onSubmit, onCancel, submitting, error, erro
 
   const submit = () => {
     setTouched(true)
+    if (schemaError) return
     if (!values.name.trim() || !values.system_prompt.trim()) {
       // 聚焦第一个无效字段并滚入视口：长表单里错误提示可能滚出视野
       const firstInvalid = !values.name.trim()
@@ -111,6 +140,8 @@ export function AgentForm({ initial, onSubmit, onCancel, submitting, error, erro
         nameLabel="名称"
         namePlaceholder="例如：代码审查 Agent"
         showApproval
+        templateVariablesSchema={templateVariablesSchema}
+        onSchemaErrorChange={setSchemaError}
       />
 
       {initial?.id && (

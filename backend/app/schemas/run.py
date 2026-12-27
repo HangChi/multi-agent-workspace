@@ -8,7 +8,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.sandbox import ExecutionSummary
 
@@ -106,6 +106,18 @@ class RunOut(BaseModel):
     retry_history: list[dict[str, Any]] = []
     tool_grants_snapshot: list[str] | None = None
     result: dict[str, Any] | None = None
+
+    @field_validator("result", mode="before")
+    @classmethod
+    def _strip_internal_result_keys(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                k: v
+                for k, v in value.items()
+                if not (isinstance(k, str) and k.startswith("_"))
+            }
+        return value
+
     error: str | None = None
     cost_cents: int = 0
     # 精确成本（1 分 = 1e6 微分）：前端可据此显示「0.02 元」这类细分金额

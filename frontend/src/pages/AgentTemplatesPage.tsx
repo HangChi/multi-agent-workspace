@@ -138,6 +138,12 @@ export function AgentTemplatesPage({ embedded = false }: { embedded?: boolean } 
         max_steps: values.max_steps,
         max_run_seconds: values.max_run_seconds,
         tools: values.tools,
+        approval_tools: values.approval_tools,
+        output_schema: values.output_schema ?? null,
+        variables:
+          values.variables && Object.keys(values.variables).length > 0
+            ? values.variables
+            : undefined,
         cost_limit_cents: values.cost_limit_cents,
         egress_mode: values.egress_mode,
       }),
@@ -351,6 +357,9 @@ export function AgentTemplatesPage({ embedded = false }: { embedded?: boolean } 
               max_steps: editing.max_steps,
               max_run_seconds: editing.max_run_seconds,
               tools: editing.tools,
+              approval_tools: editing.approval_tools ?? [],
+              output_schema: editing.output_schema ?? null,
+              variables_schema: editing.variables_schema ?? null,
               cost_limit_cents: editing.cost_limit_cents,
               egress_mode: editing.egress_mode,
             }}
@@ -419,12 +428,15 @@ export function AgentTemplatesPage({ embedded = false }: { embedded?: boolean } 
               max_steps: using.max_steps,
               max_run_seconds: using.max_run_seconds,
               tools: using.tools,
+              approval_tools: using.approval_tools ?? [],
+              output_schema: using.output_schema ?? null,
               cost_limit_cents: using.cost_limit_cents,
               egress_mode: using.egress_mode,
               status: 'active',
               created_at: '',
               updated_at: '',
             }}
+            templateVariablesSchema={using.variables_schema ?? null}
             submitting={useMutationCreate.isPending}
             onCancel={() => setUsing(null)}
             onSubmit={(values) => useMutationCreate.mutate(values)}

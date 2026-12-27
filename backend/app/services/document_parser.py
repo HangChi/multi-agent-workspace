@@ -21,9 +21,13 @@ _MAX_ZIP_ENTRIES = 500
 _XXE_DECL_RE = re.compile(rb"<!\s*(DOCTYPE|ENTITY)\b", re.IGNORECASE)
 _PDF_STREAM_RE = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.DOTALL)
 _PDF_LITERAL_RE = re.compile(
-    rb"\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj|\[(.*?)\]\s*TJ", re.DOTALL
+    rb"\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*(?:Tj|'|\"|\s+Tj)"
+    rb"|<([0-9A-Fa-f\s]+)>\s*(?:Tj|')"
+    rb"|\[(.*?)\]\s*TJ",
+    re.DOTALL,
 )
-_PDF_INNER_STR_RE = re.compile(rb"\(([^()\\]*(?:\\.[^()\\]*)*)\)")
+_PDF_INNER_ITEM_RE = re.compile(rb"\(([^()\\]*(?:\\.[^()\\]*)*)\)|<([0-9A-Fa-f\s]+)>")
+_PDF_OCTAL_RE = re.compile(rb"\\([0-7]{1,3})")
 
 _DOCX_MIMES = frozenset(
     {"application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
@@ -205,16 +209,59 @@ def _extract_xlsx(data: bytes, max_chars: int) -> str | None:
         zf.close()
 
 
+def _decode_pdf_bytes(raw: bytes) -> str:
+    """解码 PDF 原始字符串字节：优先识别 UTF-16BE BOM（中文/Unicode 常见），再回退 UTF-8 / Latin-1。"""
+    if raw.startswith(b"\xfe\xff"):
+        return raw[2:].decode("utf-16-be", errors="replace")
+    if raw.startswith(b"\xff\xfe"):
+        return raw[2:].decode("utf-16-le", errors="replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1", errors="replace")
+
+
 def _decode_pdf_escaped(raw: bytes) -> str:
     cleaned = (
         raw.replace(rb"\n", b"\n")
         .replace(rb"\r", b"\r")
         .replace(rb"\t", b"\t")
+        .replace(rb"\b", b"\b")
+        .replace(rb"\f", b"\f")
         .replace(rb"\(", b"(")
         .replace(rb"\)", b")")
         .replace(rb"\\", b"\\")
     )
-    return cleaned.decode("utf-8", errors="replace")
+    cleaned = _PDF_OCTAL_RE.sub(
+        lambda m: bytes([int(m.group(1), 8) & 0xFF]),
+        cleaned,
+    )
+    return _decode_pdf_bytes(cleaned)
+
+
+def _decode_pdf_hex(raw_hex: bytes) -> str:
+    cleaned = re.sub(rb"\s+", b"", raw_hex)
+    if not cleaned:
+        return ""
+    if len(cleaned) % 2 == 1:
+        cleaned += b"0"
+    try:
+        data = bytes.fromhex(cleaned.decode("ascii"))
+    except ValueError:
+        return ""
+    if not data:
+        return ""
+    if data.startswith((b"\xfe\xff", b"\xff\xfe")):
+        return _decode_pdf_bytes(data)
+    # 无 BOM 但长度偶数且含高字节（常见 CJK UTF-16BE Hex 编码）
+    if len(data) >= 2 and len(data) % 2 == 0 and any(b >= 0x4E for b in data[::2]):
+        try:
+            decoded = data.decode("utf-16-be")
+            if all(ch.isprintable() or ch in "\r\n\t" for ch in decoded):
+                return decoded
+        except UnicodeDecodeError:
+            pass
+    return _decode_pdf_bytes(data)
 
 
 def _extract_pdf(data: bytes, max_chars: int) -> str | None:
@@ -258,17 +305,29 @@ def _extract_pdf(data: bytes, max_chars: int) -> str | None:
             except zlib.error:
                 continue
         for op_match in _PDF_LITERAL_RE.finditer(decoded_stream):
-            single, array_body = op_match.group(1), op_match.group(2)
+            single, hex_body, array_body = (
+                op_match.group(1),
+                op_match.group(2),
+                op_match.group(3),
+            )
             if single is not None:
                 seg = _decode_pdf_escaped(single).strip()
                 if seg:
                     pieces.append(seg)
                     char_count += len(seg)
+            elif hex_body is not None:
+                seg = _decode_pdf_hex(hex_body).strip()
+                if seg:
+                    pieces.append(seg)
+                    char_count += len(seg)
             elif array_body is not None:
-                sub = "".join(
-                    _decode_pdf_escaped(m.group(1))
-                    for m in _PDF_INNER_STR_RE.finditer(array_body)
-                ).strip()
+                parts: list[str] = []
+                for m in _PDF_INNER_ITEM_RE.finditer(array_body):
+                    if m.group(1) is not None:
+                        parts.append(_decode_pdf_escaped(m.group(1)))
+                    elif m.group(2) is not None:
+                        parts.append(_decode_pdf_hex(m.group(2)))
+                sub = "".join(parts).strip()
                 if sub:
                     pieces.append(sub)
                     char_count += len(sub)

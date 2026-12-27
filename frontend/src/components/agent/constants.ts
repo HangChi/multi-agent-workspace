@@ -28,8 +28,14 @@ export interface AgentConfigValues {
   tools: string[]
   cost_limit_cents: number
   egress_mode: 'default' | 'restricted'
-  /** 033：调用前需人工审批的工具（仅 Agent 表单使用，模板无此项） */
+  /** 033 / P0：调用前需人工审批的工具（Agent 与模板共用） */
   approval_tools?: string[]
+  /** P2：结构化 JSON Schema 输出契约 */
+  output_schema?: Record<string, unknown> | null
+  /** P2：模板变量定义（仅模板编辑表单使用） */
+  variables_schema?: Record<string, unknown> | null
+  /** P2：从模板实例化时填写的 {{var}} 变量值映射 */
+  variables?: Record<string, string>
 }
 
 export const CONFIG_DEFAULTS: AgentConfigValues = {

@@ -596,7 +596,14 @@ def prepare_approval_decision(
     if not isinstance(pending, dict) or not pending.get("tool"):
         raise _conflict("该运行没有待审批的工具调用")
     tool = str(pending["tool"])
-    new_result = {k: v for k, v in (result or {}).items() if k != "pending_approval"}
+    pending_call = (
+        result.get("_pending_approval_call") if isinstance(result, dict) else None
+    )
+    new_result = {
+        k: v
+        for k, v in (result or {}).items()
+        if k not in {"pending_approval", "_pending_approval_call"}
+    }
     new_result["_last_resume_kind"] = "approval"
     suffix = f"（审批备注：{note.strip()}）" if note and note.strip() else ""
     if decision == "approve":
@@ -604,8 +611,11 @@ def prepare_approval_decision(
         if tool not in approved:
             approved.append(tool)
         new_result["approved_tools"] = approved
+        if isinstance(pending_call, dict) and pending_call.get("tool") == tool:
+            new_result["_approved_pending_call"] = pending_call
         reply = f"用户已批准使用工具 {tool}，请继续完成任务。{suffix}"
     else:
+        new_result.pop("_approved_pending_call", None)
         reply = (
             f"用户拒绝使用工具 {tool}。请不要再调用该工具，"
             f"改用其他方式完成任务，或说明无法完成的原因。{suffix}"

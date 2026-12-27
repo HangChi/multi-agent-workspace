@@ -22,6 +22,9 @@ export interface AgentTemplate {
   max_steps: number
   max_run_seconds: number
   tools: string[]
+  approval_tools?: string[]
+  output_schema?: Record<string, unknown> | null
+  variables_schema?: Record<string, unknown> | null
   cost_limit_cents: number
   egress_mode: 'default' | 'restricted'
   created_at: string
@@ -43,6 +46,9 @@ export interface AgentFromTemplateRequest {
   max_steps?: number
   max_run_seconds?: number
   tools?: string[]
+  approval_tools?: string[]
+  output_schema?: Record<string, unknown> | null
+  variables?: Record<string, string> | null
   cost_limit_cents?: number
   egress_mode?: 'default' | 'restricted'
 }
@@ -149,6 +155,9 @@ export interface TemplateExportPayload {
   max_steps: number
   max_run_seconds: number
   tools: string[]
+  approval_tools?: string[]
+  output_schema?: Record<string, unknown> | null
+  variables_schema?: Record<string, unknown> | null
   cost_limit_cents: number
   egress_mode: 'default' | 'restricted'
 }

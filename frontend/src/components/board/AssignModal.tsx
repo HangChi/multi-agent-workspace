@@ -55,6 +55,12 @@ const STRATEGY_OPTIONS: {
     description: '按条件分支、并发汇聚与有界循环评审执行',
     icon: 'layers',
   },
+  {
+    value: 'supervisor',
+    label: '主控委派',
+    description: '由主控 Agent 动态规划并委派专家成员协同完成',
+    icon: 'sparkles',
+  },
 ]
 
 const STRATEGY_LABELS: Record<RoutingStrategy, string> = {
@@ -64,6 +70,7 @@ const STRATEGY_LABELS: Record<RoutingStrategy, string> = {
   router: '路由器',
   map_reduce: '并行汇聚',
   graph: '条件图编排',
+  supervisor: '主控委派',
 }
 
 const PRIORITY_LABEL: Record<string, string> = {

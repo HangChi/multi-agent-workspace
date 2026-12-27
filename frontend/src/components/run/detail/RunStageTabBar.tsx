@@ -7,7 +7,7 @@ import type * as api from '../../../api/endpoints'
 import { Button } from '../../ui/Button'
 import { cn } from '../../ui/cn'
 
-export type RunStageTab = 'output' | 'raw' | 'logs'
+export type RunStageTab = 'output' | 'blackboard' | 'raw' | 'logs'
 
 interface Props {
   inspectedStep: api.RunStep | null
@@ -17,6 +17,8 @@ interface Props {
   onClearSelection: () => void
   terminal: boolean
   hasResult: boolean
+  showBlackboard?: boolean
+  blackboardCount?: number
   logCount: number
   routingReason: string | null
   copyableOutput: string
@@ -31,6 +33,8 @@ export function RunStageTabBar({
   onClearSelection,
   terminal,
   hasResult,
+  showBlackboard = false,
+  blackboardCount = 0,
   logCount,
   routingReason,
   copyableOutput,
@@ -72,6 +76,26 @@ export function RunStageTabBar({
               {!terminal && <span className="h-1.5 w-1.5 rounded-full bg-signal signal-breathe" />}
               {terminal ? '执行产出' : '实时输出'}
             </button>
+
+            {showBlackboard && (
+              <button
+                type="button"
+                onClick={() => onTabChange('blackboard')}
+                className={cn(
+                  'relative inline-flex h-full items-center gap-1 border-b-2 text-xs font-medium transition-colors',
+                  activeTab === 'blackboard'
+                    ? 'border-brand-600 text-ink'
+                    : 'border-transparent text-ink-muted hover:text-ink'
+                )}
+              >
+                共享黑板
+                {blackboardCount > 0 && (
+                  <span className="rounded-full bg-surface-brand px-1.5 py-px font-mono text-[10px] tabular-nums text-accent">
+                    {blackboardCount}
+                  </span>
+                )}
+              </button>
+            )}
 
             {hasResult && (
               <button

@@ -22,6 +22,7 @@ export const STRATEGY_LABEL: Record<string, string> = {
   router: '智能路由',
   map_reduce: '并行汇聚 (Map-Reduce)',
   graph: '条件图编排 (Graph)',
+  supervisor: '主控委派 (Supervisor)',
 }
 
 export const TERMINAL_STATUSES = new Set<api.RunStatus>([

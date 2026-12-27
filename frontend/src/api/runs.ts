@@ -25,7 +25,7 @@ export interface RunStep {
   id: string
   seq: number
   kind: 'llm' | 'tool' | 'final'
-  status: 'running' | 'completed' | 'failed'
+  status: 'running' | 'completed' | 'failed' | 'waiting_approval'
   tool_name: string | null
   duration_ms: number
   cost_cents: number

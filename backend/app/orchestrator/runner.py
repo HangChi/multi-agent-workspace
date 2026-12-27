@@ -24,7 +24,7 @@ from app.core.config import settings
 from app.executors.base import DeniedToolResult
 from app.executors.catalog import CATALOG
 from app.executors.external_tool import ExternalToolExecutionError
-from app.executors.llm import LLMClientError
+from app.executors.llm import LLMClientError, LLMResponse, ToolCall
 from app.orchestrator.state_machine import RunLike, RunStatus, transition
 
 
@@ -362,6 +362,7 @@ class ReActRunner:
         cost_limit_cents: int = 10000,
         temperature: float = 0.7,
         max_context_chars: int | None = None,
+        enable_compaction: bool | None = None,
         system_prompt: str | None = None,
         audit_denied: Callable[[dict[str, Any]], Awaitable[Any]] | None = None,
         on_sandbox_started: Callable[[dict[str, Any]], Awaitable[Any]] | None = None,
@@ -379,6 +380,14 @@ class ReActRunner:
             max_context_chars
             if max_context_chars is not None
             else settings.llm_max_context_chars
+        )
+        self.enable_compaction = (
+            bool(enable_compaction)
+            if enable_compaction is not None
+            else (
+                settings.llm_compaction_enabled
+                and bool(getattr(llm, "supports_compaction", False))
+            )
         )
         self.audit_denied = audit_denied
         self.on_sandbox_started = on_sandbox_started
@@ -524,239 +533,39 @@ class ReActRunner:
         # 清单必须跟着更新，否则模型下一轮还在调一个已经禁用的工具。
         self._tool_schemas = [executor.schema() for executor in self.executors.values()]
 
-        while True:
-            # 0. 取消检查（FR-018）：外部已取消则终止，不继续执行
-            if should_abort is not None and await should_abort():
-                await _settle(RunStatus.CANCELLED, event_type="status_change")
-                return "cancelled"
+        # P2：在单次 Run 内启用 HTTP MCP 会话复用，结束时统一释放连接
+        for executor in self.executors.values():
+            enable_reuse = getattr(executor, "enable_session_reuse", None)
+            if callable(enable_reuse):
+                enable_reuse()
 
-            # 1. 超时检查（进入下一轮前）
-            if time.monotonic() - start > self.timeout_seconds:
-                await _settle(RunStatus.TIMEOUT, event_type="run_timeout")
-                raise ExecutionTimeout(f"运行超过 {self.timeout_seconds}s 上限")
-
-            # 2. max_steps 检查
-            if step_count >= self.max_steps:
-                await _settle(
-                    RunStatus.FAILED,
-                    event_type="run_failed",
-                    error=f"已超过最大步骤数（{self.max_steps}），执行终止",
-                )
-                raise MaxStepsExceeded(run.error)
-
-            # 3. LLM 调用
-            step_count += 1
-            seq += 1
-            # 上下文预算：工具输出会逐轮堆进 messages，不裁剪的话每一步都在为
-            # 前面所有工具输出重复付费（单条 MCP 结果上限就有 64 KiB）。
-            trimmed, omitted = trim_messages(messages, self.max_context_chars)
-            if omitted:
-                messages = trimmed
-                await publish_event(
-                    {
-                        "type": "log_line",
-                        "level": "info",
-                        "line": f"上下文超出预算，已省略 {omitted} 条较早的工具输出",
-                    }
-                )
-            started = time.monotonic()
-            llm_created_at = datetime.now(UTC).isoformat()
-            running_llm_step: dict[str, Any] = {
-                "id": f"pending-llm-{seq}",
-                "seq": seq,
-                "kind": "llm",
-                "status": "running",
-                "tool_name": None,
-                "duration_ms": 0,
-                "cost_cents": 0,
-                "created_at": llm_created_at,
-            }
-            # 在真正请求模型前先推送 running 步骤，前端立即可见正在推理的步骤与增量流
-            await publish_event({"type": "step_new", "step": running_llm_step})
-
-            async def _on_content_chunk(delta: str, step_seq: int = seq) -> None:
-                await publish_event(
-                    {
-                        "type": "llm_delta",
-                        "seq": step_seq,
-                        "channel": "content",
-                        "delta": delta,
-                    }
-                )
-
-            async def _on_reasoning_chunk(delta: str, step_seq: int = seq) -> None:
-                await publish_event(
-                    {
-                        "type": "llm_delta",
-                        "seq": step_seq,
-                        "channel": "reasoning",
-                        "delta": delta,
-                    }
-                )
-
-            chat_kwargs: dict[str, Any] = {"tools": self._tool_schemas or None}
-            if self._supports_temperature:
-                chat_kwargs["temperature"] = self.temperature
-            if self._supports_chunk_cb:
-                chat_kwargs["on_chunk"] = _on_content_chunk
-            if self._supports_reasoning_cb:
-                chat_kwargs["on_reasoning_chunk"] = _on_reasoning_chunk
-
-            try:
-                resp = await self.llm.chat(messages, **chat_kwargs)
-            except LLMClientError:
-                # 006：已分类的 LLM 失败向上传播，由 `_execute` 决定「自动重试」
-                # 还是「终态」。在这里吞掉会让重试机制永远看不到原始异常——
-                # 而 `transient` 标记只有原始异常对象上才有（research R-01/R-05）。
-                await publish_event(
-                    {
-                        "type": "step_update",
-                        "step": {
-                            **running_llm_step,
-                            "status": "failed",
-                            "duration_ms": int((time.monotonic() - started) * 1000),
-                        },
-                    }
-                )
-                raise
-            except Exception as exc:  # noqa: BLE001 - LLM 兜底：任何异常转可读错误（FR-017）
-                # LLM 异常 → 可读错误（FR-017），正常返回
-                await publish_event(
-                    {
-                        "type": "step_update",
-                        "step": {
-                            **running_llm_step,
-                            "status": "failed",
-                            "duration_ms": int((time.monotonic() - started) * 1000),
-                        },
-                    }
-                )
-                await _settle(
-                    RunStatus.FAILED,
-                    event_type="run_failed",
-                    error=f"LLM 调用失败: {exc}",
-                )
-                return run.status
-
-            duration_ms = int((time.monotonic() - started) * 1000)
-            if getattr(resp, "multimodal_fallback", False):
-                await publish_event(
-                    {
-                        "type": "log_line",
-                        "level": "warning",
-                        "line": "当前模型不支持图片视觉输入，已自动剥离图片附件并降级为纯文本上下文继续执行",
-                    }
-                )
-
-            # 4. 累计成本 + 熔断检查（FR-019/SC-006：cost > limit 终止）
-            # 兼容只提供整分的 LLM 实现（第三方/测试替身）：没有微分时按时
-            # 的 1e6 倍估算，保证累计语义不退化成「整段丢失」。
-            step_micros = int(getattr(resp, "cost_micros", None) or 0)
-            if not step_micros:
-                step_cents = int(getattr(resp, "cost_cents", None) or 0)
-                step_micros = step_cents * 1_000_000
-            # P2：同步外部/子委派工具写入 run.cost_micros 的增量，防止下一轮 LLM 覆盖子专家成本
-            run_cost_micros = (
-                max(run_cost_micros, int(getattr(run, "cost_micros", 0) or 0))
-                + step_micros
+        try:
+            # P2：高风险工具审批通过恢复时，直接执行被挂起的那次工具调用，免除额外一轮 LLM 往返
+            approved_call = (
+                run.result.pop("_approved_pending_call", None)
+                if isinstance(run.result, dict)
+                else None
             )
-            run.cost_micros = run_cost_micros
-            run.cost_cents = round(run_cost_micros / 1_000_000)
-            await set_cost(run.cost_cents)
-            await publish_event(
-                {
-                    "type": "cost_update",
-                    "cost_cents": run.cost_cents,
-                    "cost_micros": run_cost_micros,
-                }
-            )
-            # 熔断按微分判定：按分比较会放过「差一点到 1 分」的超支
-            if run_cost_micros > self.cost_limit_cents * 1_000_000:
-                await publish_event(
-                    {
-                        "type": "step_update",
-                        "step": {
-                            **running_llm_step,
-                            "status": "failed",
-                            "cost_cents": resp.cost_cents,
-                            "duration_ms": duration_ms,
-                        },
-                    }
+            if (
+                isinstance(approved_call, dict)
+                and isinstance(approved_call.get("tool"), str)
+                and approved_call["tool"] in self.approved_tools
+            ):
+                synthetic_resp = LLMResponse(
+                    content=str(approved_call.get("content") or ""),
+                    tool_calls=[
+                        ToolCall(
+                            name=str(approved_call["tool"]),
+                            arguments=(
+                                dict(approved_call.get("arguments") or {})
+                                if isinstance(approved_call.get("arguments"), dict)
+                                else {}
+                            ),
+                        )
+                    ],
                 )
-                await _settle(
-                    RunStatus.FAILED,
-                    event_type="run_failed",
-                    error=(
-                        f"成本超限（{run.cost_cents} 分 > 上限 "
-                        f"{self.cost_limit_cents} 分），已熔断终止"
-                    ),
-                )
-                raise CostLimitExceeded(run.error)
-
-            # 5. 写 LLM 步骤 + 发布事件（含真实 token 用量）
-            llm_output: dict[str, Any] = {
-                "content": resp.content,
-                "tool_calls": _redact_tool_calls(resp.tool_calls),
-            }
-            reasoning_text = getattr(resp, "reasoning", "") or ""
-            if reasoning_text:
-                llm_output["reasoning"] = reasoning_text
-            prompt_toks = int(getattr(resp, "prompt_tokens", 0) or 0)
-            completion_toks = int(getattr(resp, "completion_tokens", 0) or 0)
-            total_toks = int(getattr(resp, "total_tokens", 0) or 0)
-            if prompt_toks or completion_toks or total_toks:
-                llm_output["usage"] = {
-                    "prompt_tokens": prompt_toks,
-                    "completion_tokens": completion_toks,
-                    "total_tokens": total_toks or (prompt_toks + completion_toks),
-                }
-
-            llm_step: dict[str, Any] = {
-                "seq": seq,
-                "kind": "llm",
-                "status": "completed",
-                "input": _step_input(messages[-1]),
-                "output": llm_output,
-                "cost_cents": resp.cost_cents,
-                "duration_ms": duration_ms,
-            }
-            await save_step(llm_step)
-            await publish_event(
-                {
-                    "type": "step_update",
-                    "step": {**llm_step, "created_at": llm_created_at},
-                }
-            )
-
-            # 6. needs_input 挂起（FR-021 + E-04 保留前序 ReAct 与多轮问答历史）
-            if resp.needs_input:
-                message = resp.needs_input_message or "需要补充信息"
-                checkpoint_msgs = [
-                    *messages,
-                    {"role": "assistant", "content": message},
-                ]
-                existing_result = (
-                    dict(run.result) if isinstance(run.result, dict) else {}
-                )
-                run.result = {
-                    **existing_result,
-                    "resume_messages": _snapshot_resume_messages(
-                        checkpoint_msgs,
-                        self.max_context_chars,
-                        base_index=resume_base_index,
-                    ),
-                }
-                await _settle(
-                    RunStatus.NEEDS_INPUT,
-                    event_type="needs_input",
-                    message=message,
-                )
-                raise NeedsInput(message)
-
-            # 7. tool_call → 执行 → 回填（整段在 _execute_tool_calls 里）
-            if resp.tool_calls:
                 terminal, seq, denied_count = await self._execute_tool_calls(
-                    resp=resp,
+                    resp=synthetic_resp,
                     run=run,
                     run_id=run_id,
                     messages=messages,
@@ -772,62 +581,456 @@ class ReActRunner:
                 )
                 if terminal is not None:
                     return terminal
-                continue
 
-            # 8. final：产出最终结果
-            seq += 1
-            final_step: dict[str, Any] = {
-                "seq": seq,
-                "kind": "final",
-                "status": "completed",
-                "input": None,
-                "output": {"answer": resp.content},
-                "cost_cents": 0,
-                "duration_ms": 0,
-            }
-            await publish_event(
-                {
-                    "type": "step_new",
-                    "step": {"seq": seq, "kind": "final", "status": "running"},
-                }
-            )
-            await save_step(final_step)
-            await publish_event({"type": "step_update", "step": final_step})
+            while True:
+                # 0. 取消检查（FR-018）：外部已取消则终止，不继续执行
+                if should_abort is not None and await should_abort():
+                    await _settle(RunStatus.CANCELLED, event_type="status_change")
+                    return "cancelled"
 
-            resumed_from_approval = (
-                isinstance(run.result, dict)
-                and run.result.get("_last_resume_kind") == "approval"
-            )
-            existing_result = {
-                k: v
-                for k, v in (run.result.items() if isinstance(run.result, dict) else ())
-                if k not in {"pending_approval", "resume_messages", "_last_resume_kind"}
-            }
-            if prior_turns:
-                now_iso = datetime.now(UTC).isoformat()
-                merged_turns: list[dict[str, Any]] = list(prior_turns)
-                if not resumed_from_approval:
-                    for reply in extra_user_messages or []:
-                        if reply:
-                            merged_turns.append(
-                                {"role": "user", "content": reply, "at": now_iso}
+                # 1. 超时检查（进入下一轮前）
+                if time.monotonic() - start > self.timeout_seconds:
+                    await _settle(RunStatus.TIMEOUT, event_type="run_timeout")
+                    raise ExecutionTimeout(f"运行超过 {self.timeout_seconds}s 上限")
+
+                # 2. max_steps 检查
+                if step_count >= self.max_steps:
+                    await _settle(
+                        RunStatus.FAILED,
+                        event_type="run_failed",
+                        error=f"已超过最大步骤数（{self.max_steps}），执行终止",
+                    )
+                    raise MaxStepsExceeded(run.error)
+
+                # 3. LLM 调用
+                step_count += 1
+                seq += 1
+                # P2：渐进式上下文压缩——达到预算 65% 时先尝试用 LLM 摘要压缩早期工具交互，
+                # 失败或仍超预算时自动回退到硬裁剪 `trim_messages`。
+                (
+                    compacted,
+                    compacted_count,
+                    comp_micros,
+                ) = await self._maybe_compact_messages(messages)
+                if compacted_count > 0:
+                    messages = compacted
+                    if comp_micros > 0:
+                        run_cost_micros = (
+                            max(
+                                run_cost_micros,
+                                int(getattr(run, "cost_micros", 0) or 0),
                             )
-                merged_turns.append(
-                    {"role": "assistant", "content": resp.content, "at": now_iso}
-                )
-                run.result = {
-                    **existing_result,
-                    "answer": resp.content,
-                    "turns": merged_turns,
+                            + comp_micros
+                        )
+                        run.cost_micros = run_cost_micros
+                        run.cost_cents = round(run_cost_micros / 1_000_000)
+                        await set_cost(run.cost_cents)
+                    await publish_event(
+                        {
+                            "type": "log_line",
+                            "level": "info",
+                            "line": (
+                                f"上下文接近预算，已自动压缩 {compacted_count} 条"
+                                "较早的交互历史为摘要"
+                            ),
+                        }
+                    )
+                # 上下文预算：工具输出会逐轮堆进 messages，不裁剪的话每一步都在为
+                # 前面所有工具输出重复付费（单条 MCP 结果上限就有 64 KiB）。
+                trimmed, omitted = trim_messages(messages, self.max_context_chars)
+                if omitted:
+                    messages = trimmed
+                    await publish_event(
+                        {
+                            "type": "log_line",
+                            "level": "info",
+                            "line": f"上下文超出预算，已省略 {omitted} 条较早的工具输出",
+                        }
+                    )
+                started = time.monotonic()
+                llm_created_at = datetime.now(UTC).isoformat()
+                running_llm_step: dict[str, Any] = {
+                    "id": f"pending-llm-{seq}",
+                    "seq": seq,
+                    "kind": "llm",
+                    "status": "running",
+                    "tool_name": None,
+                    "duration_ms": 0,
+                    "cost_cents": 0,
+                    "created_at": llm_created_at,
                 }
+                # 在真正请求模型前先推送 running 步骤，前端立即可见正在推理的步骤与增量流
+                await publish_event({"type": "step_new", "step": running_llm_step})
+
+                async def _on_content_chunk(delta: str, step_seq: int = seq) -> None:
+                    await publish_event(
+                        {
+                            "type": "llm_delta",
+                            "seq": step_seq,
+                            "channel": "content",
+                            "delta": delta,
+                        }
+                    )
+
+                async def _on_reasoning_chunk(delta: str, step_seq: int = seq) -> None:
+                    await publish_event(
+                        {
+                            "type": "llm_delta",
+                            "seq": step_seq,
+                            "channel": "reasoning",
+                            "delta": delta,
+                        }
+                    )
+
+                chat_kwargs: dict[str, Any] = {"tools": self._tool_schemas or None}
+                if self._supports_temperature:
+                    chat_kwargs["temperature"] = self.temperature
+                if self._supports_chunk_cb:
+                    chat_kwargs["on_chunk"] = _on_content_chunk
+                if self._supports_reasoning_cb:
+                    chat_kwargs["on_reasoning_chunk"] = _on_reasoning_chunk
+
+                try:
+                    resp = await self.llm.chat(messages, **chat_kwargs)
+                except LLMClientError:
+                    # 006：已分类的 LLM 失败向上传播，由 `_execute` 决定「自动重试」
+                    # 还是「终态」。在这里吞掉会让重试机制永远看不到原始异常——
+                    # 而 `transient` 标记只有原始异常对象上才有（research R-01/R-05）。
+                    await publish_event(
+                        {
+                            "type": "step_update",
+                            "step": {
+                                **running_llm_step,
+                                "status": "failed",
+                                "duration_ms": int((time.monotonic() - started) * 1000),
+                            },
+                        }
+                    )
+                    raise
+                except Exception as exc:  # noqa: BLE001 - LLM 兜底：任何异常转可读错误（FR-017）
+                    # LLM 异常 → 可读错误（FR-017），正常返回
+                    await publish_event(
+                        {
+                            "type": "step_update",
+                            "step": {
+                                **running_llm_step,
+                                "status": "failed",
+                                "duration_ms": int((time.monotonic() - started) * 1000),
+                            },
+                        }
+                    )
+                    await _settle(
+                        RunStatus.FAILED,
+                        event_type="run_failed",
+                        error=f"LLM 调用失败: {exc}",
+                    )
+                    return run.status
+
+                duration_ms = int((time.monotonic() - started) * 1000)
+                if getattr(resp, "multimodal_fallback", False):
+                    await publish_event(
+                        {
+                            "type": "log_line",
+                            "level": "warning",
+                            "line": "当前模型不支持图片视觉输入，已自动剥离图片附件并降级为纯文本上下文继续执行",
+                        }
+                    )
+
+                # 4. 累计成本 + 熔断检查（FR-019/SC-006：cost > limit 终止）
+                # 兼容只提供整分的 LLM 实现（第三方/测试替身）：没有微分时按时
+                # 的 1e6 倍估算，保证累计语义不退化成「整段丢失」。
+                step_micros = int(getattr(resp, "cost_micros", None) or 0)
+                if not step_micros:
+                    step_cents = int(getattr(resp, "cost_cents", None) or 0)
+                    step_micros = step_cents * 1_000_000
+                # P2：同步外部/子委派工具写入 run.cost_micros 的增量，防止下一轮 LLM 覆盖子专家成本
+                run_cost_micros = (
+                    max(run_cost_micros, int(getattr(run, "cost_micros", 0) or 0))
+                    + step_micros
+                )
+                run.cost_micros = run_cost_micros
+                run.cost_cents = round(run_cost_micros / 1_000_000)
+                await set_cost(run.cost_cents)
+                await publish_event(
+                    {
+                        "type": "cost_update",
+                        "cost_cents": run.cost_cents,
+                        "cost_micros": run_cost_micros,
+                    }
+                )
+                # 熔断按微分判定：按分比较会放过「差一点到 1 分」的超支
+                if run_cost_micros > self.cost_limit_cents * 1_000_000:
+                    await publish_event(
+                        {
+                            "type": "step_update",
+                            "step": {
+                                **running_llm_step,
+                                "status": "failed",
+                                "cost_cents": resp.cost_cents,
+                                "duration_ms": duration_ms,
+                            },
+                        }
+                    )
+                    await _settle(
+                        RunStatus.FAILED,
+                        event_type="run_failed",
+                        error=(
+                            f"成本超限（{run.cost_cents} 分 > 上限 "
+                            f"{self.cost_limit_cents} 分），已熔断终止"
+                        ),
+                    )
+                    raise CostLimitExceeded(run.error)
+
+                # 5. 写 LLM 步骤 + 发布事件（含真实 token 用量）
+                llm_output: dict[str, Any] = {
+                    "content": resp.content,
+                    "tool_calls": _redact_tool_calls(resp.tool_calls),
+                }
+                reasoning_text = getattr(resp, "reasoning", "") or ""
+                if reasoning_text:
+                    llm_output["reasoning"] = reasoning_text
+                prompt_toks = int(getattr(resp, "prompt_tokens", 0) or 0)
+                completion_toks = int(getattr(resp, "completion_tokens", 0) or 0)
+                total_toks = int(getattr(resp, "total_tokens", 0) or 0)
+                if prompt_toks or completion_toks or total_toks:
+                    llm_output["usage"] = {
+                        "prompt_tokens": prompt_toks,
+                        "completion_tokens": completion_toks,
+                        "total_tokens": total_toks or (prompt_toks + completion_toks),
+                    }
+
+                llm_step: dict[str, Any] = {
+                    "seq": seq,
+                    "kind": "llm",
+                    "status": "completed",
+                    "input": _step_input(messages[-1]),
+                    "output": llm_output,
+                    "cost_cents": resp.cost_cents,
+                    "duration_ms": duration_ms,
+                }
+                await save_step(llm_step)
+                await publish_event(
+                    {
+                        "type": "step_update",
+                        "step": {**llm_step, "created_at": llm_created_at},
+                    }
+                )
+
+                # 6. needs_input 挂起（FR-021 + E-04 保留前序 ReAct 与多轮问答历史）
+                if resp.needs_input:
+                    message = resp.needs_input_message or "需要补充信息"
+                    checkpoint_msgs = [
+                        *messages,
+                        {"role": "assistant", "content": message},
+                    ]
+                    existing_result = (
+                        dict(run.result) if isinstance(run.result, dict) else {}
+                    )
+                    run.result = {
+                        **existing_result,
+                        "resume_messages": _snapshot_resume_messages(
+                            checkpoint_msgs,
+                            self.max_context_chars,
+                            base_index=resume_base_index,
+                        ),
+                    }
+                    await _settle(
+                        RunStatus.NEEDS_INPUT,
+                        event_type="needs_input",
+                        message=message,
+                    )
+                    raise NeedsInput(message)
+
+                # 7. tool_call → 执行 → 回填（整段在 _execute_tool_calls 里）
+                if resp.tool_calls:
+                    terminal, seq, denied_count = await self._execute_tool_calls(
+                        resp=resp,
+                        run=run,
+                        run_id=run_id,
+                        messages=messages,
+                        seq=seq,
+                        denied_count=denied_count,
+                        start=start,
+                        save_step=save_step,
+                        publish_event=publish_event,
+                        settle=_settle,
+                        should_abort=should_abort,
+                        fast_abort_check=fast_abort_check,
+                        resume_base_index=resume_base_index,
+                    )
+                    if terminal is not None:
+                        return terminal
+                    continue
+
+                # 8. final：产出最终结果
+                seq += 1
+                final_step: dict[str, Any] = {
+                    "seq": seq,
+                    "kind": "final",
+                    "status": "completed",
+                    "input": None,
+                    "output": {"answer": resp.content},
+                    "cost_cents": 0,
+                    "duration_ms": 0,
+                }
+                await publish_event(
+                    {
+                        "type": "step_new",
+                        "step": {"seq": seq, "kind": "final", "status": "running"},
+                    }
+                )
+                await save_step(final_step)
+                await publish_event({"type": "step_update", "step": final_step})
+
+                resumed_from_approval = (
+                    isinstance(run.result, dict)
+                    and run.result.get("_last_resume_kind") == "approval"
+                )
+                existing_result = {
+                    k: v
+                    for k, v in (
+                        run.result.items() if isinstance(run.result, dict) else ()
+                    )
+                    if k
+                    not in {
+                        "pending_approval",
+                        "_pending_approval_call",
+                        "_approved_pending_call",
+                        "resume_messages",
+                        "_last_resume_kind",
+                    }
+                }
+                if prior_turns:
+                    now_iso = datetime.now(UTC).isoformat()
+                    merged_turns: list[dict[str, Any]] = list(prior_turns)
+                    if not resumed_from_approval:
+                        for reply in extra_user_messages or []:
+                            if reply:
+                                merged_turns.append(
+                                    {"role": "user", "content": reply, "at": now_iso}
+                                )
+                    merged_turns.append(
+                        {"role": "assistant", "content": resp.content, "at": now_iso}
+                    )
+                    run.result = {
+                        **existing_result,
+                        "answer": resp.content,
+                        "turns": merged_turns,
+                    }
+                else:
+                    run.result = {**existing_result, "answer": resp.content}
+                await _settle(
+                    RunStatus.COMPLETED,
+                    event_type="run_completed",
+                    result=run.result,
+                )
+                return run.status
+        finally:
+            for executor in list(self.executors.values()):
+                close_session = getattr(executor, "close_session", None)
+                if callable(close_session):
+                    try:
+                        maybe_coro = close_session()
+                        if hasattr(maybe_coro, "__await__"):
+                            await maybe_coro
+                    except Exception:  # noqa: BLE001, S110 - 会话关闭异常不影响 Run 终态
+                        pass
+
+    async def _maybe_compact_messages(
+        self, messages: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], int, int]:
+        """渐进式上下文压缩：达到预算 65% 时把早期多轮交互摘要化，保留最近 1-2 轮原文。"""
+        if (
+            not self.enable_compaction
+            or self.max_context_chars <= 0
+            or len(messages) < 6
+        ):
+            return messages, 0, 0
+
+        ratio = max(0.3, min(0.95, float(settings.llm_compaction_ratio)))
+        trigger_chars = int(self.max_context_chars * ratio)
+        total_chars = sum(_message_chars(m) for m in messages)
+        if total_chars < trigger_chars:
+            return messages, 0, 0
+
+        # 找到倒数第 1 或第 2 个 assistant 边界作为保留起点，确保至少压缩 3 条消息
+        assistant_indices = [
+            i for i in range(2, len(messages)) if messages[i].get("role") == "assistant"
+        ]
+        if not assistant_indices:
+            return messages, 0, 0
+        cut = (
+            assistant_indices[-2]
+            if len(assistant_indices) >= 2 and assistant_indices[-2] >= 5
+            else assistant_indices[-1]
+        )
+        if cut < 5:
+            return messages, 0, 0
+
+        to_compact = messages[2:cut]
+        digest_lines: list[str] = []
+        budget = 12_000
+        for msg in to_compact:
+            role = str(msg.get("role") or "unknown")
+            name = f"({msg['name']})" if msg.get("name") else ""
+            raw = msg.get("content")
+            if isinstance(raw, list):
+                body = json.dumps(raw, ensure_ascii=False)
             else:
-                run.result = {**existing_result, "answer": resp.content}
-            await _settle(
-                RunStatus.COMPLETED,
-                event_type="run_completed",
-                result=run.result,
-            )
-            return run.status
+                body = str(raw or "")
+            if msg.get("tool_calls"):
+                body = f"{body} [tool_calls: {json.dumps(msg['tool_calls'], ensure_ascii=False)[:400]}]"
+            line = f"[{role}{name}] {body[:1200]}"
+            if len(line) > budget:
+                break
+            digest_lines.append(line)
+            budget -= len(line)
+        if not digest_lines:
+            return messages, 0, 0
+
+        prompt = [
+            {
+                "role": "system",
+                "content": (
+                    "你是对话上下文压缩助手。请将以下较早的执行步骤、工具结果与关键中间发现"
+                    "提炼为精炼的中文要点摘要（不超过 600 字），务必保留关键数据、文件名、错误结论与已确认决策。"
+                ),
+            },
+            {"role": "user", "content": "\n".join(digest_lines)},
+        ]
+        kwargs: dict[str, Any] = {"tools": None}
+        if self._supports_temperature:
+            kwargs["temperature"] = 0.0
+        try:
+            sig = inspect.signature(self.llm.chat)
+            if "max_tokens" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                kwargs["max_tokens"] = 512
+        except (TypeError, ValueError, AttributeError):
+            pass
+
+        try:
+            resp = await self.llm.chat(prompt, **kwargs)
+        except Exception:  # noqa: BLE001 - 压缩失败自动无损回退到 trim_messages
+            return messages, 0, 0
+
+        summary = str(getattr(resp, "content", "") or "").strip()
+        if not summary:
+            return messages, 0, 0
+        comp_micros = int(getattr(resp, "cost_micros", None) or 0)
+        if not comp_micros:
+            comp_micros = int(getattr(resp, "cost_cents", None) or 0) * 1_000_000
+
+        compacted = [
+            *messages[:2],
+            {
+                "role": "user",
+                "content": f"<conversation_summary>\n{summary[:2400]}\n</conversation_summary>",
+            },
+            *messages[cut:],
+        ]
+        return compacted, len(to_compact), comp_micros
 
     async def _execute_tool_calls(
         self,
@@ -995,6 +1198,11 @@ class ReActRunner:
                 run.result = {
                     **existing_result,
                     "pending_approval": pending,
+                    "_pending_approval_call": {
+                        "tool": tc.name,
+                        "arguments": _jsonable(tc.arguments),
+                        "content": resp.content or "",
+                    },
                     "resume_messages": _snapshot_resume_messages(
                         checkpoint_msgs,
                         self.max_context_chars,

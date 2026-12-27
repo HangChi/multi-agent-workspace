@@ -17,7 +17,7 @@ import { cn } from './cn'
 
 export interface StepTrackStep {
   kind: 'llm' | 'tool' | 'final'
-  status: 'running' | 'completed' | 'failed'
+  status: 'running' | 'completed' | 'failed' | 'waiting_approval'
 }
 
 interface StepTrackProps {
@@ -35,6 +35,7 @@ const MAX_SEGMENTS = 48
 
 function segmentClass(step: StepTrackStep): string {
   if (step.status === 'running') return 'bg-signal signal-breathe'
+  if (step.status === 'waiting_approval') return 'bg-amber-500'
   if (step.status === 'failed') return 'bg-rose-500'
   if (step.kind === 'final') return 'bg-emerald-500'
   if (step.kind === 'tool') return 'bg-brand-600'

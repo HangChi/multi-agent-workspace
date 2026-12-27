@@ -29,6 +29,7 @@ const CONDITION_OPTIONS: { value: GraphConditionKind; label: string; needsValue:
   { value: 'contains', label: '包含关键词（不区分大小写）', needsValue: true },
   { value: 'not_contains', label: '不包含关键词', needsValue: true },
   { value: 'regex', label: '正则表达式匹配', needsValue: true },
+  { value: 'json_path', label: 'JSON 路径表达式（零 LLM 确定性路由）', needsValue: true },
   { value: 'llm_judge', label: 'LLM 语义裁判（自然语言规则）', needsValue: true },
   { value: 'otherwise', label: '否则兜底（同源其他条件未命中）', needsValue: false },
 ]
@@ -88,6 +89,7 @@ export function GraphTopologyModal({
   const [edges, setEdges] = useState<GraphEdgeDef[]>(seed.edges)
   const [entryIds, setEntryIds] = useState<string[]>(seed.entry_node_ids)
   const [maxSteps, setMaxSteps] = useState<number>(seed.max_steps || 10)
+  const [onLimit, setOnLimit] = useState<'fail' | 'complete_with_last'>(seed.on_limit ?? 'fail')
   const [localError, setLocalError] = useState<string | null>(null)
 
   const applyCyclicReviewPreset = () => {
@@ -204,6 +206,7 @@ export function GraphTopologyModal({
         edges,
         entry_node_ids: entryIds,
         max_steps: Math.min(30, Math.max(1, Number(maxSteps) || 10)),
+        on_limit: onLimit,
       })
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : String(err))
@@ -243,17 +246,31 @@ export function GraphTopologyModal({
               套用「起草 ⇄ 评审」循环模板
             </Button>
           </div>
-          <div className="flex items-center gap-2 text-xs text-ink-soft">
-            <span>全图防死循环总步数上限</span>
-            <input
-              type="number"
-              min={1}
-              max={30}
-              aria-label="全图总步数上限"
-              value={maxSteps}
-              onChange={(e) => setMaxSteps(Number(e.target.value) || 10)}
-              className="h-7 w-16 rounded border border-line bg-surface px-2 font-mono text-xs text-ink"
-            />
+          <div className="flex flex-wrap items-center gap-3 text-xs text-ink-soft">
+            <label className="inline-flex items-center gap-1.5">
+              <span>总步数上限</span>
+              <input
+                type="number"
+                min={1}
+                max={30}
+                aria-label="全图总步数上限"
+                value={maxSteps}
+                onChange={(e) => setMaxSteps(Number(e.target.value) || 10)}
+                className="h-7 w-16 rounded border border-line bg-surface px-2 font-mono text-xs text-ink"
+              />
+            </label>
+            <label className="inline-flex items-center gap-1.5">
+              <span>超限策略</span>
+              <select
+                aria-label="图超限处理策略"
+                value={onLimit}
+                onChange={(e) => setOnLimit(e.target.value as 'fail' | 'complete_with_last')}
+                className="h-7 rounded border border-line bg-surface px-2 text-xs text-ink"
+              >
+                <option value="fail">中止并报错 (fail)</option>
+                <option value="complete_with_last">保留末次产出收口 (complete_with_last)</option>
+              </select>
+            </label>
           </div>
         </div>
 
@@ -463,6 +480,43 @@ export function GraphTopologyModal({
                   删
                 </button>
               </div>
+              <div className="grid grid-cols-1 gap-2 sm:col-span-12 sm:grid-cols-2">
+                <Input
+                  controlSize="sm"
+                  aria-label={`节点 ${idx + 1} 专属提示词追加`}
+                  value={node.prompt_appendix ?? ''}
+                  placeholder="可选：节点专属提示词追加（复用同一 Agent 承担不同职责）"
+                  maxLength={2000}
+                  onChange={(e) =>
+                    setNodes((prev) =>
+                      prev.map((item, i) =>
+                        i === idx ? { ...item, prompt_appendix: e.target.value || null } : item
+                      )
+                    )
+                  }
+                />
+                {node.join_mode === 'all' && (
+                  <Input
+                    controlSize="sm"
+                    aria-label={`节点 ${idx + 1} 汇聚前置节点`}
+                    value={(node.join_sources ?? []).join(', ')}
+                    placeholder="可选汇聚前驱 ID（逗号分隔，留空默认等待全部入边）"
+                    onChange={(e) => {
+                      const parsed = e.target.value
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean)
+                      setNodes((prev) =>
+                        prev.map((item, i) =>
+                          i === idx
+                            ? { ...item, join_sources: parsed.length > 0 ? parsed : null }
+                            : item
+                        )
+                      )
+                    }}
+                  />
+                )}
+              </div>
             </div>
           ))}
         </div>
@@ -566,9 +620,11 @@ export function GraphTopologyModal({
                       placeholder={
                         condKind === 'llm_judge'
                           ? '如：是否需要补充安全评审'
-                          : condKind === 'regex'
-                            ? '如：PASS|APPROVED'
-                            : '匹配关键词'
+                          : condKind === 'json_path'
+                            ? '如：score >= 85 或 decision == approve'
+                            : condKind === 'regex'
+                              ? '如：PASS|APPROVED'
+                              : '匹配关键词'
                       }
                       value={edge.condition?.value ?? ''}
                       onChange={(e) =>

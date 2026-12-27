@@ -19,8 +19,11 @@ from app.models.request_comment import RequestComment
 from app.models.run import Run
 from app.models.user import User
 from app.schemas.memory import MemoryCreate, MemoryUpdate
-from app.services import project_member_service
-from app.services.project_context_service import search_project_docs
+from app.services import embedding_service, project_member_service
+from app.services.project_context_service import (
+    search_project_docs,
+    search_project_docs_hybrid,
+)
 
 MAX_USER_MEMORIES = 50
 MAX_PROJECT_MEMORIES = 100
@@ -308,6 +311,43 @@ def format_project_memories_for_query(
     return "\n".join(lines) if len(lines) > 1 else ""
 
 
+async def format_project_memories_for_query_async(
+    entries: list[MemoryEntry], *, query: str = ""
+) -> str:
+    if not entries:
+        return ""
+    if not embedding_service.is_embedding_enabled() or not query.strip():
+        return format_project_memories_for_query(entries, query=query)
+
+    pinned = [e for e in entries if e.pinned]
+    unpinned = [e for e in entries if not e.pinned]
+    ordered: list[MemoryEntry] = list(pinned)
+    if unpinned:
+        docs = [(f"[{e.category}] {e.title}", e.content) for e in unpinned]
+        hits = await search_project_docs_hybrid(docs, query, top_k=8)
+        hit_indices = list(dict.fromkeys(int(h["doc_index"]) for h in hits))
+        seen_idx: set[int] = set()
+        for idx in hit_indices:
+            ordered.append(unpinned[idx])
+            seen_idx.add(idx)
+        for idx, item in enumerate(unpinned):
+            if idx not in seen_idx:
+                ordered.append(item)
+
+    lines = ["## 项目历史记忆（决策 / 经验 / 避坑记录）"]
+    remaining = PROJECT_MEMORY_CHAR_CAP
+    for item in ordered:
+        pin_tag = "📌" if item.pinned else ""
+        line = f"- {pin_tag}[{item.category}] {item.title}：{item.content}"
+        if len(line) > remaining:
+            if remaining <= 60:
+                break
+            line = line[: remaining - 1] + "…"
+        lines.append(line)
+        remaining -= len(line)
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
 async def load_recent_request_comments_context(
     db: AsyncSession | Any, request_id: str | None
 ) -> str:
@@ -398,7 +438,9 @@ async def load_memory_context_for_run(
                 .scalars()
                 .all()
             )
-            project_section = format_project_memories_for_query(proj_rows, query=query)
+            project_section = await format_project_memories_for_query_async(
+                proj_rows, query=query
+            )
     except Exception:  # noqa: BLE001 - 轻量单测假 DB 平滑回退
         return MemoryContextBundle("", "", "")
     comments_section = await load_recent_request_comments_context(db, request_id)
@@ -448,7 +490,7 @@ async def search_memories_for_run(
     if not entries:
         return []
     docs = [(f"[{e.scope}/{e.category}] {e.title}", e.content) for e in entries]
-    hits = search_project_docs(docs, query, top_k=top_k)
+    hits = await search_project_docs_hybrid(docs, query, top_k=top_k)
     results: list[dict[str, Any]] = []
     for hit in hits:
         entry = entries[int(hit["doc_index"])]

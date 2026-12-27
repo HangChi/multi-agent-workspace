@@ -22,6 +22,7 @@ export function formatGraphEdgeLabel(edge: GraphEdgeDef): string {
   if (kind === 'contains') return `包含 ${val.slice(0, 16)}`
   if (kind === 'not_contains') return `不含 ${val.slice(0, 16)}`
   if (kind === 'regex') return `正则 ${val.slice(0, 16)}`
+  if (kind === 'json_path') return `JSON ${val.slice(0, 16)}`
   if (kind === 'llm_judge') return '语义裁判'
   return '条件'
 }
@@ -423,7 +424,9 @@ export function deriveEdgeSpecs({
             ? '路由'
             : cg.routing_strategy === 'map_reduce'
               ? '分发'
-              : '并行',
+              : cg.routing_strategy === 'supervisor'
+                ? '委派'
+                : '并行',
         active,
         completed,
         failed,

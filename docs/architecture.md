@@ -209,7 +209,8 @@ while step < max_steps and not done:
 | `pipeline`（顺序管道） | 按组内成员顺序串联，前一个的输出作为后一个的输入 | 写作→审校、需求→设计→实现 |
 | `router`（智能路由） | LLM 根据需求内容判断分发给组内最合适的 Agent（可指定候选集） | 不明确该给谁时"自动分配" |
 | `map_reduce`（并行分治+汇聚） | 前 N-1 个成员并行执行，全员完成后最后 1 个成员汇聚总结（031） | 多维调研汇总、分模块代码审查合并 |
-| `graph`（有向图编排） | 自研轻量有向图引擎：支持 6 类条件边、`join_mode=any\|all` 并行汇聚与带 `max_visits`/`max_steps` 熔断的循环互评（037） | 方案生成→评审打回修改→终审通过等复杂条件/循环流 |
+| `graph`（有向图编排） | 自研轻量有向图引擎：支持 7 类条件边（含零 LLM `json_path`）、`join_mode=any\|all` + `join_sources` 并行汇聚、节点级 `prompt_appendix` 与 `on_limit` 熔断策略（037） | 方案生成→评审打回修改→终审通过等复杂条件/循环流 |
+| `supervisor`（主控委派） | 主控 Agent 自主拆解任务并通过 `delegate_to_specialist` 动态委派组内专家，支持共享黑板协作与组级 `max_total_cost_cents` 总成本熔断 | 开放式复杂任务拆解、动态多专家协作与汇总 |
 
 - 组编排产生**一个父 Run + 多个子 Run**（每个 Agent 一个），子 Run 复用同一状态机，父子通过 `parent_run_id` 关联。
 - 用户在拖拽确认弹窗中可选策略（组默认策略可配置）。
@@ -601,7 +602,7 @@ multi-agent-workspace/
 
 1. **沙箱安全性**：代码执行除 Docker 资源限额、非 root 与网络白名单外，038 已落地默认内置 `seccomp` 高危系统调用过滤、可配置 `gVisor (runsc)` 内核级隔离运行时、可选 GPU 算力透传与 Headless Chromium 浏览器沙箱镜像（`deploy/sandbox/Dockerfile.browser`）。
 2. **LLM 成本**：001/034/039 已落地单 Agent 成本上限、个人/部门子树/项目月度预算双重熔断及批量启动 `dry_run` 严格预算余量保护。
-3. **编排器能力边界**：031/037 已在不引入重型外部框架的前提下落地 `map_reduce` 与 `graph` 自研轻量有向图引擎（支持条件分支、并行汇聚、多轮循环互评与防死循环熔断）及前端可视化拓扑编辑器。
+3. **编排器能力边界**：031/037 与 P0–P2 演进已在不引入重型外部框架的前提下落地 `map_reduce`、`graph`（含 `json_path` / `join_sources` / `on_limit` / 节点 `prompt_appendix`）与 `supervisor` 动态委派引擎，配套三层长期记忆（`memory_entries`）、工作流共享黑板（`run_shared_states`）、渐进式上下文压缩、可选 Embedding+BM25 RRF 混合检索、多模型 Failover/自定义单价/周期探针、审批直执、HTTP MCP 会话复用、可选 Stdio MCP 容器隔离及多版本密钥环轮换。
 4. **单机 vs 集群**：单机 Compose 撑上百并发需较高配置（建议 ≥8C16G）；若超预期可平滑拆分 worker 节点。
 
 > 本文档为 v0.1 初始设计，随实现迭代持续更新；各特性的最终形态以其 `specs/NNN-*/` 下的

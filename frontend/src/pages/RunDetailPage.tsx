@@ -79,6 +79,8 @@ export function RunDetailPage() {
   const [acting, setActing] = useState<'cancel' | 'retry' | null>(null)
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null)
   const [activeTab, setActiveTab] = useState<RunStageTab>('output')
+  const [sharedStateItems, setSharedStateItems] = useState<api.RunSharedStateItem[]>([])
+  const [sharedStateLoading, setSharedStateLoading] = useState(false)
 
   const loadedRunRef = useRef(false)
   const activeRunIdRef = useRef(runId)
@@ -93,6 +95,7 @@ export function RunDetailPage() {
     setFollowupMessage('')
     setPreviewArtifactId(null)
     setRequestMeta(null)
+    setSharedStateItems([])
     setActiveTab('output')
     loadedRunRef.current = false
     autoFollowRef.current = true
@@ -141,6 +144,25 @@ export function RunDetailPage() {
   useEffect(() => {
     void load()
   }, [load])
+
+  const loadSharedState = useCallback(async () => {
+    if (!runId || typeof api.fetchRunSharedState !== 'function') return
+    setSharedStateLoading(true)
+    try {
+      const res = await api.fetchRunSharedState(runId)
+      if (activeRunIdRef.current === runId && Array.isArray(res?.items)) {
+        setSharedStateItems(res.items)
+      }
+    } catch {
+      /* 忽略单测未 mock 或权限受限情况 */
+    } finally {
+      if (activeRunIdRef.current === runId) setSharedStateLoading(false)
+    }
+  }, [runId])
+
+  useEffect(() => {
+    void loadSharedState()
+  }, [loadSharedState, run?.status])
 
   useEffect(() => {
     const reqId = run?.request_id
@@ -457,6 +479,14 @@ export function RunDetailPage() {
     ? run.steps.length + Math.max(0, stepCapacity - llmRoundsCount)
     : undefined
 
+  const showBlackboard =
+    sharedStateItems.length > 0 ||
+    run.strategy === 'supervisor' ||
+    run.strategy === 'pipeline' ||
+    run.strategy === 'map_reduce' ||
+    run.strategy === 'graph' ||
+    run.assignee_type === 'group'
+
   return (
     <Page width="wide" className="space-y-3">
       <RunTopBar
@@ -529,6 +559,8 @@ export function RunDetailPage() {
               onClearSelection={() => setSelectedSeq(null)}
               terminal={terminal}
               hasResult={Boolean(run.result)}
+              showBlackboard={showBlackboard}
+              blackboardCount={sharedStateItems.length}
               logCount={logs.length}
               routingReason={routingReason}
               copyableOutput={latestCopyableOutput}
@@ -555,6 +587,9 @@ export function RunDetailPage() {
               previewArtifactId={previewArtifactId}
               onPreviewArtifactChange={setPreviewArtifactId}
               onDownloadArtifact={(id) => void downloadArtifact(id)}
+              sharedStateItems={sharedStateItems}
+              sharedStateLoading={sharedStateLoading}
+              onRefreshSharedState={() => void loadSharedState()}
             />
 
             {!isViewer && canFollowup && activeTab === 'output' && !inspectedStep && (

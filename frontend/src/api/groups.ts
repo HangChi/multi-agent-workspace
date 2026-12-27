@@ -2,10 +2,11 @@ import { apiClient } from './client'
 
 // ---------- Agent 组（T038）----------
 
-export type RoutingStrategy = 'direct' | 'fan_out' | 'pipeline' | 'router' | 'map_reduce' | 'graph'
+export type RoutingStrategy =
+  'direct' | 'fan_out' | 'pipeline' | 'router' | 'map_reduce' | 'graph' | 'supervisor'
 
 export type GraphConditionKind =
-  'always' | 'contains' | 'not_contains' | 'regex' | 'llm_judge' | 'otherwise'
+  'always' | 'contains' | 'not_contains' | 'regex' | 'llm_judge' | 'json_path' | 'otherwise'
 
 export interface GraphEdgeCondition {
   kind: GraphConditionKind
@@ -17,7 +18,9 @@ export interface GraphNodeSpec {
   agent_id: string
   label?: string | null
   join_mode?: 'any' | 'all'
+  join_sources?: string[] | null
   max_visits?: number
+  prompt_appendix?: string | null
 }
 
 export interface GraphEdgeDef {
@@ -33,12 +36,15 @@ export interface WorkflowGraphSpec {
   edges: GraphEdgeDef[]
   entry_node_ids: string[]
   max_steps: number
+  on_limit?: 'fail' | 'complete_with_last'
 }
 
 export interface GroupMember {
   agent_id: string
   name: string
   position: number
+  role_label?: string | null
+  prompt_appendix?: string | null
 }
 
 export interface Group {
@@ -48,6 +54,8 @@ export interface Group {
   description: string | null
   routing_strategy: RoutingStrategy
   graph_spec?: WorkflowGraphSpec | null
+  max_total_cost_cents?: number | null
+  visibility?: 'private' | 'team'
   status: 'active' | 'archived'
   created_at: string
   updated_at: string
@@ -60,6 +68,8 @@ export interface GroupCreateRequest {
   routing_strategy?: RoutingStrategy
   member_agent_ids?: string[]
   graph_spec?: WorkflowGraphSpec | null
+  max_total_cost_cents?: number | null
+  visibility?: 'private' | 'team'
 }
 
 export interface GroupTopologyUpdateRequest {
@@ -77,6 +87,8 @@ export interface GroupList {
 export interface AddMemberRequest {
   agent_id: string
   position: number
+  role_label?: string | null
+  prompt_appendix?: string | null
 }
 
 /** 组列表。 */
@@ -85,6 +97,8 @@ export async function fetchGroups(params?: {
   page_size?: number
   /** 返回全部命中项（忽略分页）；看板当拖拽目标用，必须拿全集。 */
   all?: boolean
+  /** P2：是否包含其他成员设为团队共享的组 */
+  include_team?: boolean
 }): Promise<GroupList> {
   const { data } = await apiClient.get<GroupList>('/groups', { params })
   return data

@@ -22,6 +22,7 @@ import { Icon } from '../components/ui/Icons'
 import type { IconName } from '../components/ui/Icons'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
+import { UserMemorySection } from '../components/settings/UserMemorySection'
 import { cn } from '../components/ui/cn'
 import { useToast } from '../components/ui/useToast'
 import { useThemeStore } from '../stores/themeStore'
@@ -250,6 +251,8 @@ export function SettingsPage() {
           </div>
         </Card>
       </div>
+
+      <UserMemorySection readOnly={user?.role === 'viewer'} />
 
       <Card padding="lg">
         <div className="flex items-start gap-2.5">

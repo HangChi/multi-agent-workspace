@@ -56,6 +56,8 @@ export function AdminLlmProviders() {
   const [apiKey, setApiKey] = useState('')
   const [modelsRaw, setModelsRaw] = useState('')
   const [priority, setPriority] = useState(100)
+  const [inputPriceRaw, setInputPriceRaw] = useState('')
+  const [outputPriceRaw, setOutputPriceRaw] = useState('')
   const [isDefault, setIsDefault] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
 
@@ -76,6 +78,8 @@ export function AdminLlmProviders() {
     setApiKey('')
     setModelsRaw('')
     setPriority(100)
+    setInputPriceRaw('')
+    setOutputPriceRaw('')
     setIsDefault(false)
     setFormError(null)
     setModalOpen(true)
@@ -88,6 +92,12 @@ export function AdminLlmProviders() {
     setApiKey('')
     setModelsRaw((provider.models ?? []).join('\n'))
     setPriority(provider.priority)
+    setInputPriceRaw(
+      provider.input_price_usd_per_1k != null ? String(provider.input_price_usd_per_1k) : ''
+    )
+    setOutputPriceRaw(
+      provider.output_price_usd_per_1k != null ? String(provider.output_price_usd_per_1k) : ''
+    )
     setIsDefault(provider.is_default)
     setFormError(null)
     setModalOpen(true)
@@ -96,6 +106,13 @@ export function AdminLlmProviders() {
   const saveMut = useMutation({
     mutationFn: async () => {
       const models = parseModelsInput(modelsRaw)
+      const parsedIn = inputPriceRaw.trim() === '' ? null : Number(inputPriceRaw.trim())
+      const parsedOut = outputPriceRaw.trim() === '' ? null : Number(outputPriceRaw.trim())
+      const priceFields = {
+        input_price_usd_per_1k: parsedIn !== null && Number.isFinite(parsedIn) ? parsedIn : null,
+        output_price_usd_per_1k:
+          parsedOut !== null && Number.isFinite(parsedOut) ? parsedOut : null,
+      }
       if (editing) {
         return updateLlmProvider(editing.id, {
           name: name.trim(),
@@ -104,6 +121,7 @@ export function AdminLlmProviders() {
           models,
           priority,
           is_default: isDefault,
+          ...priceFields,
         })
       }
       return createLlmProvider({
@@ -114,6 +132,7 @@ export function AdminLlmProviders() {
         priority,
         is_default: isDefault,
         enabled: true,
+        ...priceFields,
       })
     },
     onSuccess: (saved) => {
@@ -245,6 +264,12 @@ export function AdminLlmProviders() {
 
                 <p className="mt-1 truncate font-mono text-xs text-ink-muted">
                   {p.base_url} · 密钥 {p.api_key_masked}
+                  {p.input_price_usd_per_1k != null && p.output_price_usd_per_1k != null && (
+                    <span>
+                      {' '}
+                      · 自定义单价 ${p.input_price_usd_per_1k} / ${p.output_price_usd_per_1k} per 1K
+                    </span>
+                  )}
                 </p>
 
                 {p.models.length > 0 && (
@@ -375,6 +400,27 @@ export function AdminLlmProviders() {
             placeholder={'每行或逗号分隔模型名，例如：\nDeepseek-V4.1-Flash\nqwen-flash'}
             hint="Agent 配置选中这些模型时自动路由到本供应商，并自动出现在 Agent 模型下拉列表"
           />
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Input
+              label="输入单价（USD / 1K tokens，可选）"
+              type="number"
+              min="0"
+              step="0.0001"
+              value={inputPriceRaw}
+              onChange={(e) => setInputPriceRaw(e.target.value)}
+              placeholder="如 0.0002（留空用内置价目表）"
+            />
+            <Input
+              label="输出单价（USD / 1K tokens，可选）"
+              type="number"
+              min="0"
+              step="0.0001"
+              value={outputPriceRaw}
+              onChange={(e) => setOutputPriceRaw(e.target.value)}
+              placeholder="如 0.0008（用于成本熔断与计费）"
+            />
+          </div>
 
           <label className="flex cursor-pointer items-center gap-2 text-ui text-ink-soft">
             <input

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from app.services.project_context_service import search_project_docs
+from app.services.project_context_service import search_project_docs_hybrid
 
 PROJECT_KNOWLEDGE_TOOL_NAME = "search_project_knowledge"
 
@@ -57,7 +57,7 @@ class ProjectKnowledgeSearchExecutor:
             top_k = max(1, min(8, int(raw_top_k)))
         except (TypeError, ValueError):
             top_k = 4
-        matches = search_project_docs(self._docs, query, top_k=top_k)
+        matches = await search_project_docs_hybrid(self._docs, query, top_k=top_k)
         return {
             "query": query,
             "total_docs": len(self._docs),

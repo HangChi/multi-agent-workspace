@@ -14,7 +14,7 @@
  */
 
 import { useQuery } from '@tanstack/react-query'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
 import { fetchAvailableModels } from '../../api/endpoints'
 import { Button } from '../ui/Button'
@@ -44,8 +44,25 @@ interface Props {
   namePlaceholder: string
   egressHint?: string
   toolsFootnote?: ReactNode
-  /** 033：展示「需人工审批」工具选择（仅 Agent 表单） */
+  /** 033 / P0：展示「需人工审批」工具选择 */
   showApproval?: boolean
+  /** P2：展示模板参数化变量定义（variables_schema，仅模板表单） */
+  showVariablesSchema?: boolean
+  /** P2：从模板实例化时渲染 {{var}} 表单输入框 */
+  templateVariablesSchema?: Record<string, unknown> | null
+  /** P2：向父表单同步 JSON Schema 解析错误，阻止无效 JSON 提交 */
+  onSchemaErrorChange?: (hasError: boolean) => void
+}
+
+function extractPlaceholderKeys(text: string): string[] {
+  const keys = new Set<string>()
+  const re = /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g
+  let m: RegExpExecArray | null = re.exec(text)
+  while (m) {
+    keys.add(m[1])
+    m = re.exec(text)
+  }
+  return Array.from(keys)
 }
 
 export function AgentConfigFields({
@@ -63,7 +80,55 @@ export function AgentConfigFields({
   egressHint,
   toolsFootnote,
   showApproval,
+  showVariablesSchema,
+  templateVariablesSchema,
+  onSchemaErrorChange,
 }: Props) {
+  const [outputSchemaText, setOutputSchemaText] = useState(() =>
+    values.output_schema ? JSON.stringify(values.output_schema, null, 2) : ''
+  )
+  const [outputSchemaErr, setOutputSchemaErr] = useState<string | null>(null)
+  const [varsSchemaText, setVarsSchemaText] = useState(() =>
+    values.variables_schema ? JSON.stringify(values.variables_schema, null, 2) : ''
+  )
+  const [varsSchemaErr, setVarsSchemaErr] = useState<string | null>(null)
+
+  const syncJsonField = (
+    raw: string,
+    field: 'output_schema' | 'variables_schema',
+    setText: (v: string) => void,
+    setErr: (e: string | null) => void,
+    otherErr: string | null
+  ) => {
+    setText(raw)
+    const trimmed = raw.trim()
+    if (!trimmed) {
+      setErr(null)
+      set(field, null)
+      onSchemaErrorChange?.(Boolean(otherErr))
+      return
+    }
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setErr('必须是 JSON 对象（以 { 开头）')
+        onSchemaErrorChange?.(true)
+        return
+      }
+      setErr(null)
+      set(field, parsed as Record<string, unknown>)
+      onSchemaErrorChange?.(Boolean(otherErr))
+    } catch {
+      setErr('JSON 语法格式有误，请检查引号与逗号')
+      onSchemaErrorChange?.(true)
+    }
+  }
+
+  const variableKeys = (() => {
+    const schemaKeys = templateVariablesSchema ? Object.keys(templateVariablesSchema) : []
+    const promptKeys = templateVariablesSchema ? extractPlaceholderKeys(values.system_prompt) : []
+    return Array.from(new Set([...schemaKeys, ...promptKeys]))
+  })()
   const {
     catalog,
     isLoading: toolsLoading,
@@ -330,6 +395,82 @@ export function AgentConfigFields({
               })}
             </div>
           </div>
+        )}
+      </div>
+
+      {variableKeys.length > 0 && (
+        <fieldset className="space-y-3 rounded-xl border border-brand-200/70 bg-surface-brand/40 p-4">
+          <legend className="px-1.5 text-ui font-medium text-accent">
+            模板变量填充（实例化时替换 {'{{var}}'} 占位符）
+          </legend>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {variableKeys.map((key) => {
+              const rawMeta = templateVariablesSchema?.[key]
+              const meta =
+                rawMeta && typeof rawMeta === 'object' && !Array.isArray(rawMeta)
+                  ? (rawMeta as { label?: string; default?: string; required?: boolean })
+                  : {}
+              return (
+                <Input
+                  key={key}
+                  label={meta.label ? `${meta.label} (${key})` : key}
+                  required={Boolean(meta.required)}
+                  value={values.variables?.[key] ?? (meta.default ? String(meta.default) : '')}
+                  onChange={(e) =>
+                    set('variables', {
+                      ...(values.variables ?? {}),
+                      [key]: e.target.value,
+                    })
+                  }
+                  placeholder={meta.default ? `默认：${meta.default}` : `输入 ${key} 的值`}
+                />
+              )
+            })}
+          </div>
+        </fieldset>
+      )}
+
+      <div className="space-y-4 rounded-xl border border-line bg-surface-muted/40 p-4">
+        <Textarea
+          id={`${idPrefix}-output-schema`}
+          label="结构化输出契约（JSON Schema，可选）"
+          value={outputSchemaText}
+          onChange={(e) =>
+            syncJsonField(
+              e.target.value,
+              'output_schema',
+              setOutputSchemaText,
+              setOutputSchemaErr,
+              varsSchemaErr
+            )
+          }
+          error={outputSchemaErr}
+          rows={3}
+          placeholder='{"type":"object","properties":{"score":{"type":"number"},"decision":{"type":"string"}}}'
+          hint="配置后将约束 Agent 输出结构化 JSON 并自动解析为 result.structured_output，供工作流 json_path 条件边零 LLM 路由"
+          className="font-mono text-xs"
+        />
+
+        {showVariablesSchema && (
+          <Textarea
+            id={`${idPrefix}-variables-schema`}
+            label="模板变量定义（variables_schema JSON，可选）"
+            value={varsSchemaText}
+            onChange={(e) =>
+              syncJsonField(
+                e.target.value,
+                'variables_schema',
+                setVarsSchemaText,
+                setVarsSchemaErr,
+                outputSchemaErr
+              )
+            }
+            error={varsSchemaErr}
+            rows={3}
+            placeholder='{"team":{"label":"所属团队","default":"研发部","required":true}}'
+            hint="配合系统提示词中的 {{team}} 占位符，实例化模板时自动弹出变量输入框"
+            className="font-mono text-xs"
+          />
         )}
       </div>
     </div>

@@ -48,10 +48,40 @@ function MemberFlow({
   members,
 }: {
   strategy: RoutingStrategy
-  members: { agent_id: string; name: string }[]
+  members: { agent_id: string; name: string; role_label?: string | null }[]
 }) {
   if (members.length === 0) {
     return <p className="text-micro text-ink-faint">还没有成员 —— 展开「管理成员」加入 Agent。</p>
+  }
+
+  if (strategy === 'supervisor' && members.length >= 2) {
+    const lead =
+      members.find((m) => (m.role_label ?? '').toLowerCase() === 'supervisor') ?? members[0]
+    const workers = members.filter((m) => m.agent_id !== lead.agent_id)
+    return (
+      <ol className="flex flex-wrap items-center gap-1.5">
+        <li>
+          <span className="inline-flex h-6 max-w-[11rem] items-center gap-1.5 rounded-md border border-brand-300/80 bg-surface-brand px-1.5 text-micro font-medium text-accent">
+            <span className="font-mono font-bold">★</span>
+            <span className="truncate">{lead.name}</span>
+          </span>
+        </li>
+        <li>
+          <Icon name="arrow-right" className="h-3 w-3 shrink-0 text-brand-500" />
+        </li>
+        {workers.map((m, i) => (
+          <li key={m.agent_id} className="flex items-center gap-1.5">
+            {i > 0 && <Icon name="plus" className="h-3 w-3 shrink-0 text-ink-faint" />}
+            <span className="inline-flex h-6 max-w-[10rem] items-center gap-1.5 rounded-md border border-line bg-surface px-1.5 text-micro font-medium text-ink-soft">
+              <span className="truncate">{m.name}</span>
+              {m.role_label && (
+                <span className="font-mono text-[10px] text-ink-faint">({m.role_label})</span>
+              )}
+            </span>
+          </li>
+        ))}
+      </ol>
+    )
   }
 
   if (strategy === 'map_reduce' && members.length >= 2) {
@@ -172,6 +202,12 @@ const STRATEGY_META: Record<
     desc: '按自定义有向边条件分支、多路汇聚与有界多轮循环评审执行',
     icon: 'layers',
   },
+  supervisor: {
+    label: '主控委派',
+    short: '主控',
+    desc: '首位成员（或标为 supervisor）自主拆解任务，通过 delegate_to_specialist 动态委派专家并汇总',
+    icon: 'sparkles',
+  },
 }
 
 const STRATEGY_OPTIONS = (Object.keys(STRATEGY_META) as RoutingStrategy[]).map((value) => ({
@@ -185,6 +221,8 @@ interface GroupPayload {
   name: string
   description: string | null
   routing_strategy: RoutingStrategy
+  max_total_cost_cents?: number | null
+  visibility?: 'private' | 'team'
 }
 
 /** 每页组数。组卡片高度大（展开后有成员列表），比 Agent 页少放几个。 */
@@ -202,10 +240,13 @@ export function GroupPage() {
   const [page, setPage] = useState(1)
   /** 组名筛选（后端 /groups 无 q 参数——只过滤当前页，文案说清范围） */
   const [q, setQ] = useState('')
+  const [includeTeam, setIncludeTeam] = useState(false)
+  const [newMemberRole, setNewMemberRole] = useState('')
+  const [newMemberAppendix, setNewMemberAppendix] = useState('')
 
   const { data: groups, isLoading } = useQuery({
-    queryKey: ['groups', 'list', page],
-    queryFn: () => fetchGroups({ page, page_size: PAGE_SIZE }),
+    queryKey: ['groups', 'list', page, includeTeam],
+    queryFn: () => fetchGroups({ page, page_size: PAGE_SIZE, include_team: includeTeam }),
     // 翻页时先留住上一页，避免列表闪成骨架屏（P7）
     placeholderData: keepPreviousData,
   })
@@ -277,13 +318,25 @@ export function GroupPage() {
       groupId,
       agentId,
       position,
+      roleLabel,
+      promptAppendix,
     }: {
       groupId: string
       agentId: string
       position: number
-    }) => addGroupMember(groupId, { agent_id: agentId, position }),
+      roleLabel?: string | null
+      promptAppendix?: string | null
+    }) =>
+      addGroupMember(groupId, {
+        agent_id: agentId,
+        position,
+        role_label: roleLabel?.trim() || null,
+        prompt_appendix: promptAppendix?.trim() || null,
+      }),
     onSuccess: () => {
       invalidate()
+      setNewMemberRole('')
+      setNewMemberAppendix('')
       toast.success('成员已加入')
     },
     onError: (err) => setError(extractError(err)),
@@ -399,12 +452,25 @@ export function GroupPage() {
         />
       )}
 
-      {!isLoading && groupsTotal > 0 && (
+      {!isLoading && (groupsTotal > 0 || includeTeam) && (
         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-micro text-ink-faint">
-            共 <span className="font-medium text-ink-soft">{groupsTotal}</span> 个组 · 每张卡片上
-            <span className="text-ink-soft">成员流程</span>按当前策略从左到右执行
-          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-micro text-ink-faint">
+              共 <span className="font-medium text-ink-soft">{groupsTotal}</span> 个组 · 每张卡片上
+              <span className="text-ink-soft">成员流程</span>按当前策略从左到右执行
+            </p>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-soft">
+              <input
+                type="checkbox"
+                checked={includeTeam}
+                onChange={(e) => {
+                  setIncludeTeam(e.target.checked)
+                  setPage(1)
+                }}
+              />
+              显示团队共享组
+            </label>
+          </div>
           <Input
             value={q}
             onChange={(e) => setQ(e.target.value)}
@@ -470,6 +536,12 @@ export function GroupPage() {
                           {meta.label}
                         </Badge>
                         <Badge tone="slate">{group.members.length} 个成员</Badge>
+                        {group.visibility === 'team' && <Badge tone="sky">团队共享</Badge>}
+                        {group.max_total_cost_cents != null && (
+                          <Badge tone="amber">
+                            预算上限 ¥{(group.max_total_cost_cents / 100).toFixed(2)}
+                          </Badge>
+                        )}
                       </div>
                       <p
                         className={cn(
@@ -568,6 +640,20 @@ export function GroupPage() {
                             </span>
                             <span className="min-w-0 flex-1 truncate text-ui font-medium text-ink-soft">
                               {m.name}
+                              {m.role_label && (
+                                <Badge tone="sky" className="ml-1.5 align-middle">
+                                  {m.role_label}
+                                </Badge>
+                              )}
+                              {m.prompt_appendix && (
+                                <span
+                                  className="ml-1.5 text-[11px] font-normal text-ink-faint"
+                                  title={m.prompt_appendix}
+                                >
+                                  · {m.prompt_appendix.slice(0, 32)}
+                                  {m.prompt_appendix.length > 32 ? '…' : ''}
+                                </span>
+                              )}
                             </span>
                             <div className="flex shrink-0 items-center">
                               <IconButton
@@ -597,38 +683,62 @@ export function GroupPage() {
                       </div>
                     )}
 
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                      <Select
-                        value=""
-                        onChange={(e) => {
-                          const agentId = e.target.value
-                          if (agentId) {
-                            const nextPosition =
-                              group.members.reduce((max, m) => Math.max(max, m.position), 0) + 1
-                            addMemberMut.mutate({
-                              groupId: group.id,
-                              agentId,
-                              position: nextPosition,
-                            })
+                    <div className="space-y-2">
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <Input
+                          controlSize="sm"
+                          value={newMemberRole}
+                          onChange={(e) => setNewMemberRole(e.target.value)}
+                          maxLength={64}
+                          placeholder="可选角色标签（如 supervisor / worker / reviewer）"
+                          aria-label="新成员角色标签"
+                        />
+                        <Input
+                          controlSize="sm"
+                          value={newMemberAppendix}
+                          onChange={(e) => setNewMemberAppendix(e.target.value)}
+                          maxLength={2000}
+                          placeholder="可选角色专属提示词追加（复用同一 Agent）"
+                          aria-label="新成员提示词追加"
+                        />
+                      </div>
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                        <Select
+                          value=""
+                          onChange={(e) => {
+                            const agentId = e.target.value
+                            if (agentId) {
+                              const nextPosition =
+                                group.members.reduce((max, m) => Math.max(max, m.position), 0) + 1
+                              addMemberMut.mutate({
+                                groupId: group.id,
+                                agentId,
+                                position: nextPosition,
+                                roleLabel: newMemberRole,
+                                promptAppendix: newMemberAppendix,
+                              })
+                            }
+                          }}
+                          controlSize="sm"
+                          placeholder={
+                            availableAgents.length === 0
+                              ? '没有可加入的活跃 Agent'
+                              : '选择 Agent 加入此组…'
                           }
-                        }}
-                        controlSize="sm"
-                        placeholder={
-                          availableAgents.length === 0
-                            ? '没有可加入的活跃 Agent'
-                            : '选择 Agent 加入此组…'
-                        }
-                        disabled={availableAgents.length === 0 || addMemberMut.isPending}
-                        aria-label="添加成员"
-                        wrapperClassName="flex-1"
-                      >
-                        {availableAgents.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.name}（{a.model}）
-                          </option>
-                        ))}
-                      </Select>
-                      <p className="shrink-0 text-micro text-ink-faint">顺序 = 流水线执行顺序</p>
+                          disabled={availableAgents.length === 0 || addMemberMut.isPending}
+                          aria-label="添加成员"
+                          wrapperClassName="flex-1"
+                        >
+                          {availableAgents.map((a) => (
+                            <option key={a.id} value={a.id}>
+                              {a.name}（{a.model}）
+                            </option>
+                          ))}
+                        </Select>
+                        <p className="shrink-0 text-micro text-ink-faint">
+                          顺序 = 流水线/主控优先序
+                        </p>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -689,6 +799,10 @@ function GroupEditor({
   const [name, setName] = useState(group?.name ?? '')
   const [description, setDescription] = useState(group?.description ?? '')
   const [strategy, setStrategy] = useState<RoutingStrategy>(group?.routing_strategy ?? 'direct')
+  const [visibility, setVisibility] = useState<'private' | 'team'>(group?.visibility ?? 'private')
+  const [budgetYuan, setBudgetYuan] = useState(
+    group?.max_total_cost_cents != null ? String(group.max_total_cost_cents / 100) : ''
+  )
   const [touched, setTouched] = useState(false)
 
   const nameError = touched && !name.trim() ? '请填写组名称' : null
@@ -699,10 +813,16 @@ function GroupEditor({
         e.preventDefault()
         setTouched(true)
         if (!name.trim()) return
+        const trimmedBudget = budgetYuan.trim()
+        const parsedCents =
+          trimmedBudget === '' ? null : Math.max(1, Math.round(Number(trimmedBudget) * 100))
         onSubmit({
           name: name.trim(),
           description: description.trim() ? description.trim() : null,
           routing_strategy: strategy,
+          visibility,
+          max_total_cost_cents:
+            parsedCents !== null && Number.isFinite(parsedCents) ? parsedCents : null,
         })
       }}
       className="rounded-xl border border-line/90 bg-surface shadow-card animate-fade-in-up"
@@ -735,6 +855,27 @@ function GroupEditor({
             onChange={(e) => setDescription(e.target.value)}
             placeholder="这个组负责什么？"
             maxLength={200}
+          />
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Select
+            label="可见范围"
+            value={visibility}
+            onChange={(e) => setVisibility(e.target.value as 'private' | 'team')}
+            hint="设为团队共享后，同工作台成员可在组列表中勾选查看与使用"
+          >
+            <option value="private">仅自己可见 (private)</option>
+            <option value="team">团队共享 (team)</option>
+          </Select>
+          <Input
+            label="单次编排总成本上限（元，留空不限）"
+            type="number"
+            min="0.01"
+            step="0.5"
+            value={budgetYuan}
+            onChange={(e) => setBudgetYuan(e.target.value)}
+            placeholder="例如 5（即 ¥5.00，含全部委派子专家费用）"
           />
         </div>
 

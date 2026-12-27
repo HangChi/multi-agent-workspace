@@ -16,7 +16,7 @@ from app.api.errors import AppError
 from app.api.messages import raise_for_missing
 from app.models.project import Project
 from app.models.project_knowledge import ProjectKnowledgeDoc
-from app.services import project_member_service
+from app.services import embedding_service, project_member_service
 
 # 与 schemas/project.py 的 instructions max_length=8000 对齐，避免后半段被静默腰斩
 INSTRUCTIONS_CAP = 8_000
@@ -186,6 +186,78 @@ def search_project_docs(
     return scored[: max(1, top_k)]
 
 
+async def search_project_docs_hybrid(
+    docs: Sequence[tuple[str, str]],
+    query: str,
+    *,
+    top_k: int = 5,
+    chunk_size: int = KNOWLEDGE_CHUNK_SIZE,
+) -> list[dict[str, Any]]:
+    """BM25 + 可选语义向量 RRF 混合分块检索；未配置 EMBEDDING_MODEL 时零开销直走 BM25。"""
+    bm25_all = search_project_docs(
+        docs, query, top_k=max(20, top_k * 3), chunk_size=chunk_size
+    )
+    if not embedding_service.is_embedding_enabled() or not query.strip() or not docs:
+        return bm25_all[: max(1, top_k)]
+
+    all_chunks: list[dict[str, Any]] = []
+    for doc_idx, (title, content) in enumerate(docs):
+        for chunk_idx, chunk in enumerate(
+            _chunk_document(content or "", chunk_size=chunk_size)
+        ):
+            all_chunks.append(
+                {
+                    "id": len(all_chunks),
+                    "doc_index": doc_idx,
+                    "title": title,
+                    "chunk_index": chunk_idx,
+                    "content": chunk,
+                }
+            )
+    if not all_chunks:
+        return []
+
+    # 限制单次向量化上限（最多 64 切片），防止超大知识库引起高延迟
+    pool = all_chunks[:64]
+    texts = [query, *[f"{c['title']}\n{c['content'][:1500]}" for c in pool]]
+    vectors = await embedding_service.embed_texts(texts)
+    if not vectors or len(vectors) != len(texts):
+        return bm25_all[: max(1, top_k)]
+
+    q_vec = vectors[0]
+    vec_scored: list[tuple[int, float]] = []
+    for item, vec in zip(pool, vectors[1:], strict=True):
+        sim = embedding_service.cosine_similarity(q_vec, vec)
+        if sim > 0.0:
+            vec_scored.append((int(item["id"]), sim))
+    vec_scored.sort(key=lambda pair: (-pair[1], pair[0]))
+    vector_ranked_ids = [cid for cid, _ in vec_scored]
+
+    key_to_id = {
+        (int(c["doc_index"]), int(c["chunk_index"])): int(c["id"]) for c in pool
+    }
+    bm25_ranked_ids = [
+        key_to_id[(int(h["doc_index"]), int(h["chunk_index"]))]
+        for h in bm25_all
+        if (int(h["doc_index"]), int(h["chunk_index"])) in key_to_id
+    ]
+    fused = embedding_service.rrf_fuse(bm25_ranked_ids, vector_ranked_ids)
+    by_id = {int(c["id"]): c for c in pool}
+    results: list[dict[str, Any]] = []
+    for cid, score in fused[: max(1, top_k)]:
+        item = by_id[cid]
+        results.append(
+            {
+                "doc_index": item["doc_index"],
+                "title": item["title"],
+                "chunk_index": item["chunk_index"],
+                "content": item["content"],
+                "score": score,
+            }
+        )
+    return results
+
+
 def format_project_system_instructions(
     project_name: str | None, instructions: str | None
 ) -> str:
@@ -289,6 +361,58 @@ def format_project_context(
     return "\n\n".join(parts)
 
 
+async def format_project_knowledge_for_query_async(
+    docs: Sequence[tuple[str, str]],
+    *,
+    query: str = "",
+    total_cap: int = KNOWLEDGE_TOTAL_CAP,
+) -> str:
+    """异步版知识库格式化：启用语义向量时使用 BM25 + Embedding RRF 混合召回。"""
+    if not embedding_service.is_embedding_enabled() or not query.strip():
+        return format_project_knowledge_for_query(
+            docs, query=query, total_cap=total_cap
+        )
+
+    non_empty = [(t, (c or "").strip()) for t, c in docs if (c or "").strip()]
+    if not non_empty:
+        return ""
+
+    toc_lines = [
+        f"- {idx}. 《{title}》（约 {len(body)} 字符）"
+        for idx, (title, body) in enumerate(non_empty, start=1)
+    ]
+    toc_block = (
+        "### 知识库目录（共 "
+        f"{len(non_empty)} 篇；如需查询目录中未展开的内容，请调用 `search_project_knowledge` 工具）\n"
+        + "\n".join(toc_lines)
+    )
+    remaining = max(0, total_cap - len(toc_block))
+    if sum(len(body) for _, body in non_empty) <= remaining:
+        return format_project_knowledge_for_query(
+            docs, query=query, total_cap=total_cap
+        )
+
+    hits = await search_project_docs_hybrid(non_empty, query, top_k=8)
+    if not hits:
+        return format_project_knowledge_for_query(
+            docs, query=query, total_cap=total_cap
+        )
+    blocks: list[str] = []
+    for hit in hits:
+        if remaining <= 0:
+            break
+        body = str(hit["content"])
+        cap = min(KNOWLEDGE_DOC_CAP, remaining)
+        snippet = body[:cap]
+        remaining -= len(snippet)
+        suffix = TRUNC_NOTE if len(body) > cap else ""
+        blocks.append(
+            f"### {hit['title']}（相关切片 #{int(hit['chunk_index']) + 1}）\n"
+            f"{snippet}{suffix}"
+        )
+    return "## 项目知识库\n" + "\n\n".join([toc_block, *blocks])
+
+
 async def load_project_context_bundle(
     db: AsyncSession,
     project_id: str | None,
@@ -309,11 +433,14 @@ async def load_project_context_bundle(
         )
     ).all()
     docs = [(str(r[0]), str(r[1])) for r in rows]
+    knowledge_section = await format_project_knowledge_for_query_async(
+        docs, query=query
+    )
     return ProjectContextBundle(
         system_instructions=format_project_system_instructions(
             project.name, project.instructions
         ),
-        knowledge_section=format_project_knowledge_for_query(docs, query=query),
+        knowledge_section=knowledge_section,
         docs=docs,
     )
 
