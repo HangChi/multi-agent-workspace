@@ -28,6 +28,7 @@ SHARED_FIELDS = (
     "max_steps",
     "max_run_seconds",
     "tools",
+    "approval_tools",
     "cost_limit_cents",
     "egress_mode",
 )
@@ -121,3 +122,25 @@ def test_from_template_defaults_match_agent_create():
     t = AgentFromTemplateIn(name="t", system_prompt="p")
     for field in _SHARED_MINUS_TOOLS:
         assert getattr(t, field) == getattr(a, field), f"默认值不一致: {field}"
+
+
+def test_shared_fields_cover_all_agent_config_columns():
+    """自动内省 Agent ORM 列：未来给 Agent 加配置列时若漏加到模板/克隆快照，本用例立即变红。"""
+    from app.models.agent import Agent
+    from app.services.agent_template_service import SNAPSHOT_FIELDS
+
+    non_config_cols = {
+        "id",
+        "owner_id",
+        "name",
+        "status",
+        "created_at",
+        "updated_at",
+        "source_template_id",
+        "source_agent_id",
+    }
+    agent_config_cols = {
+        col.name for col in Agent.__table__.columns if col.name not in non_config_cols
+    }
+    assert set(SHARED_FIELDS) == agent_config_cols
+    assert set(SNAPSHOT_FIELDS) == agent_config_cols

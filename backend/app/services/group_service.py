@@ -197,6 +197,12 @@ async def update_group(
             data["graph_spec"] = validated_spec.model_dump()
         else:
             data["graph_spec"] = None
+    elif (
+        "routing_strategy" in data
+        and data["routing_strategy"] is not None
+        and data["routing_strategy"] != "graph"
+    ):
+        data["graph_spec"] = None
     for field, value in data.items():
         setattr(group, field, value)
     await db.flush()
@@ -272,6 +278,17 @@ async def remove_member(
     )
     if member is None:
         raise AppError("NOT_FOUND", "组内不存在该成员")
+    if group.routing_strategy == "graph" and isinstance(group.graph_spec, dict):
+        referenced = {
+            str(node.get("agent_id"))
+            for node in (group.graph_spec.get("nodes") or [])
+            if isinstance(node, dict) and node.get("agent_id")
+        }
+        if agent_id in referenced:
+            raise AppError(
+                "CONFLICT",
+                "该 Agent 仍在图编排配置中被引用，请先更新图编排后再移除成员",
+            )
     await db.delete(member)
     await db.flush()
 
@@ -357,6 +374,20 @@ async def replace_topology(
         if set(graph_ids) - {a.id for a in ordered_agents}:
             raise AppError("INVALID_INPUT", "graph_spec 节点必须包含在拓扑成员列表内")
         group.graph_spec = validated_spec.model_dump()
+    elif group.routing_strategy != "graph":
+        if payload.routing_strategy is not None:
+            group.graph_spec = None
+    elif isinstance(group.graph_spec, dict):
+        referenced = {
+            str(node.get("agent_id"))
+            for node in (group.graph_spec.get("nodes") or [])
+            if isinstance(node, dict) and node.get("agent_id")
+        }
+        if referenced - {a.id for a in ordered_agents}:
+            raise AppError(
+                "INVALID_INPUT",
+                "现有 graph_spec 引用了已移除的成员，请同步更新 graph_spec",
+            )
 
     existing = list(
         (await db.execute(select(GroupMember).where(GroupMember.group_id == group.id)))

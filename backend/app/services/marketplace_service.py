@@ -182,7 +182,7 @@ async def _review_listing(
     if version is None:
         raise AppError("NOT_FOUND", "外部工具版本不存在")
     if require_valid and (
-        version.server.current_validation_status != "passed"
+        version.server.current_validation_status not in {"passed", "partial"}
         or version.availability != "valid"
     ):
         raise AppError("CONFLICT", "只有通过验证且有效的版本可以发布")
@@ -213,6 +213,23 @@ async def _review_listing(
     listing.review_reason = reason.strip()
     if status == "published":
         listing.published_at = reviewed_at
+        if version.server.current_validation_status == "partial":
+            # 漂移或部分通过的验证在审核员显式批准有效版本后解除阻塞，
+            # 同时推进最新 partial 验证记录为 passed，避免下次校验仍与旧 digest 死锁。
+            version.server.current_validation_status = "passed"
+            from app.models.external_validation import ServerValidation
+
+            latest_partial = await db.scalar(
+                select(ServerValidation)
+                .where(
+                    ServerValidation.server_id == version.server.id,
+                    ServerValidation.status == "partial",
+                )
+                .order_by(ServerValidation.completed_at.desc())
+                .limit(1)
+            )
+            if latest_partial is not None:
+                latest_partial.status = "passed"
         await _refresh_server_status(db, version.server)
     await write_external_audit(
         db,

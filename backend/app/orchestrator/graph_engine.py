@@ -342,21 +342,38 @@ async def _fail_graph_parent(
     spec_dict: dict[str, Any],
     labels_by_id: dict[str, str],
     error_msg: str,
+    *,
+    pending_joins: dict[str, list[str]] | None = None,
 ) -> None:
+    cascade_cancelled_ids: list[str] = []
     for sib in siblings:
-        if sib.status == "queued":
+        if sib.status in _ACTIVE_CHILD_STATUSES:
             transition(sib, RunStatus.CANCELLED)
+            cascade_cancelled_ids.append(sib.id)
     if parent.status == "queued":
         transition(parent, RunStatus.RUNNING)
     parent.error = error_msg[:1000]
     transition(parent, RunStatus.FAILED)
+    preserved_joins = pending_joins
+    if preserved_joins is None and isinstance(parent.result, dict):
+        raw_joins = parent.result.get("pending_joins")
+        if isinstance(raw_joins, dict):
+            preserved_joins = {
+                str(k): [str(x) for x in v]
+                for k, v in raw_joins.items()
+                if isinstance(v, list)
+            }
     parent.result = {
         "strategy": "graph",
         "graph_spec": spec_dict,
+        "pending_joins": preserved_joins or {},
+        "cascade_cancelled_ids": cascade_cancelled_ids,
         "stages": _stages_summary(siblings, labels_by_id),
         "note": error_msg[:300],
     }
     await db.commit()
+    for sib_id in cascade_cancelled_ids:
+        run_events.run_cancelled(sib_id)
     run_events.run_failed(parent.id, parent.error)
 
 
@@ -493,6 +510,7 @@ async def advance_graph(
                 raw_spec,
                 labels_by_id,
                 f"图编排触发防死循环熔断：节点「{labels_by_id[tnode.id]}」已达最大执行次数上限（{tnode.max_visits} 次）",
+                pending_joins=pending_joins,
             )
             return
         total_spawned += 1
@@ -504,6 +522,7 @@ async def advance_graph(
                 raw_spec,
                 labels_by_id,
                 f"图编排触发防死循环熔断：总执行步数超出上限（{spec.max_steps} 步）",
+                pending_joins=pending_joins,
             )
             return
         visits_by_node[tnode.id] = next_visit
@@ -524,6 +543,7 @@ async def advance_graph(
                 raw_spec,
                 labels_by_id,
                 quota_exc.message or "月配额已用尽，图编排后续阶段终止",
+                pending_joins=pending_joins,
             )
             return
 
@@ -549,6 +569,7 @@ async def advance_graph(
                     raw_spec,
                     labels_by_id,
                     f"图节点「{labels_by_id[tnode.id]}」绑定的 Agent 不存在或已归档",
+                    pending_joins=pending_joins,
                 )
                 return
             next_seq += 1
@@ -603,6 +624,7 @@ async def advance_graph(
             raw_spec,
             labels_by_id,
             f"图编排汇聚节点未能等齐全部前置分支：{unsatisfied}",
+            pending_joins=pending_joins,
         )
         return
 

@@ -20,11 +20,12 @@ import base64
 import hashlib
 import json
 import secrets
+import time
 from typing import Any
 from urllib.parse import urlencode, urlparse, urlsplit
 
 import httpx
-from jose import jwt
+from jose import JWTError, jwt
 from pydantic import EmailStr, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import func, select
@@ -36,6 +37,7 @@ from app.core.net_guard import (
     NetGuardError,
     is_metadata_address,
     normalize_http_url,
+    pinned_http_request,
     resolve_hosts,
 )
 from app.core.redis import get_redis
@@ -45,7 +47,11 @@ from app.services import auth_service
 
 _STATE_PREFIX = "oidc_state:"
 _STATE_TTL_SECONDS = 600
-_DISCOVERY_CACHE: dict[str, dict[str, Any]] = {}
+_DISCOVERY_TTL_SECONDS = 300.0
+_JWKS_TTL_SECONDS = 300.0
+_IDP_MAX_RESPONSE_BYTES = 262_144
+_DISCOVERY_CACHE: dict[str, tuple[float, dict[str, str]]] = {}
+_JWKS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _EMAIL_ADAPTER = TypeAdapter(EmailStr)
 
 
@@ -84,8 +90,11 @@ def validate_redirect_uri(redirect_uri: str | None) -> str:
     return candidate
 
 
-async def _guard_idp_url(url: str) -> None:
-    """企业内部 IdP 可能位于内网（允许私网段），但强制校验 http/https 并永久拦截云元数据地址。"""
+async def _guard_idp_url(url: str) -> tuple[str, list[str]]:
+    """企业内部 IdP 可能位于内网（允许私网段），但强制校验 http/https 并永久拦截云元数据地址。
+
+    返回 `(normalized_url, resolved_ips)` 供 `pinned_http_request` 直连，阻断 DNS Rebinding。
+    """
     try:
         normalized = normalize_http_url(url)
         host = urlparse(normalized).hostname or ""
@@ -93,8 +102,32 @@ async def _guard_idp_url(url: str) -> None:
         for ip in resolved:
             if is_metadata_address(ip):
                 raise NetGuardError(f"禁止连接云元数据地址: {ip}")
+        return normalized, resolved
     except NetGuardError as exc:
         raise AppError("INVALID_INPUT", f"单点登录服务端点不安全: {exc}") from exc
+
+
+async def _fetch_jwks(jwks_uri: str, *, force_refresh: bool = False) -> dict[str, Any]:
+    now = time.monotonic()
+    cached = _JWKS_CACHE.get(jwks_uri)
+    if not force_refresh and cached is not None and cached[0] > now:
+        return cached[1]
+    normalized, addresses = await _guard_idp_url(jwks_uri)
+    resp = await pinned_http_request(
+        "GET",
+        normalized,
+        addresses=addresses,
+        headers={"Accept": "application/json"},
+        timeout=10.0,
+        max_bytes=_IDP_MAX_RESPONSE_BYTES,
+    )
+    if resp.status_code >= 400:
+        raise AppError("UNAUTHORIZED", "单点登录获取 JWKS 公钥失败")
+    jwks = json.loads(resp.content.decode("utf-8"))
+    if not isinstance(jwks, dict):
+        raise AppError("UNAUTHORIZED", "单点登录 JWKS 响应格式无效")
+    _JWKS_CACHE[jwks_uri] = (now + _JWKS_TTL_SECONDS, jwks)
+    return jwks
 
 
 async def _resolve_endpoints() -> dict[str, str]:
@@ -117,18 +150,30 @@ async def _resolve_endpoints() -> dict[str, str]:
     if not issuer:
         raise AppError("INVALID_INPUT", "未配置 OIDC_ISSUER_URL")
 
+    now = time.monotonic()
     cached = _DISCOVERY_CACHE.get(issuer)
-    if cached is not None:
-        return cached
+    if cached is not None and cached[0] > now:
+        return cached[1]
 
     discovery_url = f"{issuer}/.well-known/openid-configuration"
-    await _guard_idp_url(discovery_url)
+    normalized, addresses = await _guard_idp_url(discovery_url)
     try:
-        async with httpx.AsyncClient(timeout=10.0) as http:
-            resp = await http.get(discovery_url)
-            resp.raise_for_status()
-            doc = resp.json()
-    except (httpx.HTTPError, ValueError) as exc:
+        resp = await pinned_http_request(
+            "GET",
+            normalized,
+            addresses=addresses,
+            headers={"Accept": "application/json"},
+            timeout=10.0,
+            max_bytes=_IDP_MAX_RESPONSE_BYTES,
+        )
+        if resp.status_code >= 400:
+            raise httpx.HTTPStatusError(
+                f"HTTP {resp.status_code}",
+                request=httpx.Request("GET", normalized),
+                response=httpx.Response(resp.status_code),
+            )
+        doc = json.loads(resp.content.decode("utf-8"))
+    except (httpx.HTTPError, ValueError, NetGuardError) as exc:
         raise AppError(
             "INTERNAL_ERROR", f"无法读取单点登录服务发现配置: {exc}"
         ) from exc
@@ -142,7 +187,7 @@ async def _resolve_endpoints() -> dict[str, str]:
     }
     if not resolved["authorization_endpoint"] or not resolved["token_endpoint"]:
         raise AppError("INTERNAL_ERROR", "单点登录发现文档缺少授权或令牌端点")
-    _DISCOVERY_CACHE[issuer] = resolved
+    _DISCOVERY_CACHE[issuer] = (now + _DISCOVERY_TTL_SECONDS, resolved)
     return resolved
 
 
@@ -218,10 +263,11 @@ async def _exchange_code_for_claims(
     code: str,
     code_verifier: str,
     redirect_uri: str,
+    expected_nonce: str | None = None,
 ) -> dict[str, Any]:
     """使用授权码与 PKCE code_verifier 向身份源换取并校验用户身份声明。"""
     endpoints = await _resolve_endpoints()
-    await _guard_idp_url(endpoints["token_endpoint"])
+    token_url, token_addrs = await _guard_idp_url(endpoints["token_endpoint"])
 
     form: dict[str, str] = {
         "grant_type": "authorization_code",
@@ -235,57 +281,79 @@ async def _exchange_code_for_claims(
         form["client_secret"] = secret
 
     try:
-        async with httpx.AsyncClient(timeout=12.0) as http:
-            token_resp = await http.post(
-                endpoints["token_endpoint"],
-                data=form,
-                headers={"Accept": "application/json"},
-            )
-            if token_resp.status_code >= 400:
-                raise AppError("UNAUTHORIZED", "单点登录授权码交换失败或已过期")
-            token_data = token_resp.json()
+        token_resp = await pinned_http_request(
+            "POST",
+            token_url,
+            addresses=token_addrs,
+            content=urlencode(form).encode("utf-8"),
+            headers={
+                "Accept": "application/json",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            timeout=12.0,
+            max_bytes=_IDP_MAX_RESPONSE_BYTES,
+        )
+        if token_resp.status_code >= 400:
+            raise AppError("UNAUTHORIZED", "单点登录授权码交换失败或已过期")
+        token_data = json.loads(token_resp.content.decode("utf-8"))
 
-            claims: dict[str, Any] = {}
-            id_token = token_data.get("id_token")
-            if isinstance(id_token, str) and id_token:
-                if endpoints["jwks_uri"]:
-                    await _guard_idp_url(endpoints["jwks_uri"])
-                    jwks_resp = await http.get(endpoints["jwks_uri"])
-                    jwks_resp.raise_for_status()
-                    id_claims = jwt.decode(
-                        id_token,
-                        jwks_resp.json(),
-                        audience=settings.oidc_client_id.strip(),
-                        issuer=endpoints["issuer"] or None,
-                    )
-                    claims.update(id_claims)
-                elif not endpoints["userinfo_endpoint"]:
-                    raise AppError(
-                        "INTERNAL_ERROR",
-                        "单点登录缺少 JWKS 验签端点或 UserInfo 端点，拒绝解析未验签令牌",
-                    )
-
-            access_token = token_data.get("access_token")
-            if (
-                endpoints["userinfo_endpoint"]
-                and isinstance(access_token, str)
-                and access_token
-            ):
-                await _guard_idp_url(endpoints["userinfo_endpoint"])
-                ui_resp = await http.get(
-                    endpoints["userinfo_endpoint"],
-                    headers={"Authorization": f"Bearer {access_token}"},
-                )
-                if ui_resp.status_code >= 400:
-                    raise AppError("UNAUTHORIZED", "单点登录获取用户信息失败")
-                ui_claims = ui_resp.json()
+        claims: dict[str, Any] = {}
+        access_token = token_data.get("access_token")
+        id_token = token_data.get("id_token")
+        if isinstance(id_token, str) and id_token:
+            if endpoints["jwks_uri"]:
+                jwks = await _fetch_jwks(endpoints["jwks_uri"])
+                decode_kwargs: dict[str, Any] = {
+                    "audience": settings.oidc_client_id.strip(),
+                    "issuer": endpoints["issuer"] or None,
+                }
+                if isinstance(access_token, str) and access_token:
+                    decode_kwargs["access_token"] = access_token
+                try:
+                    id_claims = jwt.decode(id_token, jwks, **decode_kwargs)
+                except JWTError:
+                    # 兼容 IdP 公钥轮换：失效缓存并强刷一次 JWKS 重试
+                    jwks = await _fetch_jwks(endpoints["jwks_uri"], force_refresh=True)
+                    id_claims = jwt.decode(id_token, jwks, **decode_kwargs)
                 if (
-                    claims.get("sub")
-                    and ui_claims.get("sub")
-                    and str(claims["sub"]) != str(ui_claims["sub"])
+                    expected_nonce
+                    and str(id_claims.get("nonce") or "") != expected_nonce
                 ):
-                    raise AppError("UNAUTHORIZED", "单点登录身份主体不一致")
-                claims.update(ui_claims)
+                    raise AppError("UNAUTHORIZED", "单点登录 nonce 校验不匹配")
+                claims.update(id_claims)
+            elif not endpoints["userinfo_endpoint"]:
+                raise AppError(
+                    "INTERNAL_ERROR",
+                    "单点登录缺少 JWKS 验签端点或 UserInfo 端点，拒绝解析未验签令牌",
+                )
+
+        if (
+            endpoints["userinfo_endpoint"]
+            and isinstance(access_token, str)
+            and access_token
+        ):
+            ui_url, ui_addrs = await _guard_idp_url(endpoints["userinfo_endpoint"])
+            ui_resp = await pinned_http_request(
+                "GET",
+                ui_url,
+                addresses=ui_addrs,
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Accept": "application/json",
+                },
+                timeout=12.0,
+                max_bytes=_IDP_MAX_RESPONSE_BYTES,
+            )
+            if ui_resp.status_code >= 400:
+                raise AppError("UNAUTHORIZED", "单点登录获取用户信息失败")
+            ui_claims = json.loads(ui_resp.content.decode("utf-8"))
+            if (
+                claims.get("sub")
+                and ui_claims.get("sub")
+                and str(claims["sub"]) != str(ui_claims["sub"])
+            ):
+                raise AppError("UNAUTHORIZED", "单点登录身份主体不一致")
+            claims.update(ui_claims)
     except AppError:
         raise
     except Exception as exc:
@@ -315,12 +383,22 @@ async def complete_callback(
     ):
         raise AppError("UNAUTHORIZED", "单点登录回调地址与发起时不一致")
 
-    claims = await _exchange_code_for_claims(
-        code=code,
-        code_verifier=saved["code_verifier"],
-        redirect_uri=expected_redirect,
-    )
     expected_nonce = saved.get("nonce")
+    exchange_kwargs: dict[str, Any] = {
+        "code": code,
+        "code_verifier": saved["code_verifier"],
+        "redirect_uri": expected_redirect,
+    }
+    import inspect
+
+    try:
+        sig = inspect.signature(_exchange_code_for_claims)
+        if "expected_nonce" in sig.parameters:
+            exchange_kwargs["expected_nonce"] = expected_nonce
+    except (TypeError, ValueError):
+        pass
+
+    claims = await _exchange_code_for_claims(**exchange_kwargs)
     if expected_nonce and "nonce" in claims and str(claims["nonce"]) != expected_nonce:
         raise AppError("UNAUTHORIZED", "单点登录 nonce 校验不匹配")
 
@@ -337,7 +415,7 @@ async def complete_callback(
         email = str(_EMAIL_ADAPTER.validate_python(email)).lower()
     except PydanticValidationError as exc:
         raise AppError("FORBIDDEN", "单点登录返回的邮箱格式不合法") from exc
-    if claims.get("email_verified") is False:
+    if "email_verified" in claims and claims.get("email_verified") is not True:
         raise AppError("FORBIDDEN", "单点登录邮箱尚未通过身份源验证")
 
     # 1) 按已绑定的 (oidc_issuer, oidc_subject) 精确查找
@@ -356,6 +434,11 @@ async def complete_callback(
             await db.execute(select(User).where(func.lower(User.email) == email))
         ).scalar_one_or_none()
         if user is not None:
+            if claims.get("email_verified") is not True:
+                raise AppError(
+                    "FORBIDDEN",
+                    "单点登录邮箱尚未通过身份源验证，无法自动绑定已有本地账号",
+                )
             if (user.oidc_issuer or user.oidc_subject) and (
                 user.oidc_issuer != issuer or user.oidc_subject != subject
             ):

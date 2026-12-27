@@ -33,6 +33,7 @@ _TEMPLATE_KWARGS = {
     "max_steps": 5,
     "max_run_seconds": 111,
     "tools": ["calculate", "read_url"],
+    "approval_tools": ["read_url"],
     "cost_limit_cents": 222,
     "egress_mode": "default",
 }
@@ -55,6 +56,7 @@ def _agent(**overrides):
         "max_steps": 3,
         "max_run_seconds": 999,
         "tools": ["run_python"],
+        "approval_tools": ["run_python"],
         "cost_limit_cents": 777,
         "egress_mode": "restricted",
         "status": "active",

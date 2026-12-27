@@ -161,7 +161,14 @@ class Run(Base):
         """
         self.current_step = 0
         self.error = None
-        self.result = None
+        preserved_turns = (
+            list(self.result["turns"])
+            if isinstance(self.result, dict)
+            and isinstance(self.result.get("turns"), list)
+            and self.result["turns"]
+            else None
+        )
+        self.result = {"turns": preserved_turns} if preserved_turns else None
         self.started_at = None
         self.finished_at = None
 

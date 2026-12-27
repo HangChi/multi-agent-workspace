@@ -109,6 +109,7 @@ async def validate_server(
     drift_detected = False
     try:
         headers: dict[str, str] = {}
+        connect_addresses: tuple[str, ...] | None = None
         if server.transport == "stdio":
             # 024：stdio 没有 URL 可校验、也没有 HTTP 凭证。
             # 探活 = 启动一次子进程做握手 + tools/list（**不进池**：
@@ -117,8 +118,9 @@ async def validate_server(
             endpoint_url = server.endpoint_url
             factory: Callable[..., Any] = lambda *_a, **_k: spec.client()
         else:
-            endpoint = mcp_security.validate_endpoint(server.endpoint_url)
+            endpoint = await mcp_security.validate_endpoint_async(server.endpoint_url)
             endpoint_url = endpoint.url
+            connect_addresses = endpoint.addresses
             factory = client_factory
             if server.auth_mode != "none":
                 credential = (
@@ -147,7 +149,10 @@ async def validate_server(
                 )
                 value = f"Bearer {secret}" if credential.kind == "bearer" else secret
                 headers[credential.header_name] = value
-        async with factory(endpoint_url, headers=headers) as client:
+        client_kwargs: dict[str, Any] = {"headers": headers}
+        if connect_addresses:
+            client_kwargs["connect_addresses"] = connect_addresses
+        async with factory(endpoint_url, **client_kwargs) as client:
             await client.initialize()
             record.connection_status = "passed"
             record.auth_status = "passed"

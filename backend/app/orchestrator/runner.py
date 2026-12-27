@@ -161,11 +161,19 @@ def build_approval_arguments_preview(arguments: Any) -> dict[str, Any]:
 
 
 def _snapshot_resume_messages(
-    messages: list[dict[str, Any]], max_chars: int
+    messages: list[dict[str, Any]], max_chars: int, *, base_index: int = 2
 ) -> list[dict[str, Any]]:
-    """裁剪并提取除 `[system, initial_user]` 之外的中间 ReAct 历史，供 needs_input 恢复续写（E-04）。"""
-    trimmed, _ = trim_messages(list(messages), max_chars)
-    tail = trimmed[2:] if len(trimmed) > 2 else []
+    """裁剪并提取当前轮次的中间 ReAct 历史，供 needs_input/审批恢复续写（E-04）。
+
+    `base_index` 跳过 `[system, initial_user, *prior_turns]`，避免多轮追问暂停
+    恢复时把 `prior_turns` 重复写入 `resume_messages` 造成双重注入。
+    """
+    safe_base = max(2, min(base_index, len(messages)))
+    tail = list(messages[safe_base:])
+    if tail and max_chars > 0:
+        synthetic = [*messages[:2], *tail]
+        trimmed, _ = trim_messages(synthetic, max_chars)
+        tail = trimmed[2:] if len(trimmed) > 2 else []
     sanitized: list[dict[str, Any]] = []
     for msg in tail:
         if not isinstance(msg, dict) or msg.get("role") not in {
@@ -206,24 +214,51 @@ CONTEXT_OMITTED_NOTE = (
 )
 
 
+def _weighted_text_chars(text: str) -> int:
+    """估算文本等效 ASCII 字符数：CJK/全角字符按 2.5 倍计权，避免中文上下文 3x 低估。"""
+    if not text:
+        return 0
+    non_ascii = sum(1 for ch in text if ord(ch) >= 0x2E80)
+    if not non_ascii:
+        return len(text)
+    return len(text) + int(non_ascii * 1.5)
+
+
 def _message_chars(message: dict[str, Any]) -> int:
-    """粗估一条消息占的上下文字符数（~4 字符/token）。"""
+    """估算一条消息占的等效上下文字符数（含中文权重与图片占位）。"""
     total = 0
     content = message.get("content")
     if isinstance(content, str):
-        total += len(content)
+        total += _weighted_text_chars(content)
     elif isinstance(content, list):
         for part in content:
             if isinstance(part, dict) and part.get("type") == "image_url":
                 total += 4_000
             else:
-                total += len(json.dumps(part, ensure_ascii=False))
+                total += _weighted_text_chars(json.dumps(part, ensure_ascii=False))
     elif content is not None:
-        total += len(json.dumps(content, ensure_ascii=False))
+        total += _weighted_text_chars(json.dumps(content, ensure_ascii=False))
     tool_calls = message.get("tool_calls")
     if tool_calls:
-        total += len(json.dumps(tool_calls, ensure_ascii=False))
+        total += _weighted_text_chars(json.dumps(tool_calls, ensure_ascii=False))
     return total
+
+
+def _cap_tool_output_for_llm(output: Any, max_chars: int) -> str:
+    """将工具结果序列化为喂给 LLM 的字符串；超限时做头尾截断，保留完整记录在 DB/制品中。"""
+    raw = json.dumps(output, ensure_ascii=False)
+    if max_chars <= 0 or len(raw) <= max_chars:
+        return raw
+    head_len = max(256, max_chars // 3)
+    tail_len = max(512, max_chars - head_len - 256)
+    wrapper = {
+        "_truncated": True,
+        "original_chars": len(raw),
+        "head": raw[:head_len],
+        "tail": raw[-tail_len:],
+        "note": "工具输出过长已做头尾截断以保护上下文窗口，完整输出保存在执行步骤/沙箱记录与制品中。",
+    }
+    return json.dumps(wrapper, ensure_ascii=False)
 
 
 def trim_messages(
@@ -246,14 +281,31 @@ def trim_messages(
     if sum(_message_chars(message) for message in messages) <= max_chars:
         return messages, 0
 
+    prefix_chars = _message_chars(messages[0]) + _message_chars(messages[1])
+    tail_budget = max(max_chars - prefix_chars, max_chars // 4)
+
     running = 0
     cut: int | None = None
     for index in range(len(messages) - 1, 1, -1):
         running += _message_chars(messages[index])
-        if running > max_chars:
+        if running > tail_budget:
             break
         if messages[index].get("role") == "assistant":
             cut = index
+
+    # 即使最后一轮自身超过预算（导致上面在 tool 消息处提前 break），
+    # 只要存在更早的历史且有安全 assistant 边界，仍应裁掉早于最后一轮的冗余历史。
+    if cut is None:
+        last_assistant = next(
+            (
+                i
+                for i in range(len(messages) - 1, 2, -1)
+                if messages[i].get("role") == "assistant"
+            ),
+            None,
+        )
+        if last_assistant is not None:
+            cut = last_assistant
 
     if cut is None or cut <= 2:
         return messages, 0
@@ -286,6 +338,17 @@ def _supports_stream_callbacks(llm: Any) -> tuple[bool, bool]:
     )
 
 
+def _supports_temperature_kwarg(llm: Any) -> bool:
+    """探测 llm.chat 是否接收 temperature 参数，兼容极简测试替身。"""
+    try:
+        sig = inspect.signature(llm.chat)
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return "temperature" in sig.parameters or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
+    )
+
+
 class ReActRunner:
     """消息序列循环执行器：一次 Run 的完整 ReAct 循环。"""
 
@@ -297,6 +360,7 @@ class ReActRunner:
         max_steps: int = 10,
         timeout_seconds: int = 1800,
         cost_limit_cents: int = 10000,
+        temperature: float = 0.7,
         max_context_chars: int | None = None,
         system_prompt: str | None = None,
         audit_denied: Callable[[dict[str, Any]], Awaitable[Any]] | None = None,
@@ -310,6 +374,7 @@ class ReActRunner:
         self.max_steps = max_steps
         self.timeout_seconds = timeout_seconds
         self.cost_limit_cents = cost_limit_cents
+        self.temperature = temperature
         self.max_context_chars = (
             max_context_chars
             if max_context_chars is not None
@@ -326,6 +391,7 @@ class ReActRunner:
         self._supports_chunk_cb, self._supports_reasoning_cb = (
             _supports_stream_callbacks(llm)
         )
+        self._supports_temperature = _supports_temperature_kwarg(llm)
         self.system_prompt = system_prompt or (
             "你是一个任务执行助手。你需要：1) 理解用户需求；2) 必要时调用工具获取信息；"
             "3) 最终用『最终答案』格式给出结果。如果缺少关键信息，回复 __NEEDS_INPUT__ 加补充要求。"
@@ -342,6 +408,7 @@ class ReActRunner:
         set_cost: Callable[[int], Awaitable[Any]],
         extra_user_messages: list[str] | None = None,
         should_abort: Callable[[], Awaitable[bool]] | None = None,
+        fast_abort_check: Callable[[], bool | None] | None = None,
         initial_seq: int = 0,
         user_content: str | list[dict[str, Any]] | None = None,
         prior_turns: list[dict[str, Any]] | None = None,
@@ -420,6 +487,7 @@ class ReActRunner:
                 and turn_content
             ):
                 messages.append({"role": role, "content": turn_content})
+        resume_base_index = len(messages)
         # E-04：needs_input / 工具审批恢复时还原挂起前已完成的 ReAct 步骤与历史问答上下文
         saved_resume = (
             run.result.get("resume_messages")
@@ -526,6 +594,8 @@ class ReActRunner:
                 )
 
             chat_kwargs: dict[str, Any] = {"tools": self._tool_schemas or None}
+            if self._supports_temperature:
+                chat_kwargs["temperature"] = self.temperature
             if self._supports_chunk_cb:
                 chat_kwargs["on_chunk"] = _on_content_chunk
             if self._supports_reasoning_cb:
@@ -657,7 +727,9 @@ class ReActRunner:
                 run.result = {
                     **existing_result,
                     "resume_messages": _snapshot_resume_messages(
-                        checkpoint_msgs, self.max_context_chars
+                        checkpoint_msgs,
+                        self.max_context_chars,
+                        base_index=resume_base_index,
                     ),
                 }
                 await _settle(
@@ -681,6 +753,8 @@ class ReActRunner:
                     publish_event=publish_event,
                     settle=_settle,
                     should_abort=should_abort,
+                    fast_abort_check=fast_abort_check,
+                    resume_base_index=resume_base_index,
                 )
                 if terminal is not None:
                     return terminal
@@ -706,19 +780,24 @@ class ReActRunner:
             await save_step(final_step)
             await publish_event({"type": "step_update", "step": final_step})
 
+            resumed_from_approval = (
+                isinstance(run.result, dict)
+                and run.result.get("_last_resume_kind") == "approval"
+            )
             existing_result = {
                 k: v
                 for k, v in (run.result.items() if isinstance(run.result, dict) else ())
-                if k not in {"pending_approval", "resume_messages"}
+                if k not in {"pending_approval", "resume_messages", "_last_resume_kind"}
             }
             if prior_turns:
                 now_iso = datetime.now(UTC).isoformat()
                 merged_turns: list[dict[str, Any]] = list(prior_turns)
-                for reply in extra_user_messages or []:
-                    if reply:
-                        merged_turns.append(
-                            {"role": "user", "content": reply, "at": now_iso}
-                        )
+                if not resumed_from_approval:
+                    for reply in extra_user_messages or []:
+                        if reply:
+                            merged_turns.append(
+                                {"role": "user", "content": reply, "at": now_iso}
+                            )
                 merged_turns.append(
                     {"role": "assistant", "content": resp.content, "at": now_iso}
                 )
@@ -750,6 +829,8 @@ class ReActRunner:
         publish_event: EventSink,
         settle: Any,
         should_abort: Callable[[], Awaitable[bool]] | None,
+        fast_abort_check: Callable[[], bool | None] | None = None,
+        resume_base_index: int = 2,
     ) -> tuple[str, int, int] | tuple[None, int, int]:
         """执行一轮 tool_calls：分派、持久化、回填消息（R4 从 `run()` 抽出）。
 
@@ -847,7 +928,9 @@ class ReActRunner:
                     **existing_result,
                     "pending_approval": pending,
                     "resume_messages": _snapshot_resume_messages(
-                        checkpoint_msgs, self.max_context_chars
+                        checkpoint_msgs,
+                        self.max_context_chars,
+                        base_index=resume_base_index,
                     ),
                 }
                 await publish_event(
@@ -934,13 +1017,34 @@ class ReActRunner:
                 # asyncio loop，确保运行中的容器也能响应 Run 取消，而非仅在
                 # 下一轮 LLM 请求前取消。
                 set_abort_check = getattr(executor, "set_abort_check", None)
-                if callable(set_abort_check) and should_abort is not None:
+                if callable(set_abort_check) and (
+                    should_abort is not None or fast_abort_check is not None
+                ):
                     event_loop = asyncio.get_running_loop()
+                    last_db_probe = [0.0]
 
                     async def cancellation_probe() -> bool:
+                        assert should_abort is not None
                         return await should_abort()
 
-                    def abort_from_worker(loop=event_loop) -> bool:
+                    def abort_from_worker(
+                        loop=event_loop, probe_state=last_db_probe
+                    ) -> bool:
+                        if fast_abort_check is not None:
+                            fast = fast_abort_check()
+                            if fast is True:
+                                return True
+                            if fast is False:
+                                now_m = time.monotonic()
+                                # Redis 正常且未取消时，将 DB 兜底查降频至 2s 一次，
+                                # 消除 10 QPS/沙箱 的 PostgreSQL 轮询与跨线程 Session 压力。
+                                if should_abort is None or (
+                                    now_m - probe_state[0] < 2.0
+                                ):
+                                    return False
+                                probe_state[0] = now_m
+                        if should_abort is None:
+                            return False
                         try:
                             return bool(
                                 asyncio.run_coroutine_threadsafe(
@@ -1181,12 +1285,17 @@ class ReActRunner:
                     },
                 }
             )
+            tool_output_cap = (
+                min(16_000, max(4_000, self.max_context_chars // 2))
+                if self.max_context_chars > 0
+                else 0
+            )
             tool_messages.append(
                 {
                     "role": "tool",
                     "tool_call_id": call_id,
                     "name": tc.name,
-                    "content": json.dumps(output, ensure_ascii=False),
+                    "content": _cap_tool_output_for_llm(output, tool_output_cap),
                 }
             )
 

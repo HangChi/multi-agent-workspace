@@ -55,6 +55,7 @@ import time
 import types
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, BinaryIO, Literal, Self, cast
 
 import requests
@@ -1431,3 +1432,141 @@ class SandboxRun:
             except (APIError, DockerException) as exc:
                 logger.warning("清理网络 %s 失败：%s", self.network_name, exc)
             self._network = None
+
+
+def _parse_docker_timestamp(value: Any) -> datetime | None:
+    """解析 Docker API 返回的 RFC3339 纳秒时间戳或 Unix 秒数。"""
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(float(value), tz=UTC)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    # Python fromisoformat 仅接受最多 6 位微秒，裁掉纳秒尾数
+    if "." in raw:
+        head, _, rest = raw.partition(".")
+        tz_idx = max(rest.find("+"), rest.find("-"))
+        if tz_idx != -1:
+            frac, tz = rest[:tz_idx], rest[tz_idx:]
+            raw = f"{head}.{frac[:6]}{tz}"
+        else:
+            raw = f"{head}.{rest[:6]}"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+
+def reap_orphan_sandbox_resources(
+    client: Any | None = None,
+    *,
+    now: datetime | None = None,
+    ipam_lock_ttl_seconds: int = 60,
+    resource_ttl_seconds: int | None = None,
+) -> dict[str, int]:
+    """回收 Worker 崩溃/OOM 遗留的 `aw.managed=true` 沙箱容器、僵尸 IPAM 锁、网络与卷。
+
+    安全边界：
+    - 仅扫描带 `aw.managed=true` 标签的资源，绝不触碰非平台资源；
+    - `aw.role=ipam-lock` 超过 `ipam_lock_ttl_seconds`（默认 60s）强制清理，防止单次崩溃永久阻塞全集群沙箱；
+    - 普通沙箱/辅助容器、空网络与未挂载卷超过 `resource_ttl_seconds`（默认 `sbx_timeout_max + 300s`）清理。
+    """
+    summary = {"ipam_locks": 0, "containers": 0, "networks": 0, "volumes": 0}
+    owns_client = client is None
+    if owns_client:
+        try:
+            client = docker.from_env()
+        except DockerException as exc:
+            logger.warning("沙箱孤儿回收跳过：无法连接 Docker daemon：%s", exc)
+            return summary
+    assert client is not None
+
+    current = now or datetime.now(UTC)
+    ttl = (
+        resource_ttl_seconds
+        if resource_ttl_seconds is not None
+        else max(int(settings.sbx_timeout_max) + 300, 600)
+    )
+    label_filter = {"label": "aw.managed=true"}
+    try:
+        # 1) 清理僵尸 IPAM 锁容器与过期沙箱/辅助容器
+        try:
+            containers = client.containers.list(all=True, filters=label_filter)
+        except (APIError, DockerException) as exc:
+            logger.warning("列出受管沙箱容器失败：%s", exc)
+            containers = []
+        for container in containers:
+            attrs = getattr(container, "attrs", None) or {}
+            labels = (
+                getattr(container, "labels", None)
+                or (attrs.get("Config") or {}).get("Labels")
+                or {}
+            )
+            created_at = _parse_docker_timestamp(attrs.get("Created"))
+            if created_at is None:
+                continue
+            age = (current - created_at).total_seconds()
+            is_ipam_lock = (
+                labels.get("aw.role") == "ipam-lock"
+                or getattr(container, "name", "") == "aw-sandbox-ipam-lock-v1"
+            )
+            limit = ipam_lock_ttl_seconds if is_ipam_lock else ttl
+            if age < limit:
+                continue
+            try:
+                container.remove(force=True)
+                if is_ipam_lock:
+                    summary["ipam_locks"] += 1
+                else:
+                    summary["containers"] += 1
+            except (APIError, DockerException) as exc:
+                logger.warning(
+                    "回收孤儿容器 %s 失败：%s", getattr(container, "name", ""), exc
+                )
+
+        # 2) 清理无挂载容器且超时的受管网络
+        try:
+            networks = client.networks.list(filters=label_filter)
+        except (APIError, DockerException) as exc:
+            logger.warning("列出受管沙箱网络失败：%s", exc)
+            networks = []
+        for network in networks:
+            attrs = getattr(network, "attrs", None) or {}
+            if attrs.get("Containers"):
+                continue
+            created_at = _parse_docker_timestamp(attrs.get("Created"))
+            if created_at is None or (current - created_at).total_seconds() < ttl:
+                continue
+            try:
+                network.remove()
+                summary["networks"] += 1
+            except (APIError, DockerException) as exc:
+                logger.warning(
+                    "回收孤儿网络 %s 失败：%s", getattr(network, "name", ""), exc
+                )
+
+        # 3) 清理超时的受管卷（Docker 会自动拒绝删除仍在挂载中的卷）
+        try:
+            volumes = client.volumes.list(filters=label_filter)
+        except (APIError, DockerException) as exc:
+            logger.warning("列出受管沙箱卷失败：%s", exc)
+            volumes = []
+        for volume in volumes:
+            attrs = getattr(volume, "attrs", None) or {}
+            created_at = _parse_docker_timestamp(attrs.get("CreatedAt"))
+            if created_at is None or (current - created_at).total_seconds() < ttl:
+                continue
+            try:
+                volume.remove(force=False)
+                summary["volumes"] += 1
+            except (APIError, DockerException) as exc:
+                logger.warning(
+                    "回收孤儿卷 %s 失败：%s", getattr(volume, "name", ""), exc
+                )
+    finally:
+        if owns_client and client is not None:
+            with contextlib.suppress(Exception):
+                client.close()
+    return summary

@@ -69,6 +69,9 @@ class AgentTemplate(Base):
         Integer, nullable=False, default=1800, server_default="1800"
     )
     tools: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    approval_tools: Mapped[list] = mapped_column(
+        JSON, nullable=False, default=list, server_default="[]"
+    )
     cost_limit_cents: Mapped[int] = mapped_column(
         Integer, nullable=False, default=10000, server_default="10000"
     )

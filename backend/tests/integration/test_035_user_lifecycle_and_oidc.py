@@ -466,3 +466,27 @@ async def test_configurable_oidc_sso_flow_pkce_state_binding_and_guards(
     assert cb_new.status_code == 200
     assert cb_new.json()["user"]["email"] == "newcomer@test.com"
     assert cb_new.json()["user"]["role"] == "member"
+
+    # 回归：未携带 email_verified=True 时拒绝自动绑定已有本地账号（防未验证邮箱劫持）
+    unverified_local = await _make_user(
+        db_session, role="member", email="unverified-target@test.com"
+    )
+    authz4 = (
+        await client.get(
+            "/api/v1/auth/sso/authorize?redirect_uri=http://localhost:5173/login"
+        )
+    ).json()
+
+    async def _unverified_exchange(*, code: str, code_verifier: str, redirect_uri: str):
+        return {
+            "iss": "https://idp.example.internal",
+            "sub": "attacker-sub-404",
+            "email": unverified_local.email,
+        }
+
+    monkeypatch.setattr(oidc_service, "_exchange_code_for_claims", _unverified_exchange)
+    cb_unverified = await client.post(
+        "/api/v1/auth/sso/callback",
+        json={"code": "code-4", "state": authz4["state"]},
+    )
+    assert cb_unverified.status_code == 403

@@ -84,15 +84,31 @@ FORBIDDEN_STDIO_ENV_KEYS = frozenset(
         "INVITE_CODE",
         "LLM_API_KEY",
         "SENTRY_DSN",
+        "FRONTEND_SENTRY_DSN",
         "METRICS_TOKEN",
+        "OIDC_CLIENT_SECRET",
+        "SMTP_PASSWORD",
+        "SMS_API_SECRET",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
     }
+)
+
+_FORBIDDEN_STDIO_ENV_PREFIXES = (
+    "POSTGRES_",
+    "MINIO_ROOT_",
+    "OIDC_",
+    "SMTP_",
+    "SMS_",
+    "CELERY_",
+    "AWS_",
 )
 
 
 def is_forbidden_env_key(key: str) -> bool:
     upper = key.strip().upper()
     return upper in FORBIDDEN_STDIO_ENV_KEYS or upper.startswith(
-        ("POSTGRES_", "MINIO_ROOT_")
+        _FORBIDDEN_STDIO_ENV_PREFIXES
     )
 
 

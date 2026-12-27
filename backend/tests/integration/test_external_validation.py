@@ -182,3 +182,81 @@ async def test_complete_discovery_creates_versions_and_digest_tracks_drift(
     assert first.definition_digest != second.definition_digest
     assert len(versions) == 2
     assert {version.availability for version in versions} == {"stale", "valid"}
+
+
+@pytest.mark.asyncio
+async def test_schema_drift_can_be_approved_and_revalidated_without_deadlock(
+    db_session, make_user, monkeypatch
+):
+    """回归：MCP schema 漂移产生 partial 后，审核员可批准新版本且再次校验不再死锁，且传入 connect_addresses。"""
+    from app.services import external_validation_service, marketplace_service
+
+    admin, _ = await make_user(role="admin")
+    _patch_endpoint(monkeypatch)
+    server = await _server(db_session, admin.id)
+
+    seen_connect_addrs: list[tuple[str, ...] | None] = []
+
+    def _factory(_endpoint, **kwargs):
+        seen_connect_addrs.append(kwargs.get("connect_addresses"))
+        return FakeClient(tools=current_tools)
+
+    current_tools = [
+        MCPTool("search", "Search v1", {"type": "object", "properties": {}})
+    ]
+    v1_rec = await external_validation_service.validate_server(
+        db_session,
+        server=server,
+        requested_by=admin.id,
+        client_factory=_factory,
+    )
+    assert v1_rec.status == "passed"
+    assert seen_connect_addrs[-1] == ("8.8.8.8",)
+
+    # 触发 schema 漂移
+    current_tools = [
+        MCPTool(
+            "search",
+            "Search v2",
+            {"type": "object", "properties": {"q": {"type": "string"}}},
+        )
+    ]
+    drift_rec = await external_validation_service.validate_server(
+        db_session,
+        server=server,
+        requested_by=admin.id,
+        client_factory=_factory,
+    )
+    assert drift_rec.status == "partial"
+    assert server.current_validation_status == "partial"
+
+    new_version = (
+        await db_session.execute(
+            select(ExternalToolVersion).where(
+                ExternalToolVersion.server_id == server.id,
+                ExternalToolVersion.availability == "valid",
+            )
+        )
+    ).scalar_one()
+
+    # 审核员批准漂移后的有效版本：不能因 partial 而永久 409 死锁
+    approved = await marketplace_service.approve_listing(
+        db_session,
+        server_id=server.id,
+        tool_version_id=new_version.id,
+        reviewer_id=admin.id,
+        reason="确认漂移后新版本安全可用",
+    )
+    assert approved["status"] == "published"
+    await db_session.commit()
+    await db_session.refresh(server)
+    assert server.current_validation_status == "passed"
+
+    # 再次对同一套工具执行校验：基线已推进为新 digest，必须 passed 而非继续 partial
+    third_rec = await external_validation_service.validate_server(
+        db_session,
+        server=server,
+        requested_by=admin.id,
+        client_factory=_factory,
+    )
+    assert third_rec.status == "passed"

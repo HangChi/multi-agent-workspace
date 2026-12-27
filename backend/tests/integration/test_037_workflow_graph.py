@@ -582,3 +582,33 @@ async def test_graph_llm_judge_condition_books_cost_on_parent(
     assert parent.cost_cents == 3
     assert parent.cost_micros == 3_000_000
     assert parent.result["answer"] == "已补充 GDPR 跨境合规审查清单"
+
+
+async def test_graph_group_blocks_removing_referenced_member(client, make_headers):
+    """回归：图编排组移除仍被 graph_spec 引用的成员时必须返回 409，防止留下悬空图节点。"""
+    headers = await make_headers(role="member")
+    ag1 = await _create_agent(client, headers, "g-ref-1")
+    ag2 = await _create_agent(client, headers, "g-ref-2")
+    grp = await client.post(
+        "/api/v1/groups",
+        headers=headers,
+        json={
+            "name": "graph-ref-guard",
+            "routing_strategy": "graph",
+            "graph_spec": {
+                "entry_node_ids": ["n1"],
+                "nodes": [
+                    {"id": "n1", "agent_id": ag1["id"], "label": "N1"},
+                    {"id": "n2", "agent_id": ag2["id"], "label": "N2"},
+                ],
+                "edges": [{"source": "n1", "target": "n2"}],
+            },
+        },
+    )
+    assert grp.status_code == 201
+    group_id = grp.json()["id"]
+
+    blocked = await client.delete(
+        f"/api/v1/groups/{group_id}/members/{ag2['id']}", headers=headers
+    )
+    assert blocked.status_code == 409

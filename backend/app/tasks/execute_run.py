@@ -14,6 +14,7 @@
 import asyncio
 import base64
 import os
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -187,6 +188,7 @@ def _build_runner(
             max_steps=agent.max_steps,
             timeout_seconds=agent.max_run_seconds,
             cost_limit_cents=agent.cost_limit_cents,
+            temperature=agent.temperature,
             system_prompt=agent.system_prompt,
             on_sandbox_result=on_sandbox_result,
             on_external_started=on_external_started,
@@ -1283,7 +1285,17 @@ async def _execute(
                 db, run_id=run.id, owner_id=run.owner_id, agent_id=agent.id
             )
 
+    last_ext_db_probe = [0.0]
+
     async def external_abort_check() -> bool:
+        fast = run_events.is_run_cancelled_fast(run.id)
+        if fast is True:
+            return True
+        if fast is False:
+            now_m = time.monotonic()
+            if now_m - last_ext_db_probe[0] < 2.0:
+                return False
+            last_ext_db_probe[0] = now_m
         return await _is_cancelled(db, run.id)
 
     external_executors = await build_external_executors(
@@ -1519,6 +1531,7 @@ async def _execute(
             set_cost=set_cost,
             extra_user_messages=extra_messages,
             should_abort=check_cancelled,
+            fast_abort_check=lambda: run_events.is_run_cancelled_fast(run.id),
             initial_seq=last_seq,
         )
         # 不做整批补写：每个 step 都已在 save_step 里当场落库并提交（见那里

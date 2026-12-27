@@ -150,3 +150,14 @@ def prune_schedule_history_task() -> int:
     if removed:
         logger.info("prune_schedule_history_done", removed=removed)
     return removed
+
+
+@celery_app.task(name="app.tasks.maintenance.reap_orphan_sandbox_resources")
+def reap_orphan_sandbox_resources_task() -> dict[str, int]:
+    """周期回收 Worker 崩溃遗留的沙箱容器、僵尸 IPAM 锁、网络与卷。"""
+    from app.executors.sandbox_client import reap_orphan_sandbox_resources
+
+    summary = reap_orphan_sandbox_resources()
+    if any(summary.values()):
+        logger.info("reap_orphan_sandbox_resources_done", **summary)
+    return summary

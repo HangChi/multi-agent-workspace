@@ -45,6 +45,10 @@ celery_app.conf.beat_schedule = {
         "task": "app.tasks.maintenance.reap_stale_runs",
         "schedule": crontab(minute="*/5"),
     },
+    "reap-orphan-sandbox-resources": {
+        "task": "app.tasks.maintenance.reap_orphan_sandbox_resources",
+        "schedule": crontab(minute="*/5"),
+    },
     "purge-expired-sandbox-data": {
         "task": "app.tasks.maintenance.purge_expired_sandbox_data",
         "schedule": crontab(hour=3, minute=0),

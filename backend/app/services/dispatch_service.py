@@ -88,7 +88,7 @@ async def _last_dispatcher_id(db: AsyncSession, request_id: str) -> str | None:
             RequestDispatch.request_id == request_id,
             RequestDispatch.action.in_(("dispatch", "reassign")),
         )
-        .order_by(RequestDispatch.created_at.desc())
+        .order_by(RequestDispatch.seq.desc())
         .limit(1)
     )
     return (await db.execute(stmt)).scalars().first()

@@ -36,6 +36,7 @@ SNAPSHOT_FIELDS = (
     "max_steps",
     "max_run_seconds",
     "tools",
+    "approval_tools",
     "cost_limit_cents",
     "egress_mode",
 )
@@ -82,6 +83,7 @@ async def create_template(
         max_steps=payload.max_steps,
         max_run_seconds=payload.max_run_seconds,
         tools=list(payload.tools),
+        approval_tools=list(payload.approval_tools),
         cost_limit_cents=payload.cost_limit_cents,
         egress_mode=payload.egress_mode,
     )
@@ -244,9 +246,13 @@ async def save_as_template(
     if existing is not None:
         raise AppError("CONFLICT", "同名模板已存在")
     snapshot = {field: getattr(agent, field) for field in SNAPSHOT_FIELDS}
-    # tools 是可变 list，拷贝一份，避免模板与 Agent 共享同一个列表对象
+    # tools / approval_tools 是可变 list，拷贝一份，避免模板与 Agent 共享同一个列表对象
     if snapshot.get("tools") is not None:
         snapshot["tools"] = list(snapshot["tools"])
+    if snapshot.get("approval_tools") is not None:
+        snapshot["approval_tools"] = list(snapshot["approval_tools"])
+    else:
+        snapshot["approval_tools"] = []
     # description 来自参数而非快照：模板的「适用场景」与 Agent 的「一句话说明」
     # 是两件事，用户另存时通常要重写。
     snapshot.pop("description", None)
@@ -283,11 +289,12 @@ def instantiate(
     「最终工具集」= payload 的 tools（用户显式选过）否则模板的 tools。
     两边都可能带失效项：模板的可能过期，用户的可能来自一个旧的工具目录缓存。
     """
-    values = {field: getattr(template, field) for field in SNAPSHOT_FIELDS}
+    values = {field: getattr(template, field, None) for field in SNAPSHOT_FIELDS}
 
     # null 一律当「没填」：见上方 docstring 的 None 语义说明。
     overrides = {k: v for k, v in (payload or {}).items() if v is not None}
     overrides.pop("tools", None)
+    overrides.pop("approval_tools", None)
     values.update(overrides)
 
     effective_tools = (payload or {}).get("tools")
@@ -297,6 +304,17 @@ def instantiate(
     kept = list(dict.fromkeys(t for t in effective_tools if t in enabled))
     filtered = [t for t in effective_tools if t not in enabled]
     values["tools"] = kept
+
+    effective_approval = (payload or {}).get("approval_tools")
+    if effective_approval is None:
+        effective_approval = values.get("approval_tools") or []
+    values["approval_tools"] = list(
+        dict.fromkeys(
+            t
+            for t in effective_approval
+            if isinstance(t, str) and (t in enabled or t.startswith("mcp_"))
+        )
+    )
 
     draft = Agent(**values)
     return draft, filtered
@@ -313,10 +331,14 @@ def clone_agent(source, *, owner_id: str, used_names: set[str]) -> Agent:
 
     不提交。
     """
-    values = {field: getattr(source, field) for field in SNAPSHOT_FIELDS}
+    values = {field: getattr(source, field, None) for field in SNAPSHOT_FIELDS}
     tools = values.get("tools")
     if tools is not None:
         values["tools"] = list(tools)
+    approval_tools = values.get("approval_tools")
+    values["approval_tools"] = (
+        list(approval_tools) if approval_tools is not None else []
+    )
     values["owner_id"] = owner_id
     values["status"] = "active"  # 归档源的克隆体仍是活跃态（FR-014）
     values["name"] = _derive_clone_name(source.name, used_names)
@@ -539,6 +561,7 @@ async def duplicate_template(
         max_steps=source.max_steps,
         max_run_seconds=source.max_run_seconds,
         tools=list(source.tools or []),
+        approval_tools=list(getattr(source, "approval_tools", None) or []),
         cost_limit_cents=source.cost_limit_cents,
         egress_mode=source.egress_mode,
     )

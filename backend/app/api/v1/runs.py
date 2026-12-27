@@ -440,7 +440,7 @@ async def cancel_run(run_id: ResourceId, _m: MemberUser, user: CurrentUser, db: 
 async def _restore_orchestration_parent_on_retry(
     db: AsyncSession, run: Run
 ) -> list[str]:
-    """子阶段手动重试时复位编排父 Run 及因级联取消的后续阶段（E-03），返回被复位的下游阶段 ID。"""
+    """子阶段手动重试时复位编排父 Run 及因级联取消的后续阶段（E-03），返回被复位的阶段 ID。"""
     if not run.parent_run_id:
         return []
     parent = await db.get(Run, run.parent_run_id)
@@ -495,6 +495,42 @@ async def _restore_orchestration_parent_on_retry(
             transition(stage, RunStatus.QUEUED)
             stage.clear_execution()
             restored_ids.append(stage.id)
+    elif run.strategy == "graph":
+        # Graph 节点重试：恢复父 Run 为 running，保留 graph_spec 与 pending_joins，
+        # 并将因本次失败被级联取消的并发兄弟节点同步恢复入队。
+        parent.status = "running"
+        parent.error = None
+        parent.finished_at = None
+        parent_state = dict(parent.result) if isinstance(parent.result, dict) else {}
+        cascade_ids = [
+            str(cid)
+            for cid in (parent_state.get("cascade_cancelled_ids") or [])
+            if str(cid) != run.id
+        ]
+        parent.result = {
+            "strategy": "graph",
+            "graph_spec": parent_state.get("graph_spec"),
+            "pending_joins": parent_state.get("pending_joins") or {},
+        }
+        if cascade_ids:
+            cancelled_siblings = (
+                (
+                    await db.execute(
+                        select(Run).where(
+                            Run.parent_run_id == run.parent_run_id,
+                            Run.id.in_(cascade_ids),
+                            Run.status == "cancelled",
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for sibling in cancelled_siblings:
+                sibling.bump_attempt()
+                transition(sibling, RunStatus.QUEUED)
+                sibling.clear_execution()
+                restored_ids.append(sibling.id)
     else:
         parent.status = "running"
         parent.error = None
@@ -528,6 +564,7 @@ async def retry_run(run_id: ResourceId, _m: MemberUser, user: CurrentUser, db: D
     if request is not None and request.status in {"failed", "cancelled"}:
         request.status = "running"
     restored_downstream = await _restore_orchestration_parent_on_retry(db, run)
+    restored_enqueue = restored_downstream if run.strategy == "graph" else []
 
     await write_audit(
         db,
@@ -539,13 +576,15 @@ async def retry_run(run_id: ResourceId, _m: MemberUser, user: CurrentUser, db: D
     )
     await db.commit()
     try:
+        run_events.clear_run_cancelled(run.id)
         run_events.status_change(run.id, "queued")
         for downstream_id in restored_downstream:
+            run_events.clear_run_cancelled(downstream_id)
             run_events.status_change(downstream_id, "queued")
     except Exception as exc:  # noqa: BLE001 - Redis 实时通知异常不阻断入队
         logger.warning("retry_event_publish_failed: %s", exc)
     # 重新入队（FR-017）：failed → queued 后必须让 Worker 再次消费
-    _enqueue([run.id])
+    _enqueue([run.id, *restored_enqueue])
     return {"status": "queued"}
 
 
@@ -558,6 +597,7 @@ def prepare_approval_decision(
         raise _conflict("该运行没有待审批的工具调用")
     tool = str(pending["tool"])
     new_result = {k: v for k, v in (result or {}).items() if k != "pending_approval"}
+    new_result["_last_resume_kind"] = "approval"
     suffix = f"（审批备注：{note.strip()}）" if note and note.strip() else ""
     if decision == "approve":
         approved = [str(t) for t in new_result.get("approved_tools") or []]

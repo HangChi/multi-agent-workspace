@@ -11,7 +11,7 @@ from sqlalchemy.orm import selectinload
 
 from app.api.errors import AppError
 from app.api.messages import raise_for_missing
-from app.executors.mcp_security import validate_endpoint
+from app.executors.mcp_security import validate_endpoint_async
 from app.models.external_tool import ExternalToolServer, ExternalToolVersion
 from app.models.external_validation import ServerValidation
 from app.schemas.external_tool import ExternalServerCreate, ExternalServerUpdate
@@ -122,7 +122,7 @@ async def create_server(
         )
     else:
         try:
-            normalized = validate_endpoint(payload.endpoint_url or "").url
+            normalized = (await validate_endpoint_async(payload.endpoint_url or "")).url
         except ValueError as exc:
             raise AppError("INVALID_INPUT", str(exc)) from exc
     existing = await db.scalar(
@@ -301,7 +301,7 @@ async def update_server(
     changes = payload.model_dump(exclude_unset=True)
     if changes.get("endpoint_url"):
         try:
-            endpoint = validate_endpoint(changes["endpoint_url"])
+            endpoint = await validate_endpoint_async(changes["endpoint_url"])
         except ValueError as exc:
             raise AppError("INVALID_INPUT", str(exc)) from exc
         duplicate = await db.scalar(

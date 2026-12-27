@@ -25,7 +25,9 @@ logger = structlog.get_logger(__name__)
 
 _run_event_prefix = "run:"
 _run_live_prefix = "run:live:"
+_run_cancel_prefix = "run:cancel:"
 _LIVE_TTL_SECONDS = 600
+_CANCEL_TTL_SECONDS = 86_400
 _LIVE_STREAM_MAX_CHARS = 24576
 
 _client: redis.Redis | None = None
@@ -39,6 +41,35 @@ def channel_for_run(run_id: str) -> str:
 def live_key_for_run(run_id: str) -> str:
     """短期实时快照 Hash：供中途打开运行详情页或重连后的客户端立即补齐当前流式缓冲。"""
     return f"{_run_live_prefix}{run_id}"
+
+
+def cancel_key_for_run(run_id: str) -> str:
+    """取消标记 Key：供沙箱/外部工具 100ms 看门狗走 Redis 快路径，避免高频轮询 DB。"""
+    return f"{_run_cancel_prefix}{run_id}"
+
+
+def mark_run_cancelled(run_id: str, ttl_seconds: int = _CANCEL_TTL_SECONDS) -> None:
+    """写入短期取消标记；Redis 不可用时降级静默（DB 仍是最终事实源）。"""
+    try:
+        _redis_client().set(cancel_key_for_run(run_id), "1", ex=ttl_seconds)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("redis_cancel_mark_failed", run_id=run_id[:8], error=str(exc))
+
+
+def clear_run_cancelled(run_id: str) -> None:
+    """重试已取消 Run 时清除 Redis 取消标记，防止新执行误触发旧取消信号。"""
+    try:
+        _redis_client().delete(cancel_key_for_run(run_id))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("redis_cancel_clear_failed", run_id=run_id[:8], error=str(exc))
+
+
+def is_run_cancelled_fast(run_id: str) -> bool | None:
+    """线程安全的 Redis 取消快查：返回 True/False；Redis 异常时返回 None 交由 DB 兜底。"""
+    try:
+        return bool(_redis_client().exists(cancel_key_for_run(run_id)))
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _redis_client() -> redis.Redis:
@@ -119,6 +150,7 @@ def run_retrying(
 
 
 def run_cancelled(run_id: str) -> None:
+    mark_run_cancelled(run_id)
     _publish(run_id, {"type": "run_cancelled"})
 
 

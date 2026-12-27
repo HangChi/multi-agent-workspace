@@ -192,6 +192,7 @@ async def create_agent_from_template(
             max_steps=draft.max_steps,
             max_run_seconds=draft.max_run_seconds,
             tools=draft.tools,
+            approval_tools=list(draft.approval_tools or []),
             cost_limit_cents=draft.cost_limit_cents,
             egress_mode=draft.egress_mode,
         ),
@@ -247,6 +248,12 @@ async def clone_agent(
     stale = [t for t in (clone.tools or []) if t not in enabled]
     if stale:
         clone.tools = [t for t in clone.tools if t in enabled]
+    if clone.approval_tools:
+        clone.approval_tools = [
+            t
+            for t in clone.approval_tools
+            if t in enabled or (isinstance(t, str) and t.startswith("mcp_"))
+        ]
     clone.source_agent_id = source.id
 
     agent = await agent_service.create_agent(
