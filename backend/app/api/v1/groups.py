@@ -42,6 +42,8 @@ def _to_with_members(group: AgentGroup, members: list[GroupMember]) -> GroupWith
                 agent_id=m.agent_id,
                 name=m.agent.name if m.agent else m.agent_id,
                 position=m.position,
+                role_label=getattr(m, "role_label", None),
+                prompt_appendix=getattr(m, "prompt_appendix", None),
             )
         )
     return GroupWithMembers(**out.model_dump(), members=member_outs)
@@ -58,13 +60,22 @@ async def list_groups(
         default=False,
         description="返回全部命中项（忽略分页）。看板等需要完整目标集合的场景用。",
     ),
+    include_team: bool = Query(
+        default=False,
+        description="是否一并返回团队共享组（visibility=team）。",
+    ),
 ):
     """组列表（含成员展开）。
 
     `total` 为过滤后的全量条数，前端据此算总页数。
     """
     groups, total = await group_service.list_groups(
-        db, user_id=user.id, page=page, page_size=page_size, fetch_all=all
+        db,
+        user_id=user.id,
+        include_team=include_team,
+        page=page,
+        page_size=page_size,
+        fetch_all=all,
     )
     items = [_to_with_members(g, list(g.members)) for g in groups]
     return {"items": items, "total": total}
@@ -164,7 +175,9 @@ async def get_group(
     db: DB,
 ):
     """组详情（含成员展开）。"""
-    group = await group_service.get_group(db, group_id=group_id, user_id=user.id)
+    group = await group_service.get_group(
+        db, group_id=group_id, user_id=user.id, allow_team_read=True
+    )
     return _to_with_members(group, list(group.members))
 
 
@@ -187,6 +200,8 @@ async def add_member(
         user_id=user.id,
         agent_id=payload.agent_id,
         position=payload.position,
+        role_label=payload.role_label,
+        prompt_appendix=payload.prompt_appendix,
     )
     # 预取 Agent 名（避免 async 懒加载 MissingGreenlet）
     agent = (

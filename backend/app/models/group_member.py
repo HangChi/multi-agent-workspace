@@ -8,6 +8,8 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    String,
+    Text,
     UniqueConstraint,
     Uuid,
     func,
@@ -33,6 +35,9 @@ class GroupMember(Base):
     group_id: Mapped[str] = mapped_column(ForeignKey("agent_groups.id"), nullable=False)
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"), nullable=False)
     position: Mapped[int] = mapped_column(Integer, nullable=False)
+    # P2：组内角色标识（如 supervisor / worker / reducer）与节点级提示词追加覆写
+    role_label: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    prompt_appendix: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

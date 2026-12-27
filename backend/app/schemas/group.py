@@ -8,7 +8,7 @@
 
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -16,7 +16,7 @@ from app.schemas.workflow_graph import WorkflowGraphSpec
 
 
 class RoutingStrategy(str, Enum):
-    """路由策略：direct / fan_out / pipeline / router / map_reduce / graph。"""
+    """路由策略：direct / fan_out / pipeline / router / map_reduce / graph / supervisor。"""
 
     DIRECT = "direct"
     FAN_OUT = "fan_out"
@@ -24,6 +24,7 @@ class RoutingStrategy(str, Enum):
     ROUTER = "router"
     MAP_REDUCE = "map_reduce"
     GRAPH = "graph"
+    SUPERVISOR = "supervisor"
 
 
 class GroupCreate(BaseModel):
@@ -34,6 +35,8 @@ class GroupCreate(BaseModel):
     routing_strategy: RoutingStrategy = RoutingStrategy.FAN_OUT
     member_agent_ids: list[str] | None = Field(default=None, max_length=50)
     graph_spec: WorkflowGraphSpec | None = None
+    max_total_cost_cents: int | None = Field(default=None, ge=1)
+    visibility: Literal["private", "team"] = "private"
 
 
 class GroupTopologyUpdate(BaseModel):
@@ -52,6 +55,8 @@ class GroupUpdate(BaseModel):
     description: str | None = None
     routing_strategy: RoutingStrategy | None = None
     graph_spec: WorkflowGraphSpec | None = None
+    max_total_cost_cents: int | None = Field(default=None, ge=1)
+    visibility: Literal["private", "team"] | None = None
 
 
 class GroupMemberAdd(BaseModel):
@@ -59,6 +64,8 @@ class GroupMemberAdd(BaseModel):
 
     agent_id: str = Field(min_length=1)
     position: int = Field(ge=1)
+    role_label: str | None = Field(default=None, max_length=64)
+    prompt_appendix: str | None = Field(default=None, max_length=2000)
 
 
 class GroupMemberReorder(BaseModel):
@@ -78,6 +85,8 @@ class GroupMemberOut(BaseModel):
     agent_id: str
     name: str
     position: int
+    role_label: str | None = None
+    prompt_appendix: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -91,6 +100,8 @@ class GroupOut(BaseModel):
     description: str | None = None
     routing_strategy: str
     graph_spec: dict[str, Any] | None = None
+    max_total_cost_cents: int | None = None
+    visibility: str = "private"
     status: str
     created_at: datetime
     updated_at: datetime

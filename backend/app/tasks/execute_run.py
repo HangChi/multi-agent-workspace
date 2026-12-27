@@ -28,11 +28,28 @@ from app.core.audit import write_audit
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.executors.catalog import CATALOG
+from app.executors.delegate_tool import (
+    DELEGATE_SPECIALIST_TOOL,
+    DelegateSpecialistExecutor,
+    build_supervisor_system_appendix,
+    resolve_supervisor_and_specialists,
+)
 from app.executors.knowledge import (
     PROJECT_KNOWLEDGE_TOOL_NAME,
     ProjectKnowledgeSearchExecutor,
 )
 from app.executors.llm import LiteLLMClient, LLMClientError
+from app.executors.memory_tools import (
+    BLACKBOARD_READ_TOOL,
+    BLACKBOARD_WRITE_TOOL,
+    MEMORY_SAVE_TOOL,
+    MEMORY_SEARCH_TOOL,
+    RUNTIME_MEMORY_TOOL_NAMES,
+    BlackboardReadExecutor,
+    BlackboardWriteExecutor,
+    MemorySaveExecutor,
+    MemorySearchExecutor,
+)
 from app.executors.sandbox import build_executors
 from app.executors.sandbox_client import INPUT_DIR, UPSTREAM_DIR, InputFile
 from app.models.agent import Agent
@@ -46,6 +63,7 @@ from app.models.user import new_uuid
 from app.orchestrator.graph_engine import (
     advance_graph,
     build_graph_upstream_context,
+    extract_structured_json,
 )
 from app.orchestrator.retry_policy import (
     backoff_seconds,
@@ -63,6 +81,7 @@ from app.orchestrator.state_machine import RunStatus, transition
 from app.services import (
     artifact_service,
     llm_provider_service,
+    memory_service,
     project_context_service,
 )
 from app.services.artifact_service import (
@@ -1182,7 +1201,11 @@ async def _authorize_tool_now(
     只查标量列（`Agent.tools` / `Tool.name`）而不是拿 ORM 对象：Worker 用的是
     长驻会话，改配置的人在别的连接上提交，ORM 身份映射里的旧对象看不见变化。
     """
-    if name == PROJECT_KNOWLEDGE_TOOL_NAME:
+    if (
+        name == PROJECT_KNOWLEDGE_TOOL_NAME
+        or name == DELEGATE_SPECIALIST_TOOL
+        or name in RUNTIME_MEMORY_TOOL_NAMES
+    ):
         return True
     if name in external_executors:
         return True
@@ -1230,7 +1253,13 @@ async def _execute(
     # - fan_out：占位完成（子 Run 各自并发执行）
     # - pipeline：父 Run 不入队（由最后一阶段收敛）；若被误入队则跳过不改状态
     routing: dict | None = None
-    is_active_exec = run.assignee_type != "group" or run.strategy == "router"
+    supervisor_group: Any | None = None
+    supervisor_specialists: list[Any] = []
+    role_prompt_appendix: str | None = None
+    is_active_exec = run.assignee_type != "group" or run.strategy in (
+        "router",
+        "supervisor",
+    )
     raw_attachments = list(getattr(request, "attachments", None) or [])
     loaded_attachments: list[LoadedAttachment] = []
     if raw_attachments and is_active_exec:
@@ -1305,6 +1334,48 @@ async def _execute(
                     run_id=_run_id_for_log(run),
                     agent_id=agent.id[:8],
                 )
+        elif run.strategy == "supervisor":
+            from sqlalchemy.orm import selectinload
+
+            from app.models.group import AgentGroup
+            from app.models.group_member import GroupMember
+
+            supervisor_group = (
+                (
+                    await db.execute(
+                        select(AgentGroup)
+                        .options(
+                            selectinload(AgentGroup.members).selectinload(
+                                GroupMember.agent
+                            )
+                        )
+                        .where(AgentGroup.id == run.assignee_id)
+                    )
+                )
+                .scalars()
+                .first()
+            )
+            resolved_sup = (
+                resolve_supervisor_and_specialists(supervisor_group)
+                if supervisor_group is not None
+                else None
+            )
+            if resolved_sup is None:
+                transition(run, RunStatus.RUNNING)
+                await _fail_run(
+                    db,
+                    run,
+                    "supervisor 组缺少足够的活跃成员（至少需要 1 主控 + 1 专家）",
+                    settle=False,
+                )
+                return
+            sup_spec, supervisor_specialists = resolved_sup
+            agent = sup_spec.agent
+            role_prompt_appendix = sup_spec.prompt_appendix
+            run_events.log_line(
+                run.id,
+                f"Supervisor 模式启动：主控「{agent.name}」，可委派 {len(supervisor_specialists)} 名专家",
+            )
         elif run.strategy in ("pipeline", "map_reduce", "graph"):
             logger.warning(
                 "orchestrated_parent_should_not_be_queued",
@@ -1382,15 +1453,65 @@ async def _execute(
         await db.flush()
         await db.commit()
 
-    # 加载项目上下文包（P1：指令前移进 system 提示词吃缓存 + 知识库目录与混合检索 + 主动检索工具）
+    # 加载项目上下文包 + 三层长期记忆 + 需求评论讨论（P1 + P2）
     query_hint = f"{request.title}\n{request.description or ''}"
     project_bundle = await project_context_service.load_project_context_bundle(
         db, getattr(request, "project_id", None), query=query_hint
     )
+    memory_bundle = await memory_service.load_memory_context_for_run(
+        db,
+        user_id=run.owner_id,
+        project_id=getattr(request, "project_id", None),
+        request_id=run.request_id,
+        query=query_hint,
+    )
+
+    # P2：图节点或组成员级提示词追加（无需克隆即可复用同一 Agent 承担不同职责）
+    if (
+        role_prompt_appendix is None
+        and run.parent_run_id
+        and run.graph_node_id
+        and callable(getattr(db, "get", None))
+    ):
+        parent_for_node = await db.get(Run, run.parent_run_id)
+        raw_gs = (
+            parent_for_node.result.get("graph_spec")
+            if parent_for_node is not None and isinstance(parent_for_node.result, dict)
+            else None
+        )
+        if isinstance(raw_gs, dict):
+            for node_dict in raw_gs.get("nodes") or []:
+                if (
+                    isinstance(node_dict, dict)
+                    and node_dict.get("id") == run.graph_node_id
+                    and node_dict.get("prompt_appendix")
+                ):
+                    role_prompt_appendix = str(node_dict["prompt_appendix"])
+                    break
+
+    system_appendices: list[str] = []
+    if project_bundle.system_instructions:
+        system_appendices.append(project_bundle.system_instructions)
+    if memory_bundle.user_memory_system_section:
+        system_appendices.append(memory_bundle.user_memory_system_section)
+    if role_prompt_appendix:
+        system_appendices.append(f"## 当前节点/角色专属指引\n{role_prompt_appendix}")
+    if supervisor_specialists:
+        system_appendices.append(
+            build_supervisor_system_appendix(supervisor_specialists)
+        )
+    output_schema = getattr(agent, "output_schema", None) if agent is not None else None
+    if isinstance(output_schema, dict) and output_schema:
+        import json as _json
+
+        system_appendices.append(
+            "## 结构化输出契约\n请确保你的最终答案包含严格符合以下 JSON Schema 的 JSON 对象（可直接输出 JSON 或放入 ```json``` 代码块）：\n"
+            f"```json\n{_json.dumps(output_schema, ensure_ascii=False)}\n```"
+        )
 
     runner_extra: dict[str, Any] = {}
-    if project_bundle.system_instructions:
-        runner_extra["system_prompt_appendix"] = project_bundle.system_instructions
+    if system_appendices:
+        runner_extra["system_prompt_appendix"] = "\n\n".join(system_appendices)
     if agent is not None:
         candidates = await llm_provider_service.resolve_llm_candidates(db, agent.model)
         if candidates:
@@ -1416,6 +1537,68 @@ async def _execute(
     if project_bundle.docs:
         runtime_extra_executors[PROJECT_KNOWLEDGE_TOOL_NAME] = (
             ProjectKnowledgeSearchExecutor(project_bundle.docs)
+        )
+
+    has_real_db = callable(getattr(db, "execute", None))
+    project_id_for_run = getattr(request, "project_id", None)
+    if has_real_db and (
+        memory_bundle.user_memory_system_section
+        or memory_bundle.project_memory_section
+        or project_id_for_run
+    ):
+        runtime_extra_executors[MEMORY_SEARCH_TOOL] = MemorySearchExecutor(
+            db, user_id=run.owner_id, project_id=project_id_for_run
+        )
+    if has_real_db and project_id_for_run:
+        runtime_extra_executors[MEMORY_SAVE_TOOL] = MemorySaveExecutor(
+            db,
+            user_id=run.owner_id,
+            project_id=project_id_for_run,
+            run_id=run.id,
+        )
+    root_run_id = run.parent_run_id or run.id
+    if has_real_db and (run.parent_run_id is not None or run.strategy == "supervisor"):
+        runtime_extra_executors[BLACKBOARD_READ_TOOL] = BlackboardReadExecutor(
+            db, root_run_id=root_run_id
+        )
+        runtime_extra_executors[BLACKBOARD_WRITE_TOOL] = BlackboardWriteExecutor(
+            db,
+            root_run_id=root_run_id,
+            run_id=run.id,
+            agent_name=getattr(agent, "name", "agent") if agent else "agent",
+        )
+    if supervisor_group is not None and supervisor_specialists:
+        shared_for_children = {
+            k: v
+            for k, v in runtime_extra_executors.items()
+            if k
+            in {
+                PROJECT_KNOWLEDGE_TOOL_NAME,
+                MEMORY_SEARCH_TOOL,
+                MEMORY_SAVE_TOOL,
+                BLACKBOARD_READ_TOOL,
+                BLACKBOARD_WRITE_TOOL,
+            }
+        }
+        shared_sys_for_children = "\n\n".join(
+            p
+            for p in (
+                project_bundle.system_instructions,
+                memory_bundle.user_memory_system_section,
+            )
+            if p
+        )
+        runtime_extra_executors[DELEGATE_SPECIALIST_TOOL] = DelegateSpecialistExecutor(
+            db=db,
+            parent_run=run,
+            request=request,
+            group=supervisor_group,
+            specialists=supervisor_specialists,
+            runner_builder=_build_runner,
+            shared_system_appendix=shared_sys_for_children,
+            shared_extra_executors=shared_for_children,
+            should_abort=lambda: _is_cancelled(db, run.id),
+            fast_abort_check=lambda: run_events.is_run_cancelled_fast(run.id),
         )
 
     runner = _build_runner(
@@ -1556,6 +1739,10 @@ async def _execute(
     extra_sections: list[str] = []
     if project_bundle.knowledge_section:
         extra_sections.append(project_bundle.knowledge_section)
+    if memory_bundle.project_memory_section:
+        extra_sections.append(memory_bundle.project_memory_section)
+    if memory_bundle.request_comments_section:
+        extra_sections.append(memory_bundle.request_comments_section)
     if dependency_summary:
         extra_sections.append(dependency_summary)
 
@@ -1632,10 +1819,30 @@ async def _execute(
         # 的注释——终态可见时历史必须已完整）。此处只需提交 run 自身的字段变更
         # （result / status / cost），`steps` 列表只是内存副本。
         await db.commit()
+        # P2：结构化输出契约解析（存入 result.structured_output 供 json_path 确定性路由复用）
+        if (
+            final_status == "completed"
+            and isinstance(output_schema, dict)
+            and output_schema
+            and isinstance(run.result, dict)
+        ):
+            parsed_structured = extract_structured_json(
+                str(run.result.get("answer") or "")
+            )
+            if parsed_structured is not None:
+                run.result = {**run.result, "structured_output": parsed_structured}
+                await db.commit()
         # router：把路由决策并入结果（前端/审计能看到是谁被选中、为什么）
         if routing:
             run.result = {**(run.result or {}), "routing": routing}
             await db.commit()
+        # P2：项目内主运行完成后自动沉淀情景记忆（不阻塞主流程）
+        if final_status == "completed" and run.parent_run_id is None:
+            saved_mem = await memory_service.record_episodic_memory_for_run(
+                db, run=run, request=request
+            )
+            if saved_mem is not None:
+                await db.commit()
         # FR-018：runner 可能以 cancelled 返回（外部取消），不发 completed 事件
         if final_status == "cancelled":
             run_events.run_cancelled(run.id)

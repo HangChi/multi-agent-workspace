@@ -140,11 +140,12 @@ async def validate_server(
                 )
                 if credential is None:
                     raise ValueError("credential unavailable")
-                if credential.key_version != "v1":
+                cipher = credential_cipher()
+                if not cipher.supports_version(credential.key_version):
                     raise ValueError("credential key version unavailable")
                 from app.core.secrets import EncryptedCredential
 
-                secret = credential_cipher().decrypt(
+                secret = cipher.decrypt(
                     EncryptedCredential(credential.ciphertext, credential.key_version)
                 )
                 value = f"Bearer {secret}" if credential.kind == "bearer" else secret

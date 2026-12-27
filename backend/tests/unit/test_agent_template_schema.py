@@ -29,6 +29,7 @@ SHARED_FIELDS = (
     "max_run_seconds",
     "tools",
     "approval_tools",
+    "output_schema",
     "cost_limit_cents",
     "egress_mode",
 )

@@ -9,7 +9,7 @@
 """
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -60,6 +60,9 @@ class AgentFromTemplateIn(BaseModel):
     cost_limit_cents: int = Field(default=10000, ge=1)
     egress_mode: Literal["default", "restricted"] = "default"
     approval_tools: list[str] = Field(default_factory=list, max_length=50)
+    output_schema: dict[str, Any] | None = None
+    # P2：实例化时替换模板中 {{var}} 占位符的变量值映射
+    variables: dict[str, str] | None = None
 
     @field_validator("approval_tools")
     @classmethod
@@ -81,6 +84,8 @@ class AgentTemplateCreate(BaseModel):
     cost_limit_cents: int = Field(default=10000, ge=1)
     egress_mode: Literal["default", "restricted"] = "default"
     approval_tools: list[str] = Field(default_factory=list, max_length=50)
+    output_schema: dict[str, Any] | None = None
+    variables_schema: dict[str, Any] | None = None
 
     @field_validator("approval_tools")
     @classmethod
@@ -107,6 +112,8 @@ class AgentTemplateUpdate(BaseModel):
     cost_limit_cents: int | None = Field(default=None, ge=1)
     egress_mode: Literal["default", "restricted"] | None = None
     approval_tools: list[str] | None = Field(default=None, max_length=50)
+    output_schema: dict[str, Any] | None = None
+    variables_schema: dict[str, Any] | None = None
     # 023：共享范围（只有所有者能改）
     visibility: Literal["private", "team"] | None = None
 
@@ -146,6 +153,8 @@ class AgentTemplateOut(BaseModel):
     max_run_seconds: int
     tools: list[str]
     approval_tools: list[str] = Field(default_factory=list)
+    output_schema: dict[str, Any] | None = None
+    variables_schema: dict[str, Any] | None = None
     cost_limit_cents: int
     egress_mode: str
     created_at: datetime
@@ -193,5 +202,7 @@ class AgentTemplateImportIn(BaseModel):
     max_run_seconds: int = 1800
     tools: list[str] = Field(default_factory=list)
     approval_tools: list[str] = Field(default_factory=list)
+    output_schema: dict[str, Any] | None = None
+    variables_schema: dict[str, Any] | None = None
     cost_limit_cents: int = 10000
     egress_mode: Literal["default", "restricted"] = "default"

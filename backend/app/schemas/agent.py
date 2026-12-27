@@ -53,6 +53,8 @@ class AgentCreate(BaseModel):
     egress_mode: Literal["default", "restricted"] = "default"
     # 033：调用前需人工审批的工具
     approval_tools: list[str] = Field(default_factory=list, max_length=50)
+    # P2：可选结构化输出 JSON Schema（供工作流 json_path 确定性路由与契约校验）
+    output_schema: dict[str, Any] | None = None
 
     @field_validator("approval_tools")
     @classmethod
@@ -79,6 +81,7 @@ class AgentUpdate(BaseModel):
     cost_limit_cents: int | None = Field(default=None, ge=1)
     egress_mode: Literal["default", "restricted"] | None = None
     approval_tools: list[str] | None = Field(default=None, max_length=50)
+    output_schema: dict[str, Any] | None = None
 
     @field_validator("approval_tools")
     @classmethod
@@ -109,6 +112,7 @@ class AgentOut(BaseModel):
     cost_limit_cents: int
     egress_mode: str
     approval_tools: list[str] = Field(default_factory=list)
+    output_schema: dict[str, Any] | None = None
     status: str
     # 005：来源追溯。手工创建两者都为 NULL；删模板/删源 Agent 后被置 NULL
     # （外键 ON DELETE SET NULL），因此**不能**据此判断模板是否还存在。

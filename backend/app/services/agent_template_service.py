@@ -11,6 +11,8 @@
 事务边界遵循 003 审计改造后的约定：service 只 `flush`，`commit` 在端点层。
 """
 
+import re
+
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,9 +39,41 @@ SNAPSHOT_FIELDS = (
     "max_run_seconds",
     "tools",
     "approval_tools",
+    "output_schema",
     "cost_limit_cents",
     "egress_mode",
 )
+
+_VAR_PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
+
+
+def render_template_variables(
+    text: str | None,
+    variables_schema: dict | None,
+    variables: dict[str, str] | None,
+) -> str | None:
+    """安全替换模板文本中的 `{{var}}` 占位符（不使用 eval / Python format 防属性遍历注入）。"""
+    if not text:
+        return text
+    resolved: dict[str, str] = {}
+    if isinstance(variables_schema, dict):
+        for var_name, spec in variables_schema.items():
+            if isinstance(spec, dict) and spec.get("default") is not None:
+                resolved[str(var_name)] = str(spec["default"])
+            elif isinstance(spec, (str, int, float)):
+                resolved[str(var_name)] = str(spec)
+    if isinstance(variables, dict):
+        for var_name, val in variables.items():
+            if val is not None:
+                resolved[str(var_name)] = str(val)
+    if not resolved:
+        return text
+
+    def _sub(match: re.Match[str]) -> str:
+        key = match.group(1)
+        return resolved.get(key, match.group(0))
+
+    return _VAR_PLACEHOLDER_RE.sub(_sub, text)
 
 
 def _is_builtin(template: AgentTemplate) -> bool:
@@ -84,6 +118,8 @@ async def create_template(
         max_run_seconds=payload.max_run_seconds,
         tools=list(payload.tools),
         approval_tools=list(payload.approval_tools),
+        output_schema=payload.output_schema,
+        variables_schema=payload.variables_schema,
         cost_limit_cents=payload.cost_limit_cents,
         egress_mode=payload.egress_mode,
     )
@@ -295,7 +331,17 @@ def instantiate(
     overrides = {k: v for k, v in (payload or {}).items() if v is not None}
     overrides.pop("tools", None)
     overrides.pop("approval_tools", None)
+    var_values = overrides.pop("variables", None)
     values.update(overrides)
+
+    vars_schema = getattr(template, "variables_schema", None)
+    if vars_schema or var_values:
+        values["system_prompt"] = render_template_variables(
+            values.get("system_prompt"), vars_schema, var_values
+        )
+        values["description"] = render_template_variables(
+            values.get("description"), vars_schema, var_values
+        )
 
     effective_tools = (payload or {}).get("tools")
     if effective_tools is None:
@@ -562,6 +608,8 @@ async def duplicate_template(
         max_run_seconds=source.max_run_seconds,
         tools=list(source.tools or []),
         approval_tools=list(getattr(source, "approval_tools", None) or []),
+        output_schema=getattr(source, "output_schema", None),
+        variables_schema=getattr(source, "variables_schema", None),
         cost_limit_cents=source.cost_limit_cents,
         egress_mode=source.egress_mode,
     )

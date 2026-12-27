@@ -41,7 +41,9 @@ PRESET_MODELS: tuple[str, ...] = (
 
 
 def _cipher() -> CredentialCipher:
-    return CredentialCipher(settings.mcp_credential_key)
+    return CredentialCipher.from_settings(
+        settings.mcp_credential_key, settings.mcp_credential_keyring
+    )
 
 
 def mask_api_key(raw: str) -> str:

@@ -34,6 +34,7 @@ from app.api.v1.groups import router as groups_router
 from app.api.v1.invite_requests import router as invite_requests_router
 from app.api.v1.llm_providers import router as llm_providers_router
 from app.api.v1.marketplace import router as marketplace_router
+from app.api.v1.memories import router as memories_router
 from app.api.v1.notification_channels import (
     router as notification_channels_router,
 )
@@ -117,6 +118,7 @@ def create_app() -> FastAPI:
     api_v1.include_router(dependencies_router)
     api_v1.include_router(schedules_router)
     api_v1.include_router(runs_router)
+    api_v1.include_router(memories_router)
     api_v1.include_router(stats_router)
     api_v1.include_router(tools_router)
     api_v1.include_router(users_router)

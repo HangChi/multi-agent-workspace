@@ -2,7 +2,18 @@
 
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, Enum, ForeignKey, String, Text, Uuid, func
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    Uuid,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base
@@ -13,6 +24,15 @@ class AgentGroup(Base):
     """Agent 组：有序成员 + 默认路由策略。"""
 
     __tablename__ = "agent_groups"
+    __table_args__ = (
+        CheckConstraint(
+            "visibility IN ('private', 'team')", name="ck_agent_groups_visibility"
+        ),
+        CheckConstraint(
+            "max_total_cost_cents IS NULL OR max_total_cost_cents >= 1",
+            name="ck_agent_groups_max_total_cost",
+        ),
+    )
 
     id: Mapped[str] = mapped_column(
         Uuid(as_uuid=False), primary_key=True, default=new_uuid
@@ -30,12 +50,18 @@ class AgentGroup(Base):
             "router",
             "map_reduce",
             "graph",
+            "supervisor",
             name="group_routing",
         ),
         nullable=False,
         default="fan_out",
     )
     graph_spec: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # P2：工作流组级总成本熔断上限（分）与团队共享可见性
+    max_total_cost_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    visibility: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="private", server_default="private"
+    )
     status: Mapped[str] = mapped_column(
         Enum("active", "archived", name="group_status"),
         nullable=False,

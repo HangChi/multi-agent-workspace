@@ -98,8 +98,10 @@ async def _load_group(
     group = (await db.execute(stmt)).scalars().first()
     if group is None:
         raise_for_missing("group")
-    if group.owner_id != user_id and (
-        allowed_owner_ids is None or group.owner_id not in allowed_owner_ids
+    if (
+        group.owner_id != user_id
+        and getattr(group, "visibility", "private") != "team"
+        and (allowed_owner_ids is None or group.owner_id not in allowed_owner_ids)
     ):
         raise_for_missing("group")
     if group.status != "active":
@@ -274,8 +276,8 @@ async def assign(
     runs: list[Run] = []
     parent_run_id: str | None = None
 
-    if strategy in ("direct", "router"):
-        # direct：目标本身；router：父 Run 自执行（运行时选成员）
+    if strategy in ("direct", "router", "supervisor"):
+        # direct：目标本身；router/supervisor：父 Run 自执行（运行时选成员或动态委派子专家）
         target = targets[0]
         run = _build_run(
             request,

@@ -14,7 +14,9 @@ _ALLOWED_HEADERS = {"authorization", "x-api-key"}
 
 
 def credential_cipher() -> CredentialCipher:
-    return CredentialCipher(settings.mcp_credential_key, key_version="v1")
+    return CredentialCipher.from_settings(
+        settings.mcp_credential_key, settings.mcp_credential_keyring
+    )
 
 
 def _validate_header(kind: str, header_name: str | None) -> str:
@@ -109,12 +111,13 @@ async def load_credential_value(
     )
     if credential is None:
         raise AppError("FORBIDDEN", "外部工具凭证不可用")
-    if credential.key_version != "v1":
+    cipher = credential_cipher()
+    if not cipher.supports_version(credential.key_version):
         raise AppError("INVALID_STATE", "外部工具凭证密钥版本不可用")
-    value = credential_cipher().decrypt(
-        __import__(
-            "app.core.secrets", fromlist=["EncryptedCredential"]
-        ).EncryptedCredential(
+    from app.core.secrets import EncryptedCredential
+
+    value = cipher.decrypt(
+        EncryptedCredential(
             ciphertext=credential.ciphertext, key_version=credential.key_version
         )
     )

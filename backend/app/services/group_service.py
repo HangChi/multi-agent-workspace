@@ -117,6 +117,8 @@ async def create_group(
         description=payload.description,
         routing_strategy=payload.routing_strategy.value,
         graph_spec=normalized_graph,
+        max_total_cost_cents=payload.max_total_cost_cents,
+        visibility=payload.visibility,
     )
     db.add(group)
     await db.flush()
@@ -130,12 +132,20 @@ async def create_group(
     return group
 
 
-async def get_group(db: AsyncSession, group_id: str, user_id: str) -> AgentGroup:
-    """取单个组（归属校验，预加载成员）。"""
+async def get_group(
+    db: AsyncSession,
+    group_id: str,
+    user_id: str,
+    *,
+    allow_team_read: bool = False,
+) -> AgentGroup:
+    """取单个组（归属校验，预加载成员；`allow_team_read=True` 允许读取团队共享组）。"""
     stmt = select(AgentGroup).options(_with_members()).where(AgentGroup.id == group_id)
     group = (await db.execute(stmt)).scalars().first()
     if group is None:
         raise_for_missing("group")
+    if allow_team_read and getattr(group, "visibility", "private") == "team":
+        return group
     _check_owner(group, user_id)
     return group
 
@@ -145,18 +155,26 @@ async def list_groups(
     *,
     user_id: str,
     include_archived: bool = False,
+    include_team: bool = False,
     page: int = 1,
     page_size: int = 20,
     fetch_all: bool = False,
 ) -> tuple[list[AgentGroup], int]:
-    """列表：仅自己的（默认 active），预加载成员，支持分页。
+    """列表：自己的 + 团队共享的（默认 active），预加载成员，支持分页。
 
     返回 `(当前页, 总数)`；total 是过滤后全量条数（不是当页长度）。
 
     `fetch_all=True` 供看板当拖拽目标用：必须拿全集，否则超过一页的组
     会从拖拽区静默消失。
     """
-    conditions = [AgentGroup.owner_id == user_id]
+    from sqlalchemy import or_
+
+    owner_cond = (
+        or_(AgentGroup.owner_id == user_id, AgentGroup.visibility == "team")
+        if include_team
+        else (AgentGroup.owner_id == user_id)
+    )
+    conditions = [owner_cond]
     if not include_archived:
         conditions.append(AgentGroup.status == "active")
 
@@ -210,7 +228,14 @@ async def update_group(
 
 
 async def add_member(
-    db: AsyncSession, *, group_id: str, user_id: str, agent_id: str, position: int
+    db: AsyncSession,
+    *,
+    group_id: str,
+    user_id: str,
+    agent_id: str,
+    position: int,
+    role_label: str | None = None,
+    prompt_appendix: str | None = None,
 ) -> GroupMember:
     """添加成员：agent 必须存在、归属当前用户、active 状态；position 不冲突。"""
     await get_group(db, group_id, user_id)
@@ -253,7 +278,17 @@ async def add_member(
     if pos_taken is not None:
         raise AppError("CONFLICT", "该位置已被占用")
 
-    member = GroupMember(group_id=group_id, agent_id=agent_id, position=position)
+    member = GroupMember(
+        group_id=group_id,
+        agent_id=agent_id,
+        position=position,
+        role_label=(role_label.strip() if role_label and role_label.strip() else None),
+        prompt_appendix=(
+            prompt_appendix.strip()
+            if prompt_appendix and prompt_appendix.strip()
+            else None
+        ),
+    )
     db.add(member)
     await db.flush()
     return member

@@ -22,6 +22,7 @@ from app.models.group_member import GroupMember
 from app.models.invite_code import InviteCode
 from app.models.invite_request import InviteRequest
 from app.models.llm_provider import LlmProvider
+from app.models.memory import MemoryEntry, RunSharedState
 from app.models.notification import Notification
 from app.models.notification_channel import NotificationChannel, NotificationDelivery
 from app.models.project import Project
@@ -59,6 +60,7 @@ __all__ = [
     "InviteRequest",
     "LlmProvider",
     "MarketplaceListing",
+    "MemoryEntry",
     "Notification",
     "NotificationChannel",
     "NotificationDelivery",
@@ -71,6 +73,7 @@ __all__ = [
     "RequestDispatch",
     "Run",
     "RunExternalToolSnapshot",
+    "RunSharedState",
     "SandboxExecution",
     "Schedule",
     "ScheduleTrigger",

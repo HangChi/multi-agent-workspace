@@ -83,7 +83,7 @@ def validate_graph_spec(
                 "INVALID_INPUT",
                 f"节点 {src} 不允许配置无条件自环（会导致死循环）",
             )
-        if cond.kind in {"contains", "not_contains", "regex", "llm_judge"}:
+        if cond.kind in {"contains", "not_contains", "regex", "llm_judge", "json_path"}:
             val = (cond.value or "").strip()
             if not val:
                 raise AppError(
@@ -99,6 +99,11 @@ def validate_graph_spec(
                     raise AppError(
                         "INVALID_INPUT", f"正则表达式语法非法（{val}）：{exc}"
                     ) from exc
+            elif cond.kind == "json_path" and _parse_json_path_expr(val) is None:
+                raise AppError(
+                    "INVALID_INPUT",
+                    f"json_path 表达式语法非法（{val}），格式如 `status==approved` 或 `score>=80`",
+                )
             cond = GraphEdgeCondition(kind=cond.kind, value=val)
         else:
             cond = GraphEdgeCondition(kind=cond.kind, value=None)
@@ -291,10 +296,116 @@ async def evaluate_llm_condition(
     return matched, resp.cost_cents, resp.cost_micros
 
 
+_JSON_PATH_EXPR_RE = re.compile(
+    r"^\s*([a-zA-Z0-9_.-]+)\s*(==|!=|>=|<=|>|<|\bin\b)\s*(.+?)\s*$"
+)
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+
+
+def _parse_json_path_expr(expr: str) -> tuple[str, str, str] | None:
+    m = _JSON_PATH_EXPR_RE.match(expr or "")
+    if not m:
+        return None
+    return m.group(1), m.group(2), m.group(3)
+
+
+def extract_structured_json(text: str) -> Any | None:
+    """从纯 JSON 文本或 ```json``` 代码块中安全提取结构化对象。"""
+    import json
+
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    for candidate in (raw, *(_FENCED_JSON_RE.findall(raw))):
+        try:
+            return json.loads(candidate.strip())
+        except (ValueError, TypeError):
+            continue
+    return None
+
+
+def _resolve_dotted_path(data: Any, path: str) -> tuple[bool, Any]:
+    cur = data
+    for segment in path.split("."):
+        if isinstance(cur, dict) and segment in cur:
+            cur = cur[segment]
+        elif isinstance(cur, list) and segment.isdigit():
+            idx = int(segment)
+            if 0 <= idx < len(cur):
+                cur = cur[idx]
+            else:
+                return False, None
+        else:
+            return False, None
+    return True, cur
+
+
+def _parse_literal(raw: str) -> Any:
+    import json
+
+    s = raw.strip()
+    lower = s.lower()
+    if lower == "true":
+        return True
+    if lower == "false":
+        return False
+    if lower in {"null", "none"}:
+        return None
+    try:
+        return json.loads(s)
+    except ValueError:
+        return s.strip("\"'")
+
+
+def evaluate_json_path_condition(
+    expr: str, answer: str, *, structured_output: Any | None = None
+) -> bool:
+    """零 LLM 成本确定性结构化条件求值（如 `review.passed==true` / `score>=80`）。"""
+    parsed = _parse_json_path_expr(expr)
+    if parsed is None:
+        return False
+    path, op, raw_expected = parsed
+    data = (
+        structured_output
+        if structured_output is not None
+        else extract_structured_json(answer)
+    )
+    if data is None:
+        return False
+    found, actual = _resolve_dotted_path(data, path)
+    if not found:
+        return False
+    expected = _parse_literal(raw_expected)
+    if op == "==":
+        return bool(actual == expected)
+    if op == "!=":
+        return bool(actual != expected)
+    if op == "in":
+        if isinstance(expected, (list, tuple, set, str)):
+            return actual in expected
+        return False
+    try:
+        a_num = float(actual)
+        e_num = float(expected)
+    except (TypeError, ValueError):
+        return False
+    if op == ">":
+        return a_num > e_num
+    if op == ">=":
+        return a_num >= e_num
+    if op == "<":
+        return a_num < e_num
+    if op == "<=":
+        return a_num <= e_num
+    return False
+
+
 async def _evaluate_condition(
     db: AsyncSession,
     cond: GraphEdgeCondition,
     answer: str,
+    *,
+    structured_output: Any | None = None,
 ) -> tuple[bool, int, int]:
     if cond.kind == "always":
         return True, 0, 0
@@ -305,6 +416,14 @@ async def _evaluate_condition(
         return val.lower() not in answer.lower(), 0, 0
     if cond.kind == "regex":
         return bool(re.search(val, answer, flags=re.IGNORECASE | re.MULTILINE)), 0, 0
+    if cond.kind == "json_path":
+        return (
+            evaluate_json_path_condition(
+                val, answer, structured_output=structured_output
+            ),
+            0,
+            0,
+        )
     if cond.kind == "llm_judge":
         return await evaluate_llm_condition(db, rubric=val, node_output=answer)
     return False, 0, 0
@@ -503,6 +622,9 @@ async def advance_graph(
         return
 
     answer = str(run.result.get("answer") or "") if isinstance(run.result, dict) else ""
+    structured_out = (
+        run.result.get("structured_output") if isinstance(run.result, dict) else None
+    )
     outgoing = [e for e in spec.edges if e.source == run.graph_node_id]
     non_else_edges = [e for e in outgoing if e.condition.kind != "otherwise"]
     else_edges = [e for e in outgoing if e.condition.kind == "otherwise"]
@@ -510,7 +632,9 @@ async def advance_graph(
     matched_edges: list[GraphEdgeSpec] = []
     judge_micros_total = 0
     for edge in non_else_edges:
-        matched, _cents, micros = await _evaluate_condition(db, edge.condition, answer)
+        matched, _cents, micros = await _evaluate_condition(
+            db, edge.condition, answer, structured_output=structured_out
+        )
         if micros:
             judge_micros_total += micros
         if matched:
@@ -608,6 +732,26 @@ async def advance_graph(
     new_run_ids: list[str] = []
     if dedup_spawn:
         request = await db.get(Request, parent.request_id)
+        # P2：校验组级工作流总成本上限（父 Run 裁判费 + 全部已派生子 Run 累计成本）
+        from app.models.group import AgentGroup
+
+        grp = await db.get(AgentGroup, parent.assignee_id)
+        max_group_cost = getattr(grp, "max_total_cost_cents", None)
+        if max_group_cost is not None:
+            total_workflow_micros = int(parent.cost_micros or 0) + sum(
+                int(getattr(s, "cost_micros", 0) or 0) for s in siblings
+            )
+            if total_workflow_micros > int(max_group_cost) * 1_000_000:
+                await _fail_graph_parent(
+                    db,
+                    parent,
+                    siblings,
+                    raw_spec,
+                    labels_by_id,
+                    f"图编排累计成本已超工作流组上限（{max_group_cost} 分），已熔断终止",
+                    pending_joins=pending_joins,
+                )
+                return
         try:
             await assert_user_quota(db, parent.owner_id)
             await assert_scoped_budgets(

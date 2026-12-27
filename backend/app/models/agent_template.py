@@ -72,6 +72,9 @@ class AgentTemplate(Base):
     approval_tools: Mapped[list] = mapped_column(
         JSON, nullable=False, default=list, server_default="[]"
     )
+    output_schema: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # P2：模板变量定义（{"var": {"default": "...", "description": "..."}}），实例化时替换 {{var}}
+    variables_schema: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     cost_limit_cents: Mapped[int] = mapped_column(
         Integer, nullable=False, default=10000, server_default="10000"
     )

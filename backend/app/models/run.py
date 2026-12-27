@@ -56,6 +56,7 @@ class Run(Base):
             "router",
             "map_reduce",
             "graph",
+            "supervisor",
             name="run_strategy",
         ),
         nullable=False,

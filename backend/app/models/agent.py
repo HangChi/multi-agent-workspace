@@ -43,6 +43,8 @@ class Agent(Base):
     approval_tools: Mapped[list] = mapped_column(
         JSON, nullable=False, default=list, server_default="[]"
     )
+    # P2：可选结构化输出 JSON Schema（供工作流 json_path 确定性路由与契约校验）
+    output_schema: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # 出站模式（002-sandboxed-tools）：
     # - `default`    放行并记录（有全局黑名单兜底）
     # - `restricted` 仅允许 egress_rules 中该 Agent 的 allow 项

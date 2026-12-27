@@ -31,7 +31,7 @@ class StrategyResolver:
     """把「策略 + 分配目标」展开为具体执行目标列表。"""
 
     IMPLEMENTED = frozenset(
-        {"direct", "fan_out", "pipeline", "router", "map_reduce", "graph"}
+        {"direct", "fan_out", "pipeline", "router", "map_reduce", "graph", "supervisor"}
     )
 
     @staticmethod
@@ -79,6 +79,15 @@ class StrategyResolver:
 
         if strategy == "router":
             # 父 Run 自己执行（运行时选成员），不需要子目标
+            return [Target(assignee_type="group", assignee_id=assignee_id)]
+
+        if strategy == "supervisor":
+            # 父 Run 扮演主控 Supervisor，运行期动态委派子专家 Run；至少需要 2 个可用成员（1 主控 + ≥1 专家）
+            members = cls._group_members(group)
+            if len(members) < 2:
+                raise ValueError(
+                    "supervisor 策略至少需要 2 个可用成员（1 个主控 Agent + 至少 1 个专家 Agent）"
+                )
             return [Target(assignee_type="group", assignee_id=assignee_id)]
 
         if strategy == "graph":

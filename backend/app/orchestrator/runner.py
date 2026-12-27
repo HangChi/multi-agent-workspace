@@ -655,7 +655,11 @@ class ReActRunner:
             if not step_micros:
                 step_cents = int(getattr(resp, "cost_cents", None) or 0)
                 step_micros = step_cents * 1_000_000
-            run_cost_micros += step_micros
+            # P2：同步外部/子委派工具写入 run.cost_micros 的增量，防止下一轮 LLM 覆盖子专家成本
+            run_cost_micros = (
+                max(run_cost_micros, int(getattr(run, "cost_micros", 0) or 0))
+                + step_micros
+            )
             run.cost_micros = run_cost_micros
             run.cost_cents = round(run_cost_micros / 1_000_000)
             await set_cost(run.cost_cents)

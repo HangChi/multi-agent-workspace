@@ -15,6 +15,7 @@ ConditionKind = Literal[
     "not_contains",
     "regex",
     "llm_judge",
+    "json_path",
     "otherwise",
 ]
 
@@ -36,6 +37,8 @@ class GraphNodeSpec(BaseModel):
     # P1：当 join_mode="all" 时可显式指定必须到齐的前驱子集（排除条件分支或循环回边，防止死锁）
     join_sources: list[str] | None = Field(default=None, max_length=25)
     max_visits: int = Field(default=3, ge=1, le=10)
+    # P2：节点级提示词追加（复用同一 Agent 承担不同节点职责，无需克隆 Agent）
+    prompt_appendix: str | None = Field(default=None, max_length=2000)
 
     @field_validator("id")
     @classmethod

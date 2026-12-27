@@ -238,6 +238,8 @@ class Settings(BaseSettings):
     mcp_max_redirects: int = 0
     # 003 的静态凭证密文由独立密钥保护；生产必须显式设置。
     mcp_credential_key: str = "dev-only-mcp-credential-key-change-me"
+    # P2：多版本密钥环（格式 "v2:<新密钥>,v1:<旧密钥>"），首项用于新加密，全部项用于平滑解密
+    mcp_credential_keyring: str = ""
 
     # ===== 工具越权 =====
     # 同一 Run 内连续越权调用达到该次数即中止该步（data-model D-6）

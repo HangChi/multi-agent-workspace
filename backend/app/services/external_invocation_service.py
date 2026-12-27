@@ -186,7 +186,10 @@ def _credential_headers(
     ):
         return {}, "credential_unavailable"
     try:
-        value = CredentialCipher(settings.mcp_credential_key).decrypt(
+        cipher = CredentialCipher.from_settings(
+            settings.mcp_credential_key, settings.mcp_credential_keyring
+        )
+        value = cipher.decrypt(
             EncryptedCredential(credential.ciphertext, credential.key_version)
         )
     except ValueError:

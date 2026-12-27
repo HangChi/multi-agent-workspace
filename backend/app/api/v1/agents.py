@@ -193,6 +193,7 @@ async def create_agent_from_template(
             max_run_seconds=draft.max_run_seconds,
             tools=draft.tools,
             approval_tools=list(draft.approval_tools or []),
+            output_schema=draft.output_schema,
             cost_limit_cents=draft.cost_limit_cents,
             egress_mode=draft.egress_mode,
         ),
