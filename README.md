@@ -28,6 +28,12 @@
 | **多模型网关与内核强隔离** | 管理员可动态配置多模型供应商（Fernet 多版本密钥环加密 + 自定义输入/输出单价 + 运行期瞬时故障自动 Failover + 5 分钟周期探针健康路由，034）；代码沙箱默认注入 `seccomp` 系统调用过滤，支持 `gVisor (runsc)` 运行时、可选 GPU 透传、孤儿资源定期回收与 Playwright 浏览器沙箱镜像（038）；支持高风险工具人工审批门禁（批准后直执免二次 LLM 往返，033）与 HTTP 会话复用 / 可选容器隔离 stdio MCP（032） |
 | **多维预算与组织治理** | 单 Agent 成本上限 + 个人/部门子树/项目月度预算双重熔断与账单报表（034）；支持部门负责人自治、跨部门派单负责人审批（`cross_approval`）与严格部门隔离（`isolated`，039） |
 | **全渠道外部通知** | 支持通用 Webhook、飞书交互卡片、企业微信、钉钉、Slack Block Kit 原生消息格式（033），以及标准 SMTP 邮件（纯文本+HTML）与多供应商短信（`webhook`/`twilio`/`aliyun`/`tencent`）外部通知通道（036） |
+| **开放生态与事件触发（044）** | 可吊销带作用域/独立月配额的开放 API Key（`aw_live_...`、`X-API-Key` / Bearer）；5 种签名校验模式与 `{{payload.xxx}}` 模板映射/幂等去重的入站 Webhook 触发器；飞书/Slack 审批卡片一键「批准/拒绝」直通回调与群聊 `@机器人` 自动建单；Agent/组一键发布为 OpenAI 兼容（`/v1/models` & `/v1/chat/completions` 含 SSE）与标准 A2A（`/.well-known/agent.json` & JSON-RPC `tasks/send\|get\|cancel`）服务，支持反向注册外部 A2A Agent 并自动注入 `call_a2a_agent` 工具参与编排 |
+| **评测、时间旅行与瀑布追踪（045）** | 评测数据集与批量回归实验（确定性 `contains`/`not_contains`/`regex`/`json_schema`/`max_cost_cents`/`max_duration_ms` 断言 + 可选 LLM-as-a-Judge + 多实验 A/B 对比矩阵）；Run 结果 👍/👎 人工标注与一键沉淀用例；Agent Prompt/配置自动版本快照与一键回滚；高风险工具审批前改参（Edit-before-Approve）；Step 级时间旅行分叉重放（`POST /runs/{id}/fork`）；LLM 首字延迟 TTFT 采集、多 Agent 层级 Span 瀑布图与零依赖 OpenTelemetry GenAI OTLP 导出 |
+| **技能包、持久沙箱与 OpenAPI 扩展（046）** | 符合 `SKILL.md` 规范的 Agent Skills 渐进式加载（启动仅注入轻量发现目录，按需调用 `load_skill`/`read_skill_resource` 读取正文、`scripts/` 与 `references/`）；Agent 可选开启 Run 生命周期持久沙箱会话（跨步复用容器保留 `/workspace` 与依赖，Run 结束强制销毁）；内置一等公民 Playwright 浏览器交互工具 `browser_action`（`goto`/`extract`/`click`/`fill`/`screenshot`）；声明式 OpenAPI 3.x / Swagger 2.0 JSON/YAML 一键导入免代码工具集（SSRF 校验 + Fernet 凭证加密） |
+| **RAG 知识库规模化与长期记忆治理（047）** | PostgreSQL 持久化分块与 `pgvector` HNSW 向量索引（无扩展自动降级 JSON 持久化，基于 `content_hash` 增量更新，项目文档上限扩至 200）；跨项目/团队级全局知识库（支持 PDF/Docx/XLSX/Markdown/CSV 上传解析、切片预览、BM25+向量+可选 Reranker 召回命中测试，并可挂载到多个项目或 Agent）；长期记忆写入自动去重合并与矛盾覆盖（`superseded`）、置信度/半衰期衰减治理及 Run 详情「记忆溯源」可视化面板 |
+| **BYOA Coding Agent 与 Git/PR 研发协同流（048）** | Agent 支持切换 BYOA 外部运行时（`claude_code` / `codex_cli` / `gemini_cli` / `openhands` / `custom_cli`），在受控隔离沙箱中运行并统一纳入配额、成本、状态机、WebSocket 日志与审计；项目支持绑定 Git 仓库（SSRF 校验 + Fernet 加密 PAT）与隔离 Worktree/分支，自动运行测试并采集 Unified Diff；Run 详情页内置彩色「代码 Diff」视图、审查结论与一键创建 GitHub / GitLab / Gitea PR/MR，并在 `graph` 编排下游 QA 审查节点自动透传上游 Diff 摘要 |
+| **安全硬化、LLM Guardrails、DSL 与运维打磨（049）** | `docker-compose.yml` 引入最小权限 `docker-socket-proxy`（`sandbox_ctrl` 内部隔离网）彻底消除 Worker 直挂 `/var/run/docker.sock` 提权面，并开放 Kata / Firecracker 微虚拟机运行时白名单；内置运行时 LLM Guardrails（出站手机号/身份证/API 密钥脱敏、外部网页反 Prompt Injection 隔离包裹、Shell 正则与 Python AST 工具参数级高危命令拦截）；工作流支持单份 YAML/JSON DSL 导入导出、`sub_group_id` 子组引用与画布单节点零成本 Dry-Run 试跑；提供 Kubernetes Helm Chart（含 HPA）、`AdminPage` 全面迁入 TanStack Query、轻量中/英 i18n 与移动端轻量化审批收件箱 `/approvals` |
 | **ReAct 执行引擎** | 自研状态机 + 工具循环：LLM 推理 → 工具调用 → 结果回填 → 直到出最终答案；每步落库，可展开查看输入输出 |
 | **实时反馈** | WebSocket 推送状态流转、分步流式输出、评论讨论与成本累计；支持心跳保活与终态自动关闭 |
 | **人工介入** | Agent 需要补充信息或触发高风险工具门禁时进入 `needs_input`，用户回复或批准后继续执行 |
@@ -49,6 +55,11 @@
 | `/settings/templates` | Agent 模板 | 内置（只读）+ 我的（可改）+ **团队共享**（可用不可改）；每张模板可「历史 / 共享」（版本列表 + 回滚 + 共享开关 + 导出 JSON），支持导入 JSON（023，已整合至 `/agents?tab=templates`） |
 | `/settings/schedules` | 定时调度 | cron 周期规则 + 目标（Agent/组）+ 建单模板；触发历史与错过记录（仅 member/admin） |
 | `/settings/marketplace` | 工具市场 | 外部 MCP 工具的发布列表与我的安装（003，仅 member/admin） |
+| `/settings/integrations` | 开放集成 | 开放 API Key、入站 Webhook 触发器、飞书/Slack 双向机器人与 OpenAI/A2A 服务发布及外部 A2A Agent 管理（044，仅 member/admin） |
+| `/settings/evals` | 评测调优 | 回归评测数据集、确定性断言与 LLM 裁判批量实验、多模型/多提示词 A/B 对比矩阵（045，仅 member/admin） |
+| `/settings/skills` | 技能与扩展 | `SKILL.md` 渐进式技能包（含 `scripts/` 与 `references/`）管理与声明式 OpenAPI / Swagger 一键导工具（046，仅 member/admin） |
+| `/settings/knowledge` | 全局知识库 | 跨项目/团队级持久化分块知识库、PDF/Docx/MD/Excel 上传解析、切片预览、Hit Testing 召回测试与项目/Agent 挂载（047，仅 member/admin） |
+| `/approvals` | 移动审批收件箱 | 移动端轻量化待审批 Run 收件箱，支持高危工具一键批准/拒绝与深链直达（049，仅 member/admin） |
 | `/settings/invite-requests` | 邀请与准入 | 成员提交邀请码申请并查看结果；admin 统一管理邀请码发放/吊销、部门名额统计与待审批队列（022/027） |
 | `/settings/notifications` | 通知渠道 | Webhook、飞书/企微/钉钉/Slack 卡片及邮件（SMTP）/ 短信（SMS）通道：事件订阅 / 启用停用 / 最近投递 / 发送测试 / 重置签名密钥（018/033/036） |
 | `/settings/organization` | 组织架构 | 部门树（负责人 + 治理模式 + 部门月预算）/ 跨部门派单审批队列 / 三档分派范围 / 人员归属（管理员与部门负责人自治，020/034/039） |
@@ -386,6 +397,7 @@ Agent 可挂载的工具由执行器注册表提供，当前实现 5 个：
 | `calculate` | 四则运算，AST 白名单求值（禁 `eval`，限制幂指数防计算爆炸） |
 | `run_python` | Docker 一次性容器内跑 Python：超时、取消、资源限制、输出截断、制品回收 |
 | `run_shell` | 同上，跑 shell 命令；两者共用沙箱边界（002） |
+| `browser_action` | 隔离 Playwright 浏览器沙箱工具（`goto`/`extract`/`click`/`fill`/`screenshot`，截图自动回收制品，046） |
 
 另有**外部 MCP 工具**（003）：由管理员注册服务器、审批工具版本，成员按 Agent 授权后使用，
 与内置工具走同一条执行循环，但凭证在服务端保管、调用全程留证。
@@ -570,6 +582,12 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
 | [041-sandbox-perf-p4-p5](specs/041-sandbox-perf-p4-p5/spec.md) | 沙箱高并发性能优化：P4 `SpooledTemporaryFile(2MiB)` 流式溢盘与 `asyncio.to_thread` 非阻塞落库；P5 内存级取消看门狗（`<300ms` 单次 `SIGKILL`）与 Docker Daemon 轮询降频 | ✅ 5/5 |
 | [042-staging-coldstart-and-pitr](specs/042-staging-coldstart-and-pitr/spec.md) | 隔离预发栈 `APP_ENV=production` 空库冷启动与容器内自引导验收（10/10）+ Caddy 官方语法校验 + 停服务原位换卷按中间点 `recovery_target_lsn` 精确找回误删数据的 PITR 演练 | ✅ 5/5 |
 | [043-e2e-visual-and-remote-ci](specs/043-e2e-visual-and-remote-ci/spec.md) | 常驻 E2E 套件扩展至 28 例（含 7 张静态空态 + 动态业务数据页视觉回归基线）与 GitHub Actions `e2e.yml` 远端全栈实测闭环 | ✅ 5/5 |
+| [044-open-ecosystem-and-triggers](specs/044-open-ecosystem-and-triggers/spec.md) | 开放生态与外部事件触发闭环：开放 API Key（作用域/独立月配额）、多模式验签入站 Webhook 触发器、飞书/Slack 双向卡片审批与 `@机器人` 回调、Agent/组发布 OpenAI 兼容 & A2A 双向协议 | ✅ 16/16 |
+| [045-evals-timetravel-and-tracing](specs/045-evals-timetravel-and-tracing/spec.md) | Agent 评测（Evals）与 A/B 对比、Run 人工标注与一键沉淀、Agent Prompt 版本回滚、审批前改参（Edit-before-Approve）、Step 级时间旅行分叉重放与 OpenTelemetry GenAI 瀑布追踪 | ✅ 15/15 |
+| [046-skills-persistent-sandbox-and-openapi-tools](specs/046-skills-persistent-sandbox-and-openapi-tools/spec.md) | Agent Skills（`SKILL.md`）渐进式加载、持久化 Run 级沙箱会话、一等公民 `browser_action` Playwright 工具与声明式 OpenAPI / Swagger 一键导工具 | ✅ 14/14 |
+| [047-rag-knowledge-base-and-memory-governance](specs/047-rag-knowledge-base-and-memory-governance/spec.md) | PostgreSQL 持久化分块与 `pgvector` HNSW 索引、跨项目/团队级全局知识库（文件上传/切片预览/Hit Testing/Reranker/挂载）及长期记忆冲突消解、衰减治理与 Run 记忆溯源 | ✅ 10/10 |
+| [048-byoa-coding-agent-and-git-pr-workflow](specs/048-byoa-coding-agent-and-git-pr-workflow/spec.md) | BYOA 外部 Coding Agent 运行时适配器（Claude Code / Codex / Gemini CLI / OpenHands / Custom CLI）、项目 Git 仓库绑定、隔离 Worktree、Code Diff 视图、QA 审查透传与一键提 PR/MR | ✅ 8/8 |
+| [049-security-hardening-guardrails-dsl-and-ops](specs/049-security-hardening-guardrails-dsl-and-ops/spec.md) | `docker-socket-proxy` 提权隔离、Kata/Firecracker 白名单、运行时 LLM Guardrails（脱敏/反注入/AST 参数护栏）、工作流 YAML/JSON DSL 与单节点 Dry-Run、Kubernetes Helm Chart、AdminPage TanStack Query 迁移、i18n 与移动审批收件箱 | ✅ 9/9 |
 
 分支约定：特性开发走 `feat/<name>`，每个 Phase 一次提交，完成后 fast-forward 合并回
 `master` 并删除特性分支。宪法见 [.specify/memory/constitution.md](.specify/memory/constitution.md)。

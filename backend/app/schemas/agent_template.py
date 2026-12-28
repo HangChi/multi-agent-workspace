@@ -13,7 +13,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from app.schemas.agent import validate_approval_tools, validate_tool_names
+from app.schemas.agent import (
+    AgentRuntimeType,
+    validate_approval_tools,
+    validate_tool_names,
+)
 
 __all__ = [
     "AgentFromTemplateIn",
@@ -59,6 +63,9 @@ class AgentFromTemplateIn(BaseModel):
     tools: list[str] = Field(default_factory=list)
     cost_limit_cents: int = Field(default=10000, ge=1)
     egress_mode: Literal["default", "restricted"] = "default"
+    sandbox_persistent: bool = False
+    runtime_type: AgentRuntimeType = "react"
+    runtime_config: dict[str, Any] | None = None
     approval_tools: list[str] = Field(default_factory=list, max_length=50)
     output_schema: dict[str, Any] | None = None
     # P2：实例化时替换模板中 {{var}} 占位符的变量值映射
@@ -83,6 +90,9 @@ class AgentTemplateCreate(BaseModel):
     tools: list[str] = Field(default_factory=list)
     cost_limit_cents: int = Field(default=10000, ge=1)
     egress_mode: Literal["default", "restricted"] = "default"
+    sandbox_persistent: bool = False
+    runtime_type: AgentRuntimeType = "react"
+    runtime_config: dict[str, Any] | None = None
     approval_tools: list[str] = Field(default_factory=list, max_length=50)
     output_schema: dict[str, Any] | None = None
     variables_schema: dict[str, Any] | None = None
@@ -111,6 +121,9 @@ class AgentTemplateUpdate(BaseModel):
     tools: list[str] | None = None
     cost_limit_cents: int | None = Field(default=None, ge=1)
     egress_mode: Literal["default", "restricted"] | None = None
+    sandbox_persistent: bool | None = None
+    runtime_type: AgentRuntimeType | None = None
+    runtime_config: dict[str, Any] | None = None
     approval_tools: list[str] | None = Field(default=None, max_length=50)
     output_schema: dict[str, Any] | None = None
     variables_schema: dict[str, Any] | None = None
@@ -157,6 +170,9 @@ class AgentTemplateOut(BaseModel):
     variables_schema: dict[str, Any] | None = None
     cost_limit_cents: int
     egress_mode: str
+    sandbox_persistent: bool = False
+    runtime_type: str = "react"
+    runtime_config: dict[str, Any] | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -206,3 +222,6 @@ class AgentTemplateImportIn(BaseModel):
     variables_schema: dict[str, Any] | None = None
     cost_limit_cents: int = 10000
     egress_mode: Literal["default", "restricted"] = "default"
+    sandbox_persistent: bool = False
+    runtime_type: AgentRuntimeType = "react"
+    runtime_config: dict[str, Any] | None = None

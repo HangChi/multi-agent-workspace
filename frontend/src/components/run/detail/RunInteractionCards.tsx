@@ -4,9 +4,11 @@
  * - 补充信息卡：Agent 通过 needs_input 请求补充，用户回复后继续。
  */
 
+import { useState } from 'react'
+
 import { Button } from '../../ui/Button'
 import { Card, IconTile } from '../../ui/Card'
-import { Input } from '../../ui/Field'
+import { Input, Textarea } from '../../ui/Field'
 import { Icon } from '../../ui/Icons'
 import { formatJsonCompact, type PendingApproval } from './runDetailUtils'
 
@@ -15,7 +17,7 @@ interface ApprovalCardProps {
   note: string
   onNoteChange: (value: string) => void
   approving: 'approve' | 'reject' | null
-  onDecide: (decision: 'approve' | 'reject') => void
+  onDecide: (decision: 'approve' | 'reject', editedArguments?: Record<string, unknown>) => void
 }
 
 export function RunApprovalCard({
@@ -25,6 +27,27 @@ export function RunApprovalCard({
   approving,
   onDecide,
 }: ApprovalCardProps) {
+  const [editingArgs, setEditingArgs] = useState(false)
+  const [argsText, setArgsText] = useState(() => formatJsonCompact(pending.arguments_preview ?? {}))
+  const [argsError, setArgsError] = useState<string | null>(null)
+
+  const handleApprove = () => {
+    if (!editingArgs) {
+      onDecide('approve')
+      return
+    }
+    try {
+      const parsed = JSON.parse(argsText)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setArgsError('修改后的工具参数必须是合法 JSON 对象')
+        return
+      }
+      setArgsError(null)
+      onDecide('approve', parsed as Record<string, unknown>)
+    } catch {
+      setArgsError('JSON 语法有误，请修正后再批准执行')
+    }
+  }
   return (
     <Card tone="amber">
       <div className="flex items-start gap-2.5">
@@ -42,12 +65,41 @@ export function RunApprovalCard({
             。批准后该工具在本次运行内不再重复询问；拒绝则 Agent 会改用其他方式。
           </p>
           {pending.arguments_preview && Object.keys(pending.arguments_preview).length > 0 && (
-            <pre
-              data-testid="pending-approval-args"
-              className="mt-2 max-h-48 overflow-auto rounded-md bg-surface/90 px-3 py-2 font-mono text-xs text-ink ring-1 ring-inset ring-signal/30"
-            >
-              {formatJsonCompact(pending.arguments_preview)}
-            </pre>
+            <div className="mt-2 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-ink-muted">待审批参数</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!editingArgs) {
+                      setArgsText(formatJsonCompact(pending.arguments_preview ?? {}))
+                      setArgsError(null)
+                    }
+                    setEditingArgs((v) => !v)
+                  }}
+                  className="text-[11px] font-medium text-accent hover:underline"
+                >
+                  {editingArgs ? '取消改参' : '审批前修改参数'}
+                </button>
+              </div>
+              {editingArgs ? (
+                <Textarea
+                  aria-label="编辑待审批工具参数"
+                  rows={4}
+                  value={argsText}
+                  onChange={(e) => setArgsText(e.target.value)}
+                  error={argsError}
+                  className="font-mono text-xs"
+                />
+              ) : (
+                <pre
+                  data-testid="pending-approval-args"
+                  className="max-h-48 overflow-auto rounded-md bg-surface/90 px-3 py-2 font-mono text-xs text-ink ring-1 ring-inset ring-signal/30"
+                >
+                  {formatJsonCompact(pending.arguments_preview)}
+                </pre>
+              )}
+            </div>
           )}
           <div className="mt-2.5 flex flex-col gap-2 sm:flex-row sm:items-center">
             <Input
@@ -63,9 +115,9 @@ export function RunApprovalCard({
               leftIcon="check"
               loading={approving === 'approve'}
               disabled={approving !== null}
-              onClick={() => onDecide('approve')}
+              onClick={handleApprove}
             >
-              批准执行
+              {editingArgs ? '按修改参数批准' : '批准执行'}
             </Button>
             <Button
               variant="secondary"

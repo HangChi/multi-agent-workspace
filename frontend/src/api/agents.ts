@@ -2,6 +2,9 @@ import { apiClient } from './client'
 
 // ---------- Agent（T037）----------
 
+export type AgentRuntimeType =
+  'react' | 'claude_code' | 'codex_cli' | 'gemini_cli' | 'openhands' | 'custom_cli'
+
 export interface Agent {
   id: string
   owner_id: string
@@ -17,6 +20,9 @@ export interface Agent {
   egress_mode: 'default' | 'restricted'
   approval_tools?: string[]
   output_schema?: Record<string, unknown> | null
+  sandbox_persistent?: boolean
+  runtime_type?: AgentRuntimeType
+  runtime_config?: Record<string, unknown> | null
   status: 'active' | 'archived'
   /** 005：来源追溯。删模板/删源 Agent 后被后端置 null，不能据此判断来源是否还在。 */
   source_template_id?: string | null
@@ -38,6 +44,9 @@ export interface AgentCreateRequest {
   egress_mode?: 'default' | 'restricted'
   approval_tools?: string[]
   output_schema?: Record<string, unknown> | null
+  sandbox_persistent?: boolean
+  runtime_type?: AgentRuntimeType
+  runtime_config?: Record<string, unknown> | null
 }
 
 export type AgentUpdateRequest = Partial<Omit<AgentCreateRequest, 'name'>> & {

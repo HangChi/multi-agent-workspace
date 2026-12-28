@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from collections import Counter
@@ -9,14 +10,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import AppError
 from app.api.messages import raise_for_missing
+from app.core.config import settings
+from app.models.knowledge_base import KnowledgeChunk
 from app.models.project import Project
 from app.models.project_knowledge import ProjectKnowledgeDoc
-from app.services import embedding_service, project_member_service
+from app.services import document_parser, embedding_service, project_member_service
 
 # 与 schemas/project.py 的 instructions max_length=8000 对齐，避免后半段被静默腰斩
 INSTRUCTIONS_CAP = 8_000
@@ -24,7 +27,7 @@ KNOWLEDGE_TOTAL_CAP = 12_000
 KNOWLEDGE_DOC_CAP = 4_000
 KNOWLEDGE_CHUNK_SIZE = 1_500
 KNOWLEDGE_CHUNK_OVERLAP = 200
-MAX_DOCS_PER_PROJECT = 30
+MAX_DOCS_PER_PROJECT = 200
 TRUNC_NOTE = "…（已截断）"
 
 _ASCII_WORD_RE = re.compile(r"[a-z0-9_.-]{2,}", re.IGNORECASE)
@@ -507,6 +510,86 @@ async def list_docs(
     )
 
 
+def compute_content_hash(title: str, content: str) -> str:
+    """计算内容哈希用于增量分块/向量复用。"""
+    return hashlib.sha256(f"{title}\0{content}".encode()).hexdigest()
+
+
+async def sync_project_doc_chunks(
+    db: AsyncSession,
+    doc: ProjectKnowledgeDoc,
+    *,
+    chunk_size: int = KNOWLEDGE_CHUNK_SIZE,
+    overlap: int = KNOWLEDGE_CHUNK_OVERLAP,
+) -> list[KnowledgeChunk]:
+    """为项目知识库文档持久化切片并增量同步语义向量（相同 content_hash 复用既有向量）。"""
+    pieces = _chunk_document(doc.content or "", chunk_size=chunk_size, overlap=overlap)
+    existing_rows = list(
+        (
+            await db.execute(
+                select(KnowledgeChunk).where(KnowledgeChunk.project_doc_id == doc.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    active_model = (settings.embedding_model or "").strip() or None
+    cached_vecs: dict[str, list[float]] = {}
+    for row in existing_rows:
+        if (
+            row.embedding_json
+            and row.embedding_model == active_model
+            and active_model is not None
+        ):
+            cached_vecs[row.content_hash] = list(row.embedding_json)
+
+    await db.execute(
+        delete(KnowledgeChunk).where(KnowledgeChunk.project_doc_id == doc.id)
+    )
+
+    chunk_hashes = [compute_content_hash(doc.title, part) for part in pieces]
+    new_vecs: dict[int, list[float]] = {}
+    if active_model and pieces:
+        to_embed_idx: list[int] = []
+        to_embed_texts: list[str] = []
+        for idx, (part, chash) in enumerate(zip(pieces, chunk_hashes, strict=True)):
+            if chash in cached_vecs:
+                new_vecs[idx] = cached_vecs[chash]
+            else:
+                to_embed_idx.append(idx)
+                to_embed_texts.append(f"{doc.title}\n{part[:1500]}")
+        if to_embed_texts:
+            embedded = await embedding_service.embed_texts(to_embed_texts)
+            if embedded and len(embedded) == len(to_embed_idx):
+                for idx, vec in zip(to_embed_idx, embedded, strict=True):
+                    new_vecs[idx] = vec
+
+    created: list[KnowledgeChunk] = []
+    for idx, (part, chash) in enumerate(zip(pieces, chunk_hashes, strict=True)):
+        chunk_vec: list[float] | None = new_vecs.get(idx)
+        chunk_row = KnowledgeChunk(
+            project_id=doc.project_id,
+            project_doc_id=doc.id,
+            title=doc.title,
+            chunk_index=idx,
+            content=part,
+            content_hash=chash,
+            char_count=len(part),
+            embedding_model=active_model if chunk_vec is not None else None,
+            embedding_json=chunk_vec,
+        )
+        db.add(chunk_row)
+        created.append(chunk_row)
+    await db.flush()
+
+    for chunk_row in created:
+        if chunk_row.embedding_json:
+            await embedding_service.sync_chunk_pgvector(
+                db, chunk_row.id, chunk_row.embedding_json
+            )
+    return created
+
+
 async def add_doc(
     db: AsyncSession, project_id: str, user_id: str, title: str, content: str
 ) -> ProjectKnowledgeDoc:
@@ -530,7 +613,56 @@ async def add_doc(
     )
     db.add(doc)
     await db.flush()
+    await sync_project_doc_chunks(db, doc)
     return doc
+
+
+async def upload_doc_file(
+    db: AsyncSession,
+    project_id: str,
+    user_id: str,
+    *,
+    filename: str,
+    mime: str,
+    data: bytes,
+    title: str | None = None,
+) -> ProjectKnowledgeDoc:
+    """上传 PDF / Docx / XLSX / Markdown / TXT / CSV 自动提取文本并持久化分块入库。"""
+    await _require_owner(db, project_id, user_id)
+    if len(data) > 20 * 1024 * 1024:
+        raise AppError("INVALID_INPUT", "单个知识库文件不得超过 20 MB")
+    extracted = document_parser.extract_knowledge_text(filename, mime, data)
+    if not extracted:
+        raise AppError(
+            "INVALID_INPUT",
+            "无法解析该文件内容，请上传 PDF / Docx / XLSX / Markdown / TXT / CSV 文件",
+        )
+    resolved_title = (title or "").strip() or (filename.rsplit("/", 1)[-1][:200])
+    return await add_doc(db, project_id, user_id, resolved_title, extracted)
+
+
+async def list_doc_chunks(
+    db: AsyncSession, project_id: str, doc_id: str, user_id: str
+) -> list[KnowledgeChunk]:
+    """查看项目知识库文档的持久化切片（若历史文档尚未建块则按需补齐）。"""
+    await _require_visible(db, project_id, user_id)
+    doc = await db.get(ProjectKnowledgeDoc, doc_id)
+    if doc is None or doc.project_id != project_id:
+        raise_for_missing("knowledge_doc")
+    rows = list(
+        (
+            await db.execute(
+                select(KnowledgeChunk)
+                .where(KnowledgeChunk.project_doc_id == doc_id)
+                .order_by(KnowledgeChunk.chunk_index.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not rows and (doc.content or "").strip():
+        rows = await sync_project_doc_chunks(db, doc)
+    return rows
 
 
 async def delete_doc(

@@ -1,4 +1,5 @@
 import { apiClient } from './client'
+import type { HitTestResult, KnowledgeChunkItem } from './knowledgeBases'
 
 // ---------- 项目（008）----------
 
@@ -61,6 +62,43 @@ export async function addKnowledgeDoc(
 
 export async function deleteKnowledgeDoc(projectId: string, docId: string): Promise<void> {
   await apiClient.delete(`/projects/${projectId}/knowledge/${docId}`)
+}
+
+export async function uploadKnowledgeDocFile(
+  projectId: string,
+  file: File,
+  title?: string
+): Promise<KnowledgeDoc> {
+  const form = new FormData()
+  form.append('file', file)
+  if (title?.trim()) form.append('title', title.trim())
+  const { data } = await apiClient.post<KnowledgeDoc>(
+    `/projects/${projectId}/knowledge/upload`,
+    form,
+    { headers: { 'Content-Type': 'multipart/form-data' } }
+  )
+  return data
+}
+
+export async function fetchProjectDocChunks(
+  projectId: string,
+  docId: string
+): Promise<KnowledgeChunkItem[]> {
+  const { data } = await apiClient.get<{ items: KnowledgeChunkItem[] }>(
+    `/projects/${projectId}/knowledge/${docId}/chunks`
+  )
+  return data.items
+}
+
+export async function hitTestProjectKnowledge(
+  projectId: string,
+  payload: { query: string; top_k?: number; use_reranker?: boolean }
+): Promise<HitTestResult> {
+  const { data } = await apiClient.post<HitTestResult>(
+    `/projects/${projectId}/knowledge/hit-test`,
+    payload
+  )
+  return data
 }
 
 export interface ProjectList {

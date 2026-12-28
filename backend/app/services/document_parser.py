@@ -360,3 +360,48 @@ def extract_document_preview(
     if ext == ".pdf" or lowered_mime == "application/pdf":
         return _extract_pdf(data, max_chars)
     return None
+
+
+_TEXT_EXTENSIONS = frozenset(
+    {".md", ".markdown", ".txt", ".csv", ".tsv", ".json", ".yaml", ".yml", ".log"}
+)
+_TEXT_MIMES = frozenset(
+    {
+        "text/plain",
+        "text/markdown",
+        "text/csv",
+        "text/tab-separated-values",
+        "application/json",
+        "application/x-yaml",
+        "text/yaml",
+    }
+)
+
+
+def extract_knowledge_text(
+    filename: str,
+    mime: str,
+    data: bytes,
+    *,
+    max_chars: int = 200_000,
+) -> str | None:
+    """面向知识库入库的多格式文本提取：支持 PDF / Docx / XLSX / Markdown / TXT / CSV / JSON / YAML。"""
+    if not data or max_chars <= 0:
+        return None
+    office = extract_document_preview(filename, mime, data, max_chars=max_chars)
+    if office:
+        return office
+
+    lowered_mime = (mime or "").lower().split(";", 1)[0].strip()
+    _, ext = os.path.splitext((filename or "").lower())
+    if ext not in _TEXT_EXTENSIONS and lowered_mime not in _TEXT_MIMES:
+        return None
+
+    for encoding in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            text = data.decode(encoding).strip()
+            return text[:max_chars] if text else None
+        except UnicodeDecodeError:
+            continue
+    decoded = data.decode("utf-8", errors="replace").strip()
+    return decoded[:max_chars] if decoded else None

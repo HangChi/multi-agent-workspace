@@ -31,6 +31,7 @@ from app.schemas.agent_template import (
     AgentTemplateFromAgentIn,
     AgentTemplateOut,
 )
+from app.schemas.eval_and_trace import AgentVersionOut
 from app.services import agent_service, agent_template_service, egress_service
 from app.services.tool_service import enabled_tool_specs
 
@@ -121,6 +122,41 @@ async def update_agent(
     return await _agent_save_response(db, agent)
 
 
+@router.get("/{agent_id}/versions", response_model=list[AgentVersionOut])
+async def list_agent_versions(agent_id: ResourceId, user: CurrentUser, db: DB):
+    """查询 Agent 提示词与配置历史版本快照（045）。"""
+    rows = await agent_service.list_agent_versions(
+        db, agent_id=agent_id, user_id=user.id
+    )
+    return [AgentVersionOut.model_validate(r) for r in rows]
+
+
+@router.post("/{agent_id}/versions/{version_id}/rollback", response_model=AgentSaveOut)
+async def rollback_agent_version(
+    agent_id: ResourceId,
+    version_id: ResourceId,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+):
+    """一键回滚 Agent 至指定历史版本（自动留存回滚前快照，045）。"""
+    agent = await agent_service.rollback_agent_version(
+        db, agent_id=agent_id, version_id=version_id, user_id=user.id
+    )
+    await db.refresh(agent)
+    await write_audit(
+        db,
+        user_id=user.id,
+        action="agent_version_rollback",
+        target_type="agent",
+        target_id=agent.id,
+        detail={"version_id": version_id},
+        strict=True,
+    )
+    await db.commit()
+    return await _agent_save_response(db, agent)
+
+
 @router.post("/{agent_id}/archive", response_model=AgentOut)
 async def archive_agent(
     agent_id: ResourceId,
@@ -194,6 +230,9 @@ async def create_agent_from_template(
             tools=draft.tools,
             approval_tools=list(draft.approval_tools or []),
             output_schema=draft.output_schema,
+            sandbox_persistent=bool(getattr(draft, "sandbox_persistent", False)),
+            runtime_type=getattr(draft, "runtime_type", "react") or "react",
+            runtime_config=getattr(draft, "runtime_config", None),
             cost_limit_cents=draft.cost_limit_cents,
             egress_mode=draft.egress_mode,
         ),

@@ -1,0 +1,12 @@
+apiVersion: v2
+name: agent-workbench
+description: Multi-Agent Workspace (Agent 工作台) Kubernetes Production Helm Chart
+type: application
+version: 0.49.0
+appVersion: "0.49.0"
+keywords:
+  - ai-agent
+  - multi-agent
+  - rag
+  - mcp
+  - fastapi

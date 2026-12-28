@@ -13,7 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import AppError
 from app.api.messages import raise_for_missing
+from app.executors.byoa_adapter import validate_custom_command
 from app.models.agent import Agent
+from app.models.eval_and_trace import AgentVersion
 from app.models.group_member import GroupMember
 from app.schemas.agent import AgentCreate, AgentUpdate
 from app.services.tool_service import (
@@ -21,6 +23,18 @@ from app.services.tool_service import (
     reconcile_agent_grants,
     validate_grants,
 )
+
+
+def _validate_runtime_config(
+    runtime_type: str | None, runtime_config: dict | None
+) -> None:
+    if (runtime_type or "react") != "custom_cli":
+        return
+    cfg = runtime_config if isinstance(runtime_config, dict) else {}
+    try:
+        validate_custom_command(str(cfg.get("command") or ""))
+    except ValueError as exc:
+        raise AppError("INVALID_INPUT", str(exc)) from exc
 
 
 async def create_agent(
@@ -44,11 +58,16 @@ async def create_agent(
         if prebuilt.owner_id != user_id:
             raise_for_missing("agent")
         await validate_grants(db, prebuilt.tools)
+        _validate_runtime_config(
+            getattr(prebuilt, "runtime_type", "react"),
+            getattr(prebuilt, "runtime_config", None),
+        )
         db.add(prebuilt)
         await db.flush()
         return prebuilt
 
     await validate_grants(db, payload.tools)
+    _validate_runtime_config(payload.runtime_type, payload.runtime_config)
     agent = Agent(
         owner_id=user_id,
         name=payload.name,
@@ -62,6 +81,9 @@ async def create_agent(
         egress_mode=payload.egress_mode,
         approval_tools=payload.approval_tools,
         output_schema=payload.output_schema,
+        sandbox_persistent=payload.sandbox_persistent,
+        runtime_type=payload.runtime_type,
+        runtime_config=payload.runtime_config,
         cost_limit_cents=payload.cost_limit_cents,
     )
     db.add(agent)
@@ -154,10 +176,124 @@ async def list_agents(
     return rows, total
 
 
+_MAX_AGENT_VERSIONS = 30
+_SNAPSHOT_FIELDS = (
+    "name",
+    "description",
+    "system_prompt",
+    "model",
+    "temperature",
+    "max_steps",
+    "max_run_seconds",
+    "tools",
+    "approval_tools",
+    "output_schema",
+    "sandbox_persistent",
+    "runtime_type",
+    "runtime_config",
+    "cost_limit_cents",
+    "egress_mode",
+)
+
+
+def _agent_snapshot(agent: Agent) -> dict:
+    return {field: getattr(agent, field, None) for field in _SNAPSHOT_FIELDS}
+
+
+async def _record_agent_version(
+    db: AsyncSession,
+    *,
+    agent: Agent,
+    actor_user_id: str,
+    change_note: str | None = None,
+) -> AgentVersion:
+    max_ver = (
+        await db.execute(
+            select(func.coalesce(func.max(AgentVersion.version), 0)).where(
+                AgentVersion.agent_id == agent.id
+            )
+        )
+    ).scalar_one()
+    ver = AgentVersion(
+        agent_id=agent.id,
+        version=int(max_ver) + 1,
+        snapshot=_agent_snapshot(agent),
+        change_note=change_note,
+        created_by=actor_user_id,
+    )
+    db.add(ver)
+    await db.flush()
+
+    # 仅保留最近 30 版，防止高频微调无限膨胀
+    old_rows = (
+        (
+            await db.execute(
+                select(AgentVersion)
+                .where(AgentVersion.agent_id == agent.id)
+                .order_by(AgentVersion.version.desc())
+                .offset(_MAX_AGENT_VERSIONS)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for stale in old_rows:
+        await db.delete(stale)
+    return ver
+
+
+async def list_agent_versions(
+    db: AsyncSession, *, agent_id: str, user_id: str
+) -> list[AgentVersion]:
+    await get_agent(db, agent_id, user_id)
+    rows = (
+        (
+            await db.execute(
+                select(AgentVersion)
+                .where(AgentVersion.agent_id == agent_id)
+                .order_by(AgentVersion.version.desc())
+                .limit(_MAX_AGENT_VERSIONS)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return list(rows)
+
+
+async def rollback_agent_version(
+    db: AsyncSession, *, agent_id: str, version_id: str, user_id: str
+) -> Agent:
+    agent = await get_agent(db, agent_id, user_id)
+    target = await db.get(AgentVersion, version_id)
+    if target is None or target.agent_id != agent.id:
+        raise_for_missing("agent_version")
+    await _record_agent_version(
+        db,
+        agent=agent,
+        actor_user_id=user_id,
+        change_note=f"回滚至 v{target.version} 前自动备份",
+    )
+    snap = target.snapshot if isinstance(target.snapshot, dict) else {}
+    for field in _SNAPSHOT_FIELDS:
+        if field == "name":
+            continue  # 回滚不篡改现有名称（与模板回滚语义保持一致）
+        if field in snap:
+            setattr(agent, field, snap[field])
+    specs = await enabled_tool_specs(db, lock=True)
+    reconcile_agent_grants(agent, (spec.name for spec in specs))
+    _validate_runtime_config(
+        getattr(agent, "runtime_type", "react"),
+        getattr(agent, "runtime_config", None),
+    )
+    await db.flush()
+    return agent
+
+
 async def update_agent(
     db: AsyncSession, *, agent_id: str, user_id: str, payload: AgentUpdate
 ) -> Agent:
-    """编辑 Agent（归属校验）。"""
+    """编辑 Agent（归属校验），并在变更前自动记录不可变版本快照（045）。"""
     agent = await get_agent(db, agent_id, user_id)
     changes = payload.model_dump(exclude_unset=True)
     if "tools" in changes:
@@ -165,6 +301,19 @@ async def update_agent(
     else:
         specs = await enabled_tool_specs(db, lock=True)
         reconcile_agent_grants(agent, (spec.name for spec in specs))
+    effective_rt = changes.get("runtime_type", getattr(agent, "runtime_type", "react"))
+    effective_cfg = changes.get(
+        "runtime_config", getattr(agent, "runtime_config", None)
+    )
+    _validate_runtime_config(effective_rt, effective_cfg)
+    if changes:
+        changed_keys = ", ".join(sorted(changes.keys()))
+        await _record_agent_version(
+            db,
+            agent=agent,
+            actor_user_id=user_id,
+            change_note=f"更新字段：{changed_keys}"[:240],
+        )
     for field, value in changes.items():
         setattr(agent, field, value)
     await db.flush()

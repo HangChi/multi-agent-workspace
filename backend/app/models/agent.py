@@ -4,6 +4,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     DateTime,
     Enum,
     Float,
@@ -45,6 +46,15 @@ class Agent(Base):
     )
     # P2：可选结构化输出 JSON Schema（供工作流 json_path 确定性路由与契约校验）
     output_schema: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # 046：是否开启 Run 生命周期持久沙箱会话（跨步复用容器、保留 /workspace 文件与依赖，Run 结束统一销毁）
+    sandbox_persistent: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    # 048：BYOA 执行运行时（react | claude_code | codex_cli | gemini_cli | openhands | custom_cli）
+    runtime_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="react", server_default="react"
+    )
+    runtime_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # 出站模式（002-sandboxed-tools）：
     # - `default`    放行并记录（有全局黑名单兜底）
     # - `restricted` 仅允许 egress_rules 中该 Agent 的 allow 项

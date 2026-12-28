@@ -18,21 +18,30 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse, RedirectResponse
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import case, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
-from app.api.deps import DB, CurrentUser, MemberUser, ResourceId
+from app.api.deps import DB, CurrentApiKey, CurrentUser, MemberUser, ResourceId
 from app.api.errors import AppError
 from app.api.messages import raise_for_missing
+from app.core import otel
 from app.core.audit import write_audit
 from app.models.artifact import Artifact
 from app.models.egress import EgressAccess
+from app.models.eval_and_trace import RunFeedback
 from app.models.request import Request
 from app.models.run import Run
 from app.models.sandbox_execution import SandboxExecution
 from app.models.step import Step
 from app.orchestrator.state_machine import RunStatus, transition
+from app.schemas.eval_and_trace import (
+    RunFeedbackIn,
+    RunFeedbackOut,
+    RunForkIn,
+    RunForkOut,
+    RunTraceOut,
+)
 from app.schemas.run import (
     ArtifactPreviewOut,
     RunApprovalIn,
@@ -42,7 +51,14 @@ from app.schemas.run import (
     RunSummaryOut,
 )
 from app.schemas.sandbox import EgressAccessList, ExecutionDetail, ExecutionSummary
-from app.services import artifact_service, project_member_service, request_service
+from app.services import (
+    api_key_service,
+    artifact_service,
+    project_member_service,
+    request_service,
+    timetravel_service,
+    trace_service,
+)
 from app.services.assignment_service import _enqueue
 from app.services.external_invocation_service import list_run_invocations
 from app.services.quota_service import assert_execution_quotas
@@ -158,6 +174,10 @@ async def list_runs(
                 Run.attempt,
                 Run.next_retry_at,
                 Run.error,
+                case(
+                    (Run.status == "needs_input", Run.result),
+                    else_=None,
+                ).label("_needs_input_result"),
                 Run.cost_cents,
                 Run.cost_micros,
                 Run.started_at,
@@ -171,10 +191,18 @@ async def list_runs(
             .limit(limit)
         )
     ).all()
-    return RunSummaryList(
-        items=[RunSummaryOut(**row._mapping) for row in rows],
-        total=total,
-    )
+    items: list[RunSummaryOut] = []
+    for row in rows:
+        data = dict(row._mapping)
+        raw_res = data.pop("_needs_input_result", None)
+        pending = (
+            raw_res.get("pending_approval")
+            if isinstance(raw_res, dict)
+            and isinstance(raw_res.get("pending_approval"), dict)
+            else None
+        )
+        items.append(RunSummaryOut(**data, pending_approval=pending))
+    return RunSummaryList(items=items, total=total)
 
 
 @router.get("/{run_id}", response_model=RunOut)
@@ -539,13 +567,20 @@ async def _restore_orchestration_parent_on_retry(
 
 
 @router.post("/{run_id}/retry", status_code=202)
-async def retry_run(run_id: ResourceId, _m: MemberUser, user: CurrentUser, db: DB):
+async def retry_run(
+    run_id: ResourceId,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+    api_key: CurrentApiKey = None,
+):
     """重试运行（FR-017 + 工作流节点中断重试）：failed/timeout/cancelled → queued。
 
     006 起成本**不清零**（FR-013）：重试花的 token 是真实支出。清零会让看板
     成本系统性低于网关账单，且熔断可被「每次各花 490 分、上限 500 分」绕过
     （research R-04）。`attempt` 递增，与自动重试同一口径。
     """
+    await api_key_service.assert_api_key_quota(db, api_key)
     run = await _get_owned_run(db, run_id, user, require_write=True, for_update=True)
     from_status = run.status
     # 显式前置校验：failed / timeout / cancelled（人工中断）均可重试
@@ -589,9 +624,17 @@ async def retry_run(run_id: ResourceId, _m: MemberUser, user: CurrentUser, db: D
 
 
 def prepare_approval_decision(
-    result: dict[str, Any] | None, decision: str, note: str | None
+    result: dict[str, Any] | None,
+    decision: str,
+    note: str | None,
+    *,
+    edited_arguments: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str, str]:
-    """校验并生成审批后的 `(新 result, 注入的用户回复, 工具名)`。"""
+    """校验并生成审批后的 `(新 result, 注入的用户回复, 工具名)`。
+
+    045 升级：当 `decision == "approve"` 且传入 `edited_arguments` 时，支持
+    Edit-before-Approve——覆盖挂起工具调用的实参并在回复与状态中留痕。
+    """
     pending = result.get("pending_approval") if isinstance(result, dict) else None
     if not isinstance(pending, dict) or not pending.get("tool"):
         raise _conflict("该运行没有待审批的工具调用")
@@ -611,9 +654,15 @@ def prepare_approval_decision(
         if tool not in approved:
             approved.append(tool)
         new_result["approved_tools"] = approved
+        edited_tag = ""
         if isinstance(pending_call, dict) and pending_call.get("tool") == tool:
-            new_result["_approved_pending_call"] = pending_call
-        reply = f"用户已批准使用工具 {tool}，请继续完成任务。{suffix}"
+            updated_call = dict(pending_call)
+            if isinstance(edited_arguments, dict):
+                updated_call["arguments"] = dict(edited_arguments)
+                updated_call["edited"] = True
+                edited_tag = "（审批人已修改调用参数）"
+            new_result["_approved_pending_call"] = updated_call
+        reply = f"用户已批准使用工具 {tool}{edited_tag}，请继续完成任务。{suffix}"
     else:
         new_result.pop("_approved_pending_call", None)
         reply = (
@@ -630,13 +679,18 @@ async def approve_run(
     _m: MemberUser,
     user: CurrentUser,
     db: DB,
+    api_key: CurrentApiKey = None,
 ):
-    """高风险工具审批（033）：needs_input + pending_approval → running。"""
+    """高风险工具审批（033 + 045 审批前改参）：needs_input + pending_approval → running。"""
+    await api_key_service.assert_api_key_quota(db, api_key)
     run = await _get_owned_run(db, run_id, user, require_write=True, for_update=True)
     if run.status != "needs_input":
         raise _conflict("仅等待审批的运行可审批")
     new_result, reply, tool = prepare_approval_decision(
-        run.result, payload.decision, payload.note
+        run.result,
+        payload.decision,
+        payload.note,
+        edited_arguments=payload.edited_arguments,
     )
     run.result = new_result
     run.user_reply = reply
@@ -647,27 +701,166 @@ async def approve_run(
         action="run_tool_approval",
         target_type="run",
         target_id=run.id,
-        detail={"tool": tool, "decision": payload.decision},
+        detail={
+            "tool": tool,
+            "decision": payload.decision,
+            "edited_arguments": payload.edited_arguments is not None,
+        },
     )
     await db.commit()
     try:
         action_label = "已批准" if payload.decision == "approve" else "已拒绝"
+        edited_hint = "（已修改参数）" if payload.edited_arguments is not None else ""
         run_events.status_change(run.id, "running")
-        run_events.log_line(run.id, f"人工审批{action_label}工具 {tool}，恢复执行")
+        run_events.log_line(
+            run.id, f"人工审批{action_label}工具 {tool}{edited_hint}，恢复执行"
+        )
     except Exception as exc:  # noqa: BLE001 - Redis 实时通知异常不阻断入队
         logger.warning("approve_event_publish_failed: %s", exc)
     _enqueue([run.id])
-    return {"status": "running", "decision": payload.decision, "tool": tool}
+    return {
+        "status": "running",
+        "decision": payload.decision,
+        "tool": tool,
+        "edited": payload.edited_arguments is not None,
+    }
+
+
+@router.post("/{run_id}/fork", response_model=RunForkOut, status_code=201)
+async def fork_run(
+    run_id: ResourceId,
+    payload: RunForkIn,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+    api_key: CurrentApiKey = None,
+):
+    """时间旅行分叉重放（045）：从指定步骤克隆检查点并新建分叉 Run 继续执行。"""
+    await api_key_service.assert_api_key_quota(db, api_key)
+    source_run = await _get_owned_run(db, run_id, user, require_write=True)
+    forked, cloned_steps = await timetravel_service.fork_run_from_step(
+        db, source_run=source_run, actor_user_id=user.id, payload=payload
+    )
+    await write_audit(
+        db,
+        user_id=user.id,
+        action="run_timetravel_fork",
+        target_type="run",
+        target_id=forked.id,
+        detail={
+            "source_run_id": source_run.id,
+            "from_step_seq": payload.from_step_seq,
+            "edited_tool_output": payload.edited_tool_output is not None,
+        },
+        strict=True,
+    )
+    await db.commit()
+    try:
+        run_events.status_change(forked.id, "queued")
+        run_events.log_line(
+            forked.id,
+            f"从运行 {source_run.id[:8]} 的步骤 #{payload.from_step_seq} 分叉重放",
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("fork_event_publish_failed: %s", exc)
+    _enqueue([forked.id])
+    return RunForkOut(
+        run_id=forked.id,
+        source_run_id=source_run.id,
+        forked_from_step_seq=payload.from_step_seq,
+        cloned_steps=cloned_steps,
+        status=forked.status,
+    )
+
+
+@router.get("/{run_id}/trace", response_model=RunTraceOut | dict[str, Any])
+async def get_run_trace(
+    run_id: ResourceId,
+    user: CurrentUser,
+    db: DB,
+    format: Annotated[str, Query(pattern="^(waterfall|otlp)$")] = "waterfall",
+):
+    """多 Agent 层级 Span 瀑布图（045）：支持默认瀑布结构或标准 OTLP GenAI JSON 导出。"""
+    await _get_owned_run(db, run_id, user)
+    trace, root_started = await trace_service.build_run_trace(db, run_id=run_id)
+    if format == "otlp":
+        return otel.build_otlp_payload(trace, root_started_at=root_started)
+    return trace
+
+
+@router.get("/{run_id}/feedback", response_model=RunFeedbackOut | None)
+async def get_run_feedback(run_id: ResourceId, user: CurrentUser, db: DB):
+    """查询当前用户对该 Run 的人工评分与纠偏反馈（045）。"""
+    await _get_owned_run(db, run_id, user)
+    row = (
+        await db.execute(
+            select(RunFeedback).where(
+                RunFeedback.run_id == run_id, RunFeedback.user_id == user.id
+            )
+        )
+    ).scalar_one_or_none()
+    return RunFeedbackOut.model_validate(row) if row is not None else None
+
+
+@router.put("/{run_id}/feedback", response_model=RunFeedbackOut)
+async def upsert_run_feedback(
+    run_id: ResourceId,
+    payload: RunFeedbackIn,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+):
+    """提交或更新 Run 人工评分（👍/👎 + 标签 + 纠偏期望输出，045）。"""
+    await _get_owned_run(db, run_id, user)
+    row = (
+        await db.execute(
+            select(RunFeedback).where(
+                RunFeedback.run_id == run_id, RunFeedback.user_id == user.id
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        row = RunFeedback(
+            run_id=run_id,
+            user_id=user.id,
+            rating=payload.rating,
+            tags=list(payload.tags),
+            comment=(payload.comment or "").strip() or None,
+            correction=(payload.correction or "").strip() or None,
+        )
+        db.add(row)
+    else:
+        row.rating = payload.rating
+        row.tags = list(payload.tags)
+        row.comment = (payload.comment or "").strip() or None
+        row.correction = (payload.correction or "").strip() or None
+    await write_audit(
+        db,
+        user_id=user.id,
+        action="run_feedback_upsert",
+        target_type="run",
+        target_id=run_id,
+        detail={"rating": payload.rating, "tags": payload.tags},
+    )
+    await db.commit()
+    await db.refresh(row)
+    return RunFeedbackOut.model_validate(row)
 
 
 @router.post("/{run_id}/reply")
 async def reply_run(
-    run_id: ResourceId, payload: RunReplyIn, _m: MemberUser, user: CurrentUser, db: DB
+    run_id: ResourceId,
+    payload: RunReplyIn,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+    api_key: CurrentApiKey = None,
 ):
     """回复运行（FR-021）：needs_input → running（继续执行）；其余 409。
 
     用户回复内容保存到 run.user_reply，恢复执行时注入对话上下文（缺陷 A 修复）。
     """
+    await api_key_service.assert_api_key_quota(db, api_key)
     run = await _get_owned_run(db, run_id, user, require_write=True, for_update=True)
     from_status = run.status
     # 幂等分支会吞掉 running→running，必须显式校验前置状态（FR-021）
@@ -752,9 +945,15 @@ def prepare_followup_turns(run: Any, raw_message: str) -> dict[str, Any]:
 
 @router.post("/{run_id}/followup")
 async def followup_run(
-    run_id: ResourceId, payload: RunReplyIn, _m: MemberUser, user: CurrentUser, db: DB
+    run_id: ResourceId,
+    payload: RunReplyIn,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+    api_key: CurrentApiKey = None,
 ):
     """已完成运行继续追问续跑（030）：保留历史步骤/制品/累计成本并携带前序对话进入下一轮。"""
+    await api_key_service.assert_api_key_quota(db, api_key)
     run = await _get_owned_run(db, run_id, user, require_write=True, for_update=True)
     updated_result = prepare_followup_turns(run, payload.message)
     request = await db.get(Request, run.request_id)

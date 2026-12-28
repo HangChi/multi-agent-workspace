@@ -21,6 +21,7 @@ export interface GraphNodeSpec {
   join_sources?: string[] | null
   max_visits?: number
   prompt_appendix?: string | null
+  sub_group_id?: string | null
 }
 
 export interface GraphEdgeDef {
@@ -160,4 +161,53 @@ export async function replaceGroupTopology(
 /** 删除组。 */
 export async function deleteGroup(id: string): Promise<void> {
   await apiClient.delete(`/groups/${id}`)
+}
+
+// ---------- 049：工作流 DSL 导入导出与画布单节点 Dry-Run ----------
+
+export interface WorkflowDryRunEdgeResult {
+  edge_id: string
+  source: string
+  target: string
+  label?: string | null
+  condition_kind: string
+  condition_value?: string | null
+  matched: boolean
+  reason: string
+}
+
+export interface WorkflowDryRunResult {
+  node_id: string
+  parsed_structured_output: Record<string, unknown> | null
+  matched_targets: string[]
+  edges: WorkflowDryRunEdgeResult[]
+}
+
+export async function exportGroupDsl(
+  groupId: string,
+  format: 'yaml' | 'json' = 'yaml'
+): Promise<string> {
+  const { data } = await apiClient.get<string>(`/groups/${groupId}/dsl`, {
+    params: { format },
+    responseType: 'text',
+  })
+  return typeof data === 'string' ? data : JSON.stringify(data, null, 2)
+}
+
+export async function importGroupDsl(payload: {
+  raw_dsl: string
+  name_override?: string | null
+}): Promise<Group> {
+  const { data } = await apiClient.post<Group>('/groups/import-dsl', payload)
+  return data
+}
+
+export async function dryRunGraphNode(payload: {
+  graph_spec: WorkflowGraphSpec
+  node_id: string
+  mock_output: string
+  mock_structured_output?: Record<string, unknown> | null
+}): Promise<WorkflowDryRunResult> {
+  const { data } = await apiClient.post<WorkflowDryRunResult>('/groups/dry-run', payload)
+  return data
 }

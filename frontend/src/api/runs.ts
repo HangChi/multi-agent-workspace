@@ -272,6 +272,11 @@ export interface RunDetail {
   tool_grants_snapshot?: string[] | null
   result: Record<string, unknown> | null
   error: string | null
+  pending_approval?: {
+    tool: string
+    arguments_preview?: Record<string, unknown>
+    argument_keys?: string[]
+  } | null
   cost_cents: number
   /** 精确成本（1 分 = 1e6 微分）；老数据可能没有 */
   cost_micros?: number
@@ -302,6 +307,11 @@ export interface RunSummary {
   attempt: number
   next_retry_at: string | null
   error: string | null
+  pending_approval?: {
+    tool: string
+    arguments_preview?: Record<string, unknown>
+    argument_keys?: string[]
+  } | null
   cost_cents: number
   cost_micros?: number
   started_at: string | null
@@ -359,16 +369,23 @@ export async function replyRun(id: string, message: string): Promise<{ status: s
   return data
 }
 
-/** 高风险工具审批（033）：批准或拒绝挂起的工具调用，运行随即继续。 */
+/** 高风险工具审批（033 + 045 审批前改参）：批准或拒绝挂起的工具调用，运行随即继续。 */
 export async function approveRun(
   id: string,
   decision: 'approve' | 'reject',
-  note?: string
-): Promise<{ status: string; decision: string; tool: string }> {
-  const { data } = await apiClient.post<{ status: string; decision: string; tool: string }>(
-    `/runs/${id}/approve`,
-    { decision, note: note?.trim() || null }
-  )
+  note?: string,
+  editedArguments?: Record<string, unknown> | null
+): Promise<{ status: string; decision: string; tool: string; edited?: boolean }> {
+  const { data } = await apiClient.post<{
+    status: string
+    decision: string
+    tool: string
+    edited?: boolean
+  }>(`/runs/${id}/approve`, {
+    decision,
+    note: note?.trim() || null,
+    ...(editedArguments ? { edited_arguments: editedArguments } : {}),
+  })
   return data
 }
 

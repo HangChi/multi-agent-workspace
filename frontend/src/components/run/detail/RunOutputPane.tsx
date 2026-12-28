@@ -13,8 +13,12 @@ import { LogPanel, type LogEntry } from '../LogPanel'
 import type { StepStreamBuffer } from '../StepList'
 import { RunArtifactList } from './RunArtifactList'
 import { RunBlackboardPanel } from './RunBlackboardPanel'
+import { RunCodeDiffPanel } from './RunCodeDiffPanel'
+import { RunFeedbackBar } from './RunFeedbackBar'
+import { RunMemoryHitsPanel } from './RunMemoryHitsPanel'
 import { RunOutputBody } from './RunOutputBody'
 import { RunStepInspector } from './RunStepInspector'
+import { RunWaterfallPanel } from './RunWaterfallPanel'
 import type { RunStageTab } from './RunStageTabBar'
 import type { PipelineStage, TraceEntry } from './runDetailUtils'
 
@@ -41,6 +45,19 @@ interface Props {
   sharedStateItems?: api.RunSharedStateItem[]
   sharedStateLoading?: boolean
   onRefreshSharedState?: () => void
+  memoryHitItems?: api.RunMemoryHitItem[]
+  memoryHitsLoading?: boolean
+  onRefreshMemoryHits?: () => void
+  codeDiff?: api.RunCodeChange | null
+  codeDiffLoading?: boolean
+  onRefreshCodeDiff?: () => void
+  onCodeDiffUpdated?: (updated: api.RunCodeChange) => void
+  runTrace?: api.RunTrace | null
+  runTraceLoading?: boolean
+  onRefreshTrace?: () => void
+  canFork?: boolean
+  onForkStep?: (payload: api.RunForkPayload) => Promise<void>
+  readOnly?: boolean
 }
 
 export function RunOutputPane({
@@ -66,6 +83,19 @@ export function RunOutputPane({
   sharedStateItems = [],
   sharedStateLoading = false,
   onRefreshSharedState,
+  memoryHitItems = [],
+  memoryHitsLoading = false,
+  onRefreshMemoryHits,
+  codeDiff = null,
+  codeDiffLoading = false,
+  onRefreshCodeDiff,
+  onCodeDiffUpdated,
+  runTrace = null,
+  runTraceLoading = false,
+  onRefreshTrace,
+  canFork = false,
+  onForkStep,
+  readOnly = false,
 }: Props) {
   return (
     <div
@@ -81,6 +111,29 @@ export function RunOutputPane({
           socketLabel={socketLabel}
           onClear={onClearLogs}
         />
+      ) : activeTab === 'waterfall' && !inspectedStep ? (
+        <RunWaterfallPanel
+          runId={run.id}
+          trace={runTrace}
+          loading={runTraceLoading}
+          onRefresh={() => onRefreshTrace?.()}
+        />
+      ) : activeTab === 'memories' && !inspectedStep ? (
+        <RunMemoryHitsPanel
+          items={memoryHitItems}
+          loading={memoryHitsLoading}
+          onRefresh={() => onRefreshMemoryHits?.()}
+        />
+      ) : activeTab === 'diff' && !inspectedStep ? (
+        <RunCodeDiffPanel
+          key={run.id}
+          runId={run.id}
+          change={codeDiff}
+          loading={codeDiffLoading}
+          readOnly={readOnly}
+          onRefresh={() => onRefreshCodeDiff?.()}
+          onUpdated={onCodeDiffUpdated}
+        />
       ) : activeTab === 'blackboard' && !inspectedStep ? (
         <RunBlackboardPanel
           items={sharedStateItems}
@@ -88,7 +141,12 @@ export function RunOutputPane({
           onRefresh={() => onRefreshSharedState?.()}
         />
       ) : inspectedStep ? (
-        <RunStepInspector step={inspectedStep} stream={streams[inspectedStep.seq]} />
+        <RunStepInspector
+          step={inspectedStep}
+          stream={streams[inspectedStep.seq]}
+          canFork={canFork}
+          onForkStep={onForkStep}
+        />
       ) : activeTab === 'raw' && run.result ? (
         <pre className="max-w-3xl overflow-x-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-surface-muted/60 p-4 font-mono text-xs leading-relaxed text-ink-soft">
           {JSON.stringify(run.result, null, 2)}
@@ -104,6 +162,8 @@ export function RunOutputPane({
             liveTraceEntries={liveTraceEntries}
             pipelineStages={pipelineStages}
           />
+
+          {terminal && !readOnly && <RunFeedbackBar key={run.id} runId={run.id} />}
 
           <RunArtifactList
             runId={run.id}

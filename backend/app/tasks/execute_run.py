@@ -24,9 +24,12 @@ import structlog
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import otel
 from app.core.audit import write_audit
 from app.core.config import settings
 from app.core.db import SessionLocal
+from app.executors.a2a_tool import CALL_A2A_AGENT_TOOL, A2AAgentExecutor
+from app.executors.byoa_adapter import execute_byoa_in_sandbox, is_byoa_runtime
 from app.executors.catalog import CATALOG
 from app.executors.delegate_tool import (
     DELEGATE_SPECIALIST_TOOL,
@@ -50,10 +53,20 @@ from app.executors.memory_tools import (
     MemorySaveExecutor,
     MemorySearchExecutor,
 )
+from app.executors.openapi_tool import build_openapi_executors
 from app.executors.sandbox import build_executors
 from app.executors.sandbox_client import INPUT_DIR, UPSTREAM_DIR, InputFile
+from app.executors.sandbox_session import PersistentSandboxSession
+from app.executors.skill_tools import (
+    LOAD_SKILL_TOOL,
+    READ_SKILL_RESOURCE_TOOL,
+    RUNTIME_SKILL_TOOL_NAMES,
+    LoadSkillExecutor,
+    ReadSkillResourceExecutor,
+)
 from app.models.agent import Agent
 from app.models.artifact import Artifact
+from app.models.coding_workflow import RunCodeChange
 from app.models.request import Request
 from app.models.request_dependency import RequestDependency
 from app.models.run import Run
@@ -80,9 +93,15 @@ from app.orchestrator.runner import (
 from app.orchestrator.state_machine import RunStatus, transition
 from app.services import (
     artifact_service,
+    external_a2a_service,
+    git_workflow_service,
+    knowledge_base_service,
     llm_provider_service,
     memory_service,
+    openapi_tool_service,
     project_context_service,
+    skill_service,
+    trace_service,
 )
 from app.services.artifact_service import (
     LoadedAttachment,
@@ -1177,6 +1196,12 @@ async def _schedule_auto_retry(db, run: Run, exc: BaseException) -> bool:
     return True
 
 
+def _is_public_published_endpoint_run(run: Run) -> bool:
+    return isinstance(run.result, dict) and bool(
+        run.result.get("published_endpoint_public")
+    )
+
+
 async def _authorize_tool_now(
     db: AsyncSession,
     *,
@@ -1201,10 +1226,17 @@ async def _authorize_tool_now(
     只查标量列（`Agent.tools` / `Tool.name`）而不是拿 ORM 对象：Worker 用的是
     长驻会话，改配置的人在别的连接上提交，ORM 身份映射里的旧对象看不见变化。
     """
+    if _is_public_published_endpoint_run(run) and (
+        name == CALL_A2A_AGENT_TOOL or name.startswith("openapi_")
+    ):
+        return False
     if (
         name == PROJECT_KNOWLEDGE_TOOL_NAME
         or name == DELEGATE_SPECIALIST_TOOL
+        or name == CALL_A2A_AGENT_TOOL
         or name in RUNTIME_MEMORY_TOOL_NAMES
+        or name in RUNTIME_SKILL_TOOL_NAMES
+        or name.startswith("openapi_")
     ):
         return True
     if name in external_executors:
@@ -1453,18 +1485,39 @@ async def _execute(
         await db.flush()
         await db.commit()
 
-    # 加载项目上下文包 + 三层长期记忆 + 需求评论讨论（P1 + P2）
+    # 加载项目上下文包 + 已挂载全局知识库 + 三层长期记忆 + 需求评论讨论（P1 + P2 + 047）
     query_hint = f"{request.title}\n{request.description or ''}"
+    project_id_for_run = getattr(request, "project_id", None)
     project_bundle = await project_context_service.load_project_context_bundle(
-        db, getattr(request, "project_id", None), query=query_hint
+        db, project_id_for_run, query=query_hint
     )
+    (
+        mounted_kb_docs,
+        mounted_kb_ids,
+    ) = await knowledge_base_service.load_mounted_knowledge_docs(
+        db,
+        project_id=project_id_for_run,
+        agent_id=getattr(agent, "id", None) if agent is not None else None,
+    )
+    combined_knowledge_docs = [*project_bundle.docs, *mounted_kb_docs]
+    combined_knowledge_section = project_bundle.knowledge_section
+    if mounted_kb_docs:
+        combined_knowledge_section = (
+            await project_context_service.format_project_knowledge_for_query_async(
+                combined_knowledge_docs, query=query_hint
+            )
+        )
     memory_bundle = await memory_service.load_memory_context_for_run(
         db,
         user_id=run.owner_id,
-        project_id=getattr(request, "project_id", None),
+        project_id=project_id_for_run,
         request_id=run.request_id,
         query=query_hint,
     )
+    if memory_bundle.hits:
+        await memory_service.record_run_memory_hits(
+            db, run_id=run.id, hits=memory_bundle.hits
+        )
 
     # P2：图节点或组成员级提示词追加（无需克隆即可复用同一 Agent 承担不同职责）
     if (
@@ -1534,20 +1587,27 @@ async def _execute(
             runner_extra["on_llm_endpoint_result"] = _record_health
 
     runtime_extra_executors: dict[str, Any] = dict(external_executors)
-    if project_bundle.docs:
+    has_real_db = callable(getattr(db, "execute", None))
+    if combined_knowledge_docs:
         runtime_extra_executors[PROJECT_KNOWLEDGE_TOOL_NAME] = (
-            ProjectKnowledgeSearchExecutor(project_bundle.docs)
+            ProjectKnowledgeSearchExecutor(
+                combined_knowledge_docs,
+                db=db if has_real_db else None,
+                project_id=project_id_for_run,
+                kb_ids=mounted_kb_ids,
+            )
         )
 
-    has_real_db = callable(getattr(db, "execute", None))
-    project_id_for_run = getattr(request, "project_id", None)
     if has_real_db and (
         memory_bundle.user_memory_system_section
         or memory_bundle.project_memory_section
         or project_id_for_run
     ):
         runtime_extra_executors[MEMORY_SEARCH_TOOL] = MemorySearchExecutor(
-            db, user_id=run.owner_id, project_id=project_id_for_run
+            db,
+            user_id=run.owner_id,
+            project_id=project_id_for_run,
+            run_id=run.id,
         )
     if has_real_db and project_id_for_run:
         runtime_extra_executors[MEMORY_SAVE_TOOL] = MemorySaveExecutor(
@@ -1556,6 +1616,49 @@ async def _execute(
             project_id=project_id_for_run,
             run_id=run.id,
         )
+    skills_discovery_section = ""
+    is_public_endpoint_run = _is_public_published_endpoint_run(run)
+    if has_real_db:
+        if not is_public_endpoint_run:
+            try:
+                ext_a2a_agents = await external_a2a_service.list_external_agents(
+                    db, owner_id=run.owner_id, enabled_only=True
+                )
+                if ext_a2a_agents:
+                    runtime_extra_executors[CALL_A2A_AGENT_TOOL] = A2AAgentExecutor(
+                        ext_a2a_agents
+                    )
+            except Exception as exc:  # noqa: BLE001 - 外部 A2A 加载失败不阻断正常执行
+                logger.warning("load_external_a2a_agents_failed: %s", exc)
+        try:
+            visible_skills = await skill_service.list_visible_skills(
+                db, user_id=run.owner_id, enabled_only=True
+            )
+            if visible_skills:
+                skills_discovery_section = (
+                    skill_service.format_skills_discovery_catalog(visible_skills)
+                )
+                system_appendices.append(skills_discovery_section)
+                runner_extra["system_prompt_appendix"] = "\n\n".join(system_appendices)
+                runtime_extra_executors[LOAD_SKILL_TOOL] = LoadSkillExecutor(
+                    visible_skills
+                )
+                runtime_extra_executors[READ_SKILL_RESOURCE_TOOL] = (
+                    ReadSkillResourceExecutor(visible_skills)
+                )
+        except Exception as exc:  # noqa: BLE001 - 技能加载失败不阻断正常执行
+            logger.warning("load_agent_skills_failed: %s", exc)
+        if not is_public_endpoint_run:
+            try:
+                openapi_sets = await openapi_tool_service.list_toolsets(
+                    db, owner_id=run.owner_id, enabled_only=True
+                )
+                if openapi_sets:
+                    runtime_extra_executors.update(
+                        build_openapi_executors(openapi_sets)
+                    )
+            except Exception as exc:  # noqa: BLE001 - OpenAPI 工具加载失败不阻断正常执行
+                logger.warning("load_openapi_toolsets_failed: %s", exc)
     root_run_id = run.parent_run_id or run.id
     if has_real_db and (run.parent_run_id is not None or run.strategy == "supervisor"):
         runtime_extra_executors[BLACKBOARD_READ_TOOL] = BlackboardReadExecutor(
@@ -1731,14 +1834,32 @@ async def _execute(
             if callable(set_upstream):
                 set_upstream(upstream_input_files)
 
-    has_sandbox = any(name in runner.executors for name in ("run_python", "run_shell"))
+    has_sandbox = any(
+        name in runner.executors
+        for name in ("run_python", "run_shell", "browser_action")
+    )
+    persistent_sandbox: PersistentSandboxSession | None = None
+    if getattr(agent, "sandbox_persistent", False) and any(
+        name in runner.executors for name in ("run_python", "run_shell")
+    ):
+        persistent_sandbox = PersistentSandboxSession(
+            run_id=run.id,
+            input_files=input_files,
+            upstream_files=upstream_input_files,
+            ttl_seconds=int(getattr(agent, "max_run_seconds", 1800) or 1800),
+        )
+        for tool_name in ("run_python", "run_shell"):
+            ex = runner.executors.get(tool_name)
+            if ex is not None and hasattr(ex, "persistent_session"):
+                ex.persistent_session = persistent_sandbox
+
     request_text, user_content = _build_request_prompt_and_parts(
         request, loaded_attachments, has_sandbox=has_sandbox
     )
 
     extra_sections: list[str] = []
-    if project_bundle.knowledge_section:
-        extra_sections.append(project_bundle.knowledge_section)
+    if combined_knowledge_section:
+        extra_sections.append(combined_knowledge_section)
     if memory_bundle.project_memory_section:
         extra_sections.append(memory_bundle.project_memory_section)
     if memory_bundle.request_comments_section:
@@ -1762,6 +1883,28 @@ async def _execute(
         graph_summary, _ = await build_graph_upstream_context(db, run)
         if graph_summary:
             extra_sections.append(graph_summary)
+        # 048：若上游编码节点产生了代码 Diff，自动透传给下游 QA Review 节点
+        if has_real_db:
+            upstream_changes = list(
+                (
+                    await db.execute(
+                        select(RunCodeChange)
+                        .join(Run, Run.id == RunCodeChange.run_id)
+                        .where(
+                            Run.parent_run_id == run.parent_run_id,
+                            Run.id != run.id,
+                        )
+                        .order_by(RunCodeChange.created_at.desc())
+                        .limit(3)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for ch in upstream_changes:
+                extra_sections.append(
+                    git_workflow_service.format_code_change_for_qa_prompt(ch)
+                )
 
     if upstream_artifacts:
         upstream_section = _build_upstream_artifacts_section(
@@ -1800,21 +1943,175 @@ async def _execute(
         )
 
     try:
-        final_status = await runner.run(
-            run=run,
-            request_text=request_text,
-            user_content=user_content,
-            prior_turns=prior_turns,
-            save_step=save_step,
-            publish_event=publish_event,
-            set_status=set_status,
-            set_cost=set_cost,
-            extra_user_messages=extra_messages,
-            should_abort=check_cancelled,
-            fast_abort_check=lambda: run_events.is_run_cancelled_fast(run.id),
-            initial_seq=last_seq,
-            initial_llm_steps=initial_llm_steps,
+        agent_runtime_type = (
+            getattr(agent, "runtime_type", "react") if agent is not None else "react"
         )
+        if agent is not None and is_byoa_runtime(agent_runtime_type):
+            # 048：BYOA 外部 Coding Agent 受控沙箱执行路径
+            if run.status != RunStatus.RUNNING.value:
+                transition(run, RunStatus.RUNNING)
+                await db.commit()
+                run_events.status_change(run.id, RunStatus.RUNNING.value)
+
+            git_repo = await git_workflow_service.get_project_git_repo_model(
+                db, project_id_for_run
+            )
+            r_cfg = (
+                agent.runtime_config if isinstance(agent.runtime_config, dict) else {}
+            )
+            base_branch = git_repo.default_branch if git_repo is not None else "main"
+            prefix = git_repo.branch_prefix if git_repo is not None else "aw/"
+            head_branch = (
+                f"{prefix.rstrip('/')}/{run.id[:8]}" if git_repo is not None else ""
+            )
+            test_cmd = (
+                str(
+                    r_cfg.get("test_command")
+                    or (git_repo.test_command if git_repo is not None else "")
+                    or ""
+                ).strip()
+                or None
+            )
+
+            full_byoa_prompt = request_text
+            if system_appendices:
+                full_byoa_prompt = (
+                    f"{agent.system_prompt}\n\n"
+                    + "\n\n".join(system_appendices)
+                    + f"\n\n{request_text}"
+                )
+            elif agent.system_prompt:
+                full_byoa_prompt = f"{agent.system_prompt}\n\n{request_text}"
+
+            if settings.guardrails_enabled and settings.guardrails_redact_pii:
+                from app.core import guardrails
+
+                full_byoa_prompt, _ = guardrails.redact_sensitive_text(full_byoa_prompt)
+
+            async def _emit_byoa_log(msg: str) -> None:
+                await publish_event({"type": "log_line", "level": "info", "line": msg})
+
+            byoa_out, byoa_exit, byoa_dur_ms = await execute_byoa_in_sandbox(
+                run_id=run.id,
+                runtime_type=agent_runtime_type,
+                runtime_config=r_cfg,
+                prompt=full_byoa_prompt,
+                model=agent.model,
+                timeout_seconds=int(agent.max_run_seconds or 1800),
+                input_files=[*input_files, *upstream_input_files],
+                repo_url=git_repo.repo_url if git_repo is not None else None,
+                base_branch=base_branch,
+                head_branch=head_branch,
+                test_command=test_cmd,
+                on_log=_emit_byoa_log,
+                abort_check=lambda: bool(run_events.is_run_cancelled_fast(run.id)),
+            )
+
+            seq_tool = last_seq + 1
+            await save_step(
+                {
+                    "seq": seq_tool,
+                    "kind": "tool",
+                    "tool_name": f"byoa_{agent_runtime_type}",
+                    "input": {
+                        "runtime_type": agent_runtime_type,
+                        "repo_url": git_repo.repo_url if git_repo else None,
+                        "head_branch": byoa_out.head_branch or head_branch,
+                        "test_command": test_cmd,
+                    },
+                    "output": {
+                        "exit_code": byoa_exit,
+                        "tool_events": byoa_out.tool_events,
+                        "test_exit_code": byoa_out.test_exit_code,
+                        "input_tokens": byoa_out.input_tokens,
+                        "output_tokens": byoa_out.output_tokens,
+                    },
+                    "duration_ms": byoa_dur_ms,
+                    "cost_cents": byoa_out.cost_cents,
+                    "status": "completed" if byoa_exit == 0 else "failed",
+                }
+            )
+            run.cost_cents = int(run.cost_cents or 0) + byoa_out.cost_cents
+            run.cost_micros = (
+                int(getattr(run, "cost_micros", 0) or 0)
+                + byoa_out.cost_cents * 1_000_000
+            )
+            if run.cost_cents > int(agent.cost_limit_cents or 10000):
+                run.error = f"BYOA 执行成本 ({run.cost_cents} 分) 超出 Agent 上限 ({agent.cost_limit_cents} 分)"
+                transition(run, RunStatus.FAILED)
+                raise CostLimitExceeded(run.error)
+
+            if (byoa_out.unified_diff or head_branch) and has_real_db:
+                await git_workflow_service.upsert_run_code_change(
+                    db,
+                    run_id=run.id,
+                    project_id=project_id_for_run,
+                    runtime_type=agent_runtime_type,
+                    repo_url=git_repo.repo_url if git_repo else None,
+                    base_branch=base_branch,
+                    head_branch=byoa_out.head_branch or head_branch,
+                    commit_sha=byoa_out.commit_sha,
+                    unified_diff=byoa_out.unified_diff,
+                    test_command=test_cmd,
+                    test_exit_code=byoa_out.test_exit_code,
+                    test_output=byoa_out.test_output,
+                )
+
+            await save_step(
+                {
+                    "seq": seq_tool + 1,
+                    "kind": "final",
+                    "output": {"answer": byoa_out.answer},
+                    "duration_ms": 0,
+                    "cost_cents": 0,
+                    "status": "completed" if byoa_exit == 0 else "failed",
+                }
+            )
+
+            preserved_meta = {
+                k: v
+                for k, v in (run.result or {}).items()
+                if k in {"published_endpoint_id", "published_endpoint_public"}
+            }
+            if byoa_exit != 0:
+                run.error = f"BYOA 运行时 `{agent_runtime_type}` 执行失败（exit={byoa_exit}）：{byoa_out.answer[:300]}"
+                run.result = {
+                    **preserved_meta,
+                    "answer": byoa_out.answer,
+                    "runtime_type": agent_runtime_type,
+                    "exit_code": byoa_exit,
+                }
+                transition(run, RunStatus.FAILED)
+                await db.commit()
+                run_events.run_failed(run.id, run.error)
+                final_status = "failed"
+            else:
+                run.result = {
+                    **preserved_meta,
+                    "answer": byoa_out.answer,
+                    "runtime_type": agent_runtime_type,
+                    "head_branch": byoa_out.head_branch or head_branch,
+                    "commit_sha": byoa_out.commit_sha,
+                    "test_exit_code": byoa_out.test_exit_code,
+                }
+                transition(run, RunStatus.COMPLETED)
+                final_status = "completed"
+        else:
+            final_status = await runner.run(
+                run=run,
+                request_text=request_text,
+                user_content=user_content,
+                prior_turns=prior_turns,
+                save_step=save_step,
+                publish_event=publish_event,
+                set_status=set_status,
+                set_cost=set_cost,
+                extra_user_messages=extra_messages,
+                should_abort=check_cancelled,
+                fast_abort_check=lambda: run_events.is_run_cancelled_fast(run.id),
+                initial_seq=last_seq,
+                initial_llm_steps=initial_llm_steps,
+            )
         # 不做整批补写：每个 step 都已在 save_step 里当场落库并提交（见那里
         # 的注释——终态可见时历史必须已完整）。此处只需提交 run 自身的字段变更
         # （result / status / cost），`steps` 列表只是内存副本。
@@ -1846,7 +2143,7 @@ async def _execute(
         # FR-018：runner 可能以 cancelled 返回（外部取消），不发 completed 事件
         if final_status == "cancelled":
             run_events.run_cancelled(run.id)
-        else:
+        elif final_status == "completed":
             run_events.run_completed(run.id, run.result)
     except NeedsInput as exc:
         await db.commit()
@@ -1869,6 +2166,11 @@ async def _execute(
             return
         await _fail_run(db, run, f"执行异常: {exc}", settle=False)
     finally:
+        if persistent_sandbox is not None:
+            try:
+                persistent_sandbox.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("persistent_sandbox_close_failed: %s", exc)
         # pipeline / map_reduce：无论成功/失败/挂起，都据当前状态推进链路或收敛父 Run
         if run.strategy == "pipeline" and run.parent_run_id:
             try:
@@ -1897,6 +2199,23 @@ async def _execute(
                 await db.commit()
         except Exception:
             logger.exception("request_settle_failed", run_id=_run_id_for_log(run))
+        await _maybe_export_otel(db, run)
+
+
+async def _maybe_export_otel(db: AsyncSession, run: Run) -> None:
+    """在 Run 进入终态后异步推送 OTLP GenAI Trace（失败绝不阻断主链路）。"""
+    if not otel.is_otel_enabled() or run.status not in {
+        "completed",
+        "failed",
+        "cancelled",
+        "timeout",
+    }:
+        return
+    try:
+        trace_out, root_started = await trace_service.build_run_trace(db, run_id=run.id)
+        await otel.export_trace_otlp(trace_out, root_started_at=root_started)
+    except Exception as exc:  # noqa: BLE001 - OTLP 导出永不阻断主链路
+        logger.warning("otel_export_hook_failed", error=str(exc)[:200])
 
 
 async def _fail_outside_execute(
@@ -1932,6 +2251,7 @@ async def _fail_outside_execute(
             await db.commit()
     except Exception:
         logger.exception("request_settle_failed", run_id=_run_id_for_log(run))
+    await _maybe_export_otel(db, run)
 
 
 @celery_app.task(name="app.tasks.execute_run.execute_run", bind=True, max_retries=2)

@@ -34,6 +34,11 @@ class Settings(BaseSettings):
     sentry_traces_sample_rate: float = 0.0
     sentry_send_default_pii: bool = False
 
+    # 045：OpenTelemetry GenAI OTLP HTTP/JSON 导出（留空即完全关闭，零额外开销）
+    otel_exporter_otlp_endpoint: str = ""
+    otel_exporter_otlp_headers: str = ""
+    otel_service_name: str = "agent-workbench"
+
     # 外部通知通道是否允许私网目标（018）。默认 False：用户填的 URL 由**服务器**
     # 去请求，任意外网地址 + 内网可达性 = SSRF。默认只放行公网。
     # 纯内网部署（接收端就是 10.x 的内部告警网关）时由运维开启；开启后仍拦
@@ -158,11 +163,28 @@ class Settings(BaseSettings):
     # P2：渐进式上下文压缩（达到上下文预算 65% 时自动总结较早历史，失败无损降级为硬裁剪）
     llm_compaction_enabled: bool = True
     llm_compaction_ratio: float = 0.65
-    # P2：可选语义向量检索（配置模型名后启用 Embedding + BM25 RRF 混合检索；留空零开销）
+    # P2/047：可选语义向量检索与 pgvector / Reranker 重排配置（留空零开销）
     embedding_model: str = ""
     embedding_api_base: str = ""
     embedding_api_key: str = ""
     embedding_timeout_seconds: float = 10.0
+    embedding_vector_dim: int = 1536
+    pgvector_enabled: bool = True
+    reranker_model: str = ""
+    reranker_api_base: str = ""
+    reranker_api_key: str = ""
+    reranker_timeout_seconds: float = 10.0
+
+    # 048：BYOA 外部 Coding Agent 与 Git Worktree 研发工作流配置
+    git_worktree_base_dir: str = "/tmp/aw-worktrees"
+    git_allow_local_repos: bool = False
+    byoa_default_sandbox_image: str = "aw-sandbox-python:3.12"
+
+    # 049：运行时 LLM Guardrails（出站脱敏、反 Prompt Injection、工具参数级高危命令拦截）
+    guardrails_enabled: bool = True
+    guardrails_redact_pii: bool = True
+    guardrails_detect_prompt_injection: bool = True
+    guardrails_block_dangerous_tools: bool = True
 
     # CORS
     cors_origins: str = Field(default="http://localhost:5173")
@@ -192,7 +214,7 @@ class Settings(BaseSettings):
     # - sbx_gpu_enabled: 默认关闭；开启后按 sbx_gpu_devices（all 或逗号分隔 GPU ID）透传算力卡
     sbx_seccomp_mode: str = "builtin"
     sbx_runtime: str = ""
-    sbx_allowed_runtimes: str = "runc,runsc,sysbox-runc"
+    sbx_allowed_runtimes: str = "runc,runsc,sysbox-runc,kata-runtime,kata-fc"
     sbx_gpu_enabled: bool = False
     sbx_gpu_devices: str = "all"
     # 单次执行时长上限（秒）：默认值与硬上限。请求超过硬上限直接拒绝，

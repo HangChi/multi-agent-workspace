@@ -9,9 +9,11 @@ import {
   addGroupMember,
   createGroup,
   deleteGroup,
+  exportGroupDsl,
   fetchAgents,
   fetchGroups,
   Group,
+  importGroupDsl,
   reorderGroupMembers,
   removeGroupMember,
   RoutingStrategy,
@@ -25,7 +27,8 @@ import { Card } from '../components/ui/Card'
 import { useConfirm } from '../components/ui/useConfirm'
 import { EmptyState } from '../components/ui/EmptyState'
 import { ErrorBanner } from '../components/ui/ErrorBanner'
-import { Input, Select } from '../components/ui/Field'
+import { Input, Select, Textarea } from '../components/ui/Field'
+import { Modal } from '../components/ui/Modal'
 import { Icon } from '../components/ui/Icons'
 import type { IconName } from '../components/ui/Icons'
 import { Page } from '../components/ui/Page'
@@ -236,6 +239,46 @@ export function GroupPage() {
   const [showForm, setShowForm] = useState(false)
   const [editing, setEditing] = useState<Group | null>(null)
   const [graphEditing, setGraphEditing] = useState<Group | null>(null)
+  const [showDslModal, setShowDslModal] = useState(false)
+  const [dslRawText, setDslRawText] = useState('')
+  const [dslNameOverride, setDslNameOverride] = useState('')
+  const [exportingDslId, setExportingDslId] = useState<string | null>(null)
+
+  const importDslMut = useMutation({
+    mutationFn: () =>
+      importGroupDsl({
+        raw_dsl: dslRawText,
+        name_override: dslNameOverride.trim() || null,
+      }),
+    onSuccess: (created) => {
+      setShowDslModal(false)
+      setDslRawText('')
+      setDslNameOverride('')
+      void qc.invalidateQueries({ queryKey: ['groups'] })
+      void qc.invalidateQueries({ queryKey: dictKeys.activeAgents })
+      toast.success(`已从 DSL 导入工作流组「${created.name}」`)
+    },
+    onError: (err) => setError(extractError(err)),
+  })
+
+  const handleExportDsl = async (group: Group) => {
+    setExportingDslId(group.id)
+    try {
+      const yamlText = await exportGroupDsl(group.id, 'yaml')
+      const blob = new Blob([yamlText], { type: 'application/x-yaml;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${group.name.replace(/\s+/g, '-')}-workflow.yaml`
+      a.click()
+      URL.revokeObjectURL(url)
+      toast.success('已导出工作流 YAML DSL')
+    } catch (err) {
+      setError(extractError(err))
+    } finally {
+      setExportingDslId(null)
+    }
+  }
   const [expanded, setExpanded] = useState<string | null>(null)
   const [page, setPage] = useState(1)
   /** 组名筛选（后端 /groups 无 q 参数——只过滤当前页，文案说清范围） */
@@ -422,6 +465,9 @@ export function GroupPage() {
                 收起
               </Button>
             )}
+            <Button variant="secondary" leftIcon="upload" onClick={() => setShowDslModal(true)}>
+              导入 DSL
+            </Button>
             <Button variant="primary" leftIcon="plus" onClick={openCreate}>
               新建组
             </Button>
@@ -577,6 +623,15 @@ export function GroupPage() {
                       onClick={() => setExpanded(isExpanded ? null : group.id)}
                     >
                       {isExpanded ? '收起' : '管理成员'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      leftIcon="download"
+                      loading={exportingDslId === group.id}
+                      onClick={() => void handleExportDsl(group)}
+                    >
+                      导出 DSL
                     </Button>
                     <Button
                       size="sm"
@@ -780,6 +835,45 @@ export function GroupPage() {
           }}
         />
       )}
+      <Modal
+        open={showDslModal}
+        onClose={() => setShowDslModal(false)}
+        title="导入工作流 DSL（YAML / JSON）"
+        description="粘贴从其他环境导出的单份 YAML/JSON 工作流 DSL，自动重建或复用成员 Agent 与图拓扑。"
+        size="lg"
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setShowDslModal(false)}>
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              loading={importDslMut.isPending}
+              disabled={!dslRawText.trim()}
+              onClick={() => importDslMut.mutate()}
+            >
+              导入工作流
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <Input
+            label="工作流名称覆盖（可选，留空沿用 DSL 内名称）"
+            value={dslNameOverride}
+            onChange={(e) => setDslNameOverride(e.target.value)}
+            placeholder="例如：生产环境评审工作流"
+          />
+          <Textarea
+            label="YAML / JSON DSL 内容"
+            rows={10}
+            value={dslRawText}
+            onChange={(e) => setDslRawText(e.target.value)}
+            placeholder="dsl_version: '1.0'\nkind: agent_workbench_workflow\ngroup: ..."
+            className="font-mono text-xs"
+          />
+        </div>
+      </Modal>
     </Page>
   )
 }

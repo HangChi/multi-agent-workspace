@@ -1,4 +1,5 @@
 import { apiClient } from './client'
+import type { AgentRuntimeType } from './agents'
 
 // ---------- Agent 模板与克隆（005）----------
 
@@ -25,6 +26,9 @@ export interface AgentTemplate {
   approval_tools?: string[]
   output_schema?: Record<string, unknown> | null
   variables_schema?: Record<string, unknown> | null
+  sandbox_persistent?: boolean
+  runtime_type?: AgentRuntimeType
+  runtime_config?: Record<string, unknown> | null
   cost_limit_cents: number
   egress_mode: 'default' | 'restricted'
   created_at: string
@@ -49,6 +53,9 @@ export interface AgentFromTemplateRequest {
   approval_tools?: string[]
   output_schema?: Record<string, unknown> | null
   variables?: Record<string, string> | null
+  sandbox_persistent?: boolean
+  runtime_type?: AgentRuntimeType
+  runtime_config?: Record<string, unknown> | null
   cost_limit_cents?: number
   egress_mode?: 'default' | 'restricted'
 }
@@ -158,6 +165,9 @@ export interface TemplateExportPayload {
   approval_tools?: string[]
   output_schema?: Record<string, unknown> | null
   variables_schema?: Record<string, unknown> | null
+  sandbox_persistent?: boolean
+  runtime_type?: AgentRuntimeType
+  runtime_config?: Record<string, unknown> | null
   cost_limit_cents: number
   egress_mode: 'default' | 'restricted'
 }

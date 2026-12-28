@@ -17,6 +17,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     CheckConstraint,
     DateTime,
     Enum,
@@ -86,6 +87,15 @@ class AgentTemplate(Base):
         default="default",
         server_default="default",
     )
+    # 046：Run 级持久沙箱会话开关（与 Agent.sandbox_persistent 对齐）
+    sandbox_persistent: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    # 048：BYOA 执行运行时（与 Agent.runtime_type / runtime_config 对齐）
+    runtime_type: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="react", server_default="react"
+    )
+    runtime_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     # 023：可见性。private（默认）= 只有自己能用；team = 所有成员可见且可「从模板
     # 创建」，但仍只有所有者能改。内置模板（owner_id IS NULL）恒视为 team。

@@ -41,6 +41,11 @@ class Run(Base):
     parent_run_id: Mapped[str | None] = mapped_column(
         ForeignKey("runs.id"), nullable=True
     )
+    # 045：时间旅行调试（Step-level Fork / Replay）谱系指针，绝不篡改原 Run
+    forked_from_run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("runs.id", ondelete="SET NULL"), nullable=True
+    )
+    forked_from_step_seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
     owner_id: Mapped[str] = mapped_column(
         ForeignKey("users.id"), nullable=False, index=True
     )
@@ -137,8 +142,17 @@ class Run(Base):
     artifacts = relationship(
         "Artifact", back_populates="run", cascade="all, delete-orphan"
     )
-    parent_run = relationship("Run", remote_side=[id], back_populates="child_runs")
-    child_runs = relationship("Run", back_populates="parent_run")
+    parent_run = relationship(
+        "Run",
+        remote_side=[id],
+        foreign_keys=[parent_run_id],
+        back_populates="child_runs",
+    )
+    child_runs = relationship(
+        "Run",
+        foreign_keys=[parent_run_id],
+        back_populates="parent_run",
+    )
 
     # ---- 状态机协议（state_machine.RunLike）----
 

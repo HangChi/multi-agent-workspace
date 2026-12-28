@@ -160,6 +160,52 @@ CATALOG: dict[str, ToolSpec] = {
         },
         timeout_seconds=120,
     ),
+    "browser_action": ToolSpec(
+        name="browser_action",
+        display_name="浏览器交互",
+        description=(
+            "在隔离 Playwright 浏览器沙箱中打开网页、提取渲染后正文/链接、点击元素、"
+            "填写表单或截取页面截图（截图自动保存至 /workspace/output/ 作为制品交付）。"
+            "仅支持公网 http/https 页面，遵守当前 Agent 的出网策略。"
+        ),
+        kind="sandbox",
+        param_schema={
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["goto", "extract", "click", "fill", "screenshot"],
+                    "description": "浏览器动作：goto / extract / click / fill / screenshot",
+                },
+                "url": {
+                    "type": "string",
+                    "description": "目标网页完整 URL（http/https）",
+                },
+                "selector": {
+                    "type": "string",
+                    "description": "CSS 选择器（extract/click/fill 动作使用）",
+                },
+                "text": {
+                    "type": "string",
+                    "description": "填写的文本内容（fill 动作使用）",
+                },
+                "wait_ms": {
+                    "type": "integer",
+                    "description": "加载或交互后等待毫秒数（默认 1000，最大 15000）",
+                },
+                "full_page": {
+                    "type": "boolean",
+                    "description": "screenshot 动作是否截取完整长页",
+                },
+                "timeout_s": {
+                    "type": "integer",
+                    "description": "执行超时（秒）",
+                },
+            },
+            "required": ["action", "url"],
+        },
+        timeout_seconds=120,
+    ),
 }
 
 # 迁移映射：001 时代的旧工具名 → 002 的规范名。

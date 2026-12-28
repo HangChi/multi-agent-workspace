@@ -55,6 +55,9 @@ export function AgentForm({
     egress_mode: initial?.egress_mode ?? 'default',
     approval_tools: initial?.approval_tools ?? [],
     output_schema: initial?.output_schema ?? null,
+    sandbox_persistent: initial?.sandbox_persistent ?? false,
+    runtime_type: initial?.runtime_type ?? 'react',
+    runtime_config: initial?.runtime_config ?? null,
     variables: (() => {
       if (!templateVariablesSchema) return undefined
       const defaults: Record<string, string> = {}
@@ -97,6 +100,15 @@ export function AgentForm({
         : document.getElementById('agent-form-prompt')
       firstInvalid?.focus()
       firstInvalid?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      return
+    }
+    if (
+      (values.runtime_type ?? 'react') === 'custom_cli' &&
+      !String(values.runtime_config?.command ?? '').trim()
+    ) {
+      const cmdInput = document.getElementById('agent-form-byoa-custom-cmd')
+      cmdInput?.focus()
+      cmdInput?.scrollIntoView({ block: 'center', behavior: 'smooth' })
       return
     }
     onSubmit({

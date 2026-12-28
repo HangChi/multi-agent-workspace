@@ -11,6 +11,7 @@ import {
   createMyMemory,
   deleteMyMemory,
   fetchMyMemories,
+  sweepMyMemories,
   updateMyMemory,
 } from '../../api/endpoints'
 import type { MemoryCategory, MemoryEntry } from '../../api/endpoints'
@@ -57,12 +58,27 @@ export function UserMemorySection({ readOnly }: { readOnly?: boolean }) {
         importance: Math.min(10, Math.max(1, Number(importance) || 5)),
         pinned,
       }),
-    onSuccess: () => {
+    onSuccess: (created) => {
       setTitle('')
       setContent('')
       setError(null)
       void qc.invalidateQueries({ queryKey: ['memories', 'me'] })
-      toast.success('已保存个人长期记忆')
+      if (created.reconcile_action === 'merged') {
+        toast.success('检测到相似记忆，已自动去重合并并提升置信度')
+      } else if (created.reconcile_action === 'superseded') {
+        toast.success('已保存新记忆并自动覆盖历史冲突条目')
+      } else {
+        toast.success('已保存个人长期记忆')
+      }
+    },
+    onError: (err) => setError(extractError(err)),
+  })
+
+  const sweepMut = useMutation({
+    mutationFn: () => sweepMyMemories(),
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: ['memories', 'me'] })
+      toast.success(`过期清理完成：归档 ${res.expired_count} 条，有效 ${res.active_count} 条`)
     },
     onError: (err) => setError(extractError(err)),
   })
@@ -101,6 +117,16 @@ export function UserMemorySection({ readOnly }: { readOnly?: boolean }) {
             </p>
           </div>
         </div>
+        {!readOnly && items.length > 0 && (
+          <Button
+            size="xs"
+            variant="secondary"
+            loading={sweepMut.isPending}
+            onClick={() => sweepMut.mutate()}
+          >
+            清理过期记忆
+          </Button>
+        )}
       </div>
 
       {error && (
@@ -129,6 +155,10 @@ export function UserMemorySection({ readOnly }: { readOnly?: boolean }) {
                     <span className="truncate text-ui font-medium text-ink">{entry.title}</span>
                     <span className="font-mono text-[11px] text-ink-faint">
                       重要度 {entry.importance}/10
+                      {entry.confidence !== undefined
+                        ? ` · 置信度 ${Math.round(entry.confidence * 100)}%`
+                        : ''}
+                      {entry.access_count ? ` · 命中 ${entry.access_count}次` : ''}
                     </span>
                   </div>
                   <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-ink-muted">

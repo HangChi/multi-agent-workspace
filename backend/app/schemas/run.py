@@ -24,10 +24,11 @@ class RunReplyIn(BaseModel):
 
 
 class RunApprovalIn(BaseModel):
-    """高风险工具审批决定（033）。"""
+    """高风险工具审批决定（033 + 045 审批前改参 Edit-before-Approve）。"""
 
     decision: Literal["approve", "reject"]
     note: str | None = Field(default=None, max_length=500)
+    edited_arguments: dict[str, Any] | None = None
 
 
 class StepOut(BaseModel):
@@ -96,6 +97,8 @@ class RunOut(BaseModel):
     strategy: str
     sequence: int = 0
     graph_node_id: str | None = None
+    forked_from_run_id: str | None = None
+    forked_from_step_seq: int | None = None
     status: str
     current_step: int = 0
     # 006：第几次尝试（首次为 1，每次自动/手动重试 +1）
@@ -148,11 +151,14 @@ class RunSummaryOut(BaseModel):
     strategy: str
     sequence: int = 0
     graph_node_id: str | None = None
+    forked_from_run_id: str | None = None
+    forked_from_step_seq: int | None = None
     status: str
     current_step: int = 0
     attempt: int = 1
     next_retry_at: datetime | None = None
     error: str | None = None
+    pending_approval: dict[str, Any] | None = None
     cost_cents: int = 0
     cost_micros: int = 0
     started_at: datetime | None = None

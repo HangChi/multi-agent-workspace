@@ -108,6 +108,8 @@ class SandboxExecutor(ToolExecutor):
         egress_snapshot: dict[str, Any] | None = None,
         input_files: Sequence[InputFile] = (),
         upstream_files: Sequence[InputFile] = (),
+        image_override: str | None = None,
+        persistent_session: Any | None = None,
     ) -> None:
         self.execution_id = execution_id or str(uuid.uuid4())
         self.client = client
@@ -116,6 +118,8 @@ class SandboxExecutor(ToolExecutor):
         self.egress_snapshot = egress_snapshot
         self.input_files: tuple[InputFile, ...] = tuple(input_files)
         self.upstream_files: tuple[InputFile, ...] = tuple(upstream_files)
+        self.image_override = image_override
+        self.persistent_session = persistent_session
         self.last_execution_id = self.execution_id
         self.last_code = ""
         self.last_limits: dict[str, Any] = {}
@@ -345,6 +349,46 @@ class SandboxExecutor(ToolExecutor):
                 "stderr": "",
                 "message": "脚本内容超过代码大小限制。",
             }
+        if self.persistent_session is not None:
+            try:
+                outcome, sess_files = self.persistent_session.exec_step(
+                    language=self.language,
+                    code=code,
+                    timeout_s=timeout_s,
+                )
+                status, category = classify_outcome(outcome)
+                return {
+                    "ok": status == "ok",
+                    "status": status,
+                    "error_category": category,
+                    "exit_code": outcome.exit_code,
+                    "stdout": decode_output(outcome.stdout),
+                    "stderr": decode_output(outcome.stderr),
+                    "stdout_truncated": outcome.stdout_truncated,
+                    "stdout_full_bytes": outcome.stdout_full_bytes,
+                    "stderr_truncated": outcome.stderr_truncated,
+                    "stderr_full_bytes": outcome.stderr_full_bytes,
+                    "duration_ms": outcome.duration_ms,
+                    "cpu_ms": outcome.cpu_ms,
+                    "mem_peak_bytes": outcome.mem_peak_bytes,
+                    "limits": self.persistent_session.limits.as_dict(),
+                    "message": _message(category, outcome),
+                    "policy_denied": False,
+                    "_sandbox_egress_accesses": [],
+                    "_sandbox_policy_denied": False,
+                    "_sandbox_artifacts": sess_files,
+                    "_sandbox_artifact_truncated": None,
+                }
+            except SandboxInfraError as exc:
+                return {
+                    "ok": False,
+                    "status": "infra",
+                    "error_category": "infra",
+                    "exit_code": None,
+                    "stdout": "",
+                    "stderr": "",
+                    "message": f"{_ERROR_MESSAGES['infra']}（{exc}）",
+                }
         run = SandboxRun(
             execution_id=self.execution_id,
             language=self.language,  # type: ignore[arg-type]
@@ -356,6 +400,7 @@ class SandboxExecutor(ToolExecutor):
             output_callback=self.output_callback,
             input_files=self.input_files,
             upstream_files=self.upstream_files,
+            image=self.image_override,
         )
         try:
             with run:
@@ -454,9 +499,12 @@ class RunShellExecutor(SandboxExecutor):
 
 def sandbox_executors(**kwargs: Any) -> dict[str, ToolExecutor]:
     """构造沙箱执行器，供后续按 agent.tools 注入。"""
+    from app.executors.browser_tool import BrowserActionExecutor
+
     return {
         "run_python": RunPythonExecutor(**kwargs),
         "run_shell": RunShellExecutor(**kwargs),
+        "browser_action": BrowserActionExecutor(**kwargs),
     }
 
 

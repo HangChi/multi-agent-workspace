@@ -557,6 +557,7 @@ class SandboxRun:
         output_callback: Callable[[str, str], None] | None = None,
         input_files: Sequence[InputFile] = (),
         upstream_files: Sequence[InputFile] = (),
+        image: str | None = None,
     ) -> None:
         if language not in _LANG_SPEC:
             # 白名单式校验：新增语言必须显式加进 _LANG_SPEC，不接受任意字符串
@@ -567,6 +568,7 @@ class SandboxRun:
         self.execution_id = execution_id
         self.language = language
         self.code = code
+        self.image = (image or settings.sbx_image).strip()
         self.input_files: tuple[InputFile, ...] = tuple(input_files)
         self.upstream_files: tuple[InputFile, ...] = tuple(upstream_files)
         self.limits = SandboxLimits(
@@ -827,15 +829,13 @@ class SandboxRun:
         为什么再校验：`settings` 是进程级单例，理论上被改过的进程仍能跑到这里。
         镜像一旦被换成 `alpine` 之外的任意 tag，隔离假设就不成立了。
         """
-        if settings.sbx_image not in settings.sbx_allowed_image_list:
-            raise SandboxInfraError(
-                f"镜像 {settings.sbx_image} 不在白名单内，拒绝启动沙箱"
-            )
+        if self.image not in settings.sbx_allowed_image_list:
+            raise SandboxInfraError(f"镜像 {self.image} 不在白名单内，拒绝启动沙箱")
         try:
-            client.images.get(settings.sbx_image)
+            client.images.get(self.image)
         except ImageNotFound as exc:
             raise SandboxInfraError(
-                f"沙箱镜像 {settings.sbx_image} 不存在，请先构建镜像"
+                f"沙箱镜像 {self.image} 不存在，请先构建镜像"
             ) from exc
         except (APIError, DockerException) as exc:
             raise SandboxInfraError(f"无法校验沙箱镜像：{exc}") from exc
@@ -1071,7 +1071,7 @@ class SandboxRun:
         if egress.source_ipv6:
             endpoint["IPv6Address"] = egress.source_ipv6
         return {
-            "image": settings.sbx_image,
+            "image": self.image,
             "command": list(_LANG_SPEC[self.language][1]),
             "name": self.container_name,
             "detach": True,

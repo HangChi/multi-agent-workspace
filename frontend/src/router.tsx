@@ -46,6 +46,19 @@ const SchedulesPage = lazy(() =>
 const MarketplacePage = lazy(() =>
   import('./pages/MarketplacePage').then((m) => ({ default: m.MarketplacePage }))
 )
+const IntegrationsPage = lazy(() =>
+  import('./pages/IntegrationsPage').then((m) => ({ default: m.IntegrationsPage }))
+)
+const EvalsPage = lazy(() => import('./pages/EvalsPage').then((m) => ({ default: m.EvalsPage })))
+const SkillsAndOpenApiPage = lazy(() =>
+  import('./pages/SkillsAndOpenApiPage').then((m) => ({ default: m.SkillsAndOpenApiPage }))
+)
+const KnowledgeBasePage = lazy(() =>
+  import('./pages/KnowledgeBasePage').then((m) => ({ default: m.KnowledgeBasePage }))
+)
+const MobileApprovalPage = lazy(() =>
+  import('./pages/MobileApprovalPage').then((m) => ({ default: m.MobileApprovalPage }))
+)
 /** 邀请码申请（027）：member 提申请 / admin 审批，懒加载。 */
 const InviteRequestsPage = lazy(() =>
   import('./pages/InviteRequestsPage').then((m) => ({ default: m.InviteRequestsPage }))
@@ -115,6 +128,7 @@ const ROUTE_TITLES: [RegExp, string][] = [
   [/^\/login$/, '登录'],
   [/^\/register$/, '注册'],
   [/^\/runs\//, '运行详情'],
+  [/^\/approvals$/, '移动审批收件箱'],
   [/^\/dashboard$/, '仪表盘'],
   [/^\/agents$/, 'Agent 管理'],
   [/^\/groups$/, 'Agent 组'],
@@ -123,6 +137,10 @@ const ROUTE_TITLES: [RegExp, string][] = [
   [/^\/settings\/schedules$/, '定时调度'],
   [/^\/settings\/notifications$/, '通知渠道'],
   [/^\/settings\/marketplace$/, '工具市场'],
+  [/^\/settings\/integrations$/, '开放集成'],
+  [/^\/settings\/evals$/, '评测调优'],
+  [/^\/settings\/skills$/, '技能与扩展'],
+  [/^\/settings\/knowledge$/, '全局知识库'],
   [/^\/settings\/invite-requests$/, '邀请与准入'],
   [/^\/settings\/organization$/, '组织架构'],
   [/^\/settings\/admin$/, '安全与审计'],
@@ -254,6 +272,14 @@ export function AppRouter() {
           <Route path="groups" element={<Suspended element={<GroupPage />} />} />
           <Route path="projects" element={<Suspended element={<ProjectsPage />} />} />
           <Route path="runs/:runId" element={<Suspended element={<RunDetailPage />} />} />
+          <Route
+            path="approvals"
+            element={
+              <RequireMember>
+                <Suspended element={<MobileApprovalPage />} />
+              </RequireMember>
+            }
+          />
 
           {/* 设置模块：二级导航 + 子页面。
               模板 / 调度 / 工具市场 / 管理后台都从顶部导航挪到这里，
@@ -265,6 +291,38 @@ export function AppRouter() {
             <Route path="templates" element={<Navigate to="/agents?tab=templates" replace />} />
             <Route path="schedules" element={<Suspended element={<SchedulesPage />} />} />
             <Route path="marketplace" element={<Suspended element={<MarketplacePage />} />} />
+            <Route
+              path="integrations"
+              element={
+                <RequireMember>
+                  <Suspended element={<IntegrationsPage />} />
+                </RequireMember>
+              }
+            />
+            <Route
+              path="evals"
+              element={
+                <RequireMember>
+                  <Suspended element={<EvalsPage />} />
+                </RequireMember>
+              }
+            />
+            <Route
+              path="skills"
+              element={
+                <RequireMember>
+                  <Suspended element={<SkillsAndOpenApiPage />} />
+                </RequireMember>
+              }
+            />
+            <Route
+              path="knowledge"
+              element={
+                <RequireMember>
+                  <Suspended element={<KnowledgeBasePage />} />
+                </RequireMember>
+              }
+            />
             <Route
               path="notifications"
               element={

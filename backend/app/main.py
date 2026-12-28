@@ -24,14 +24,20 @@ from app.api.v1.admin_users import router as admin_users_router
 from app.api.v1.agent_egress import router as agent_egress_router
 from app.api.v1.agent_templates import router as agent_templates_router
 from app.api.v1.agents import router as agents_router
+from app.api.v1.api_keys import router as api_keys_router
 from app.api.v1.auth import router as auth_router
+from app.api.v1.coding_workflow import router as coding_workflow_router
 from app.api.v1.departments import router as departments_router
 from app.api.v1.dependencies import router as dependencies_router
+from app.api.v1.evals import router as evals_router
 from app.api.v1.external_observability import router as external_observability_router
 from app.api.v1.external_tool_grants import router as external_tool_grants_router
 from app.api.v1.external_tool_servers import router as external_tool_servers_router
 from app.api.v1.groups import router as groups_router
+from app.api.v1.im_integrations import router as im_integrations_router
+from app.api.v1.inbound_webhooks import router as inbound_webhooks_router
 from app.api.v1.invite_requests import router as invite_requests_router
+from app.api.v1.knowledge_bases import router as knowledge_bases_router
 from app.api.v1.llm_providers import router as llm_providers_router
 from app.api.v1.marketplace import router as marketplace_router
 from app.api.v1.memories import router as memories_router
@@ -39,11 +45,14 @@ from app.api.v1.notification_channels import (
     router as notification_channels_router,
 )
 from app.api.v1.notifications import router as notifications_router
+from app.api.v1.openapi_tools import router as openapi_tools_router
 from app.api.v1.project_members import router as project_members_router
 from app.api.v1.projects import router as projects_router
+from app.api.v1.published_endpoints import router as published_endpoints_router
 from app.api.v1.requests import router as requests_router
 from app.api.v1.runs import router as runs_router
 from app.api.v1.schedules import router as schedules_router
+from app.api.v1.skills import router as skills_router
 from app.api.v1.stats import router as stats_router
 from app.api.v1.tools import router as tools_router
 from app.api.v1.users import router as users_router
@@ -55,6 +64,7 @@ from app.core.events import redis_ping
 from app.core.log_setup import configure_logging
 from app.core.redis import close_redis, get_broker_redis, get_redis
 from app.core.sentry import init_sentry
+from app.services import published_endpoint_service
 
 configure_logging()
 
@@ -133,8 +143,26 @@ def create_app() -> FastAPI:
     api_v1.include_router(admin_egress_router)
     api_v1.include_router(admin_invite_codes_router)
     api_v1.include_router(admin_users_router)
+    api_v1.include_router(api_keys_router)
+    api_v1.include_router(inbound_webhooks_router)
+    api_v1.include_router(im_integrations_router)
+    api_v1.include_router(published_endpoints_router)
+    api_v1.include_router(evals_router)
+    api_v1.include_router(skills_router)
+    api_v1.include_router(openapi_tools_router)
+    api_v1.include_router(knowledge_bases_router)
+    api_v1.include_router(coding_workflow_router)
     app.include_router(api_v1)
     app.include_router(ws_router)
+
+    @app.get("/.well-known/agent.json")
+    async def root_agent_card(request: Request) -> dict:
+        """平台级 A2A Agent Card 发现入口（044）。"""
+        async with SessionLocal() as db:
+            endpoints = await published_endpoint_service.list_public_a2a_endpoints(db)
+        return published_endpoint_service.build_platform_agent_card(
+            endpoints, base_url=str(request.base_url)
+        )
 
     @app.get("/api/v1/health")
     async def health() -> dict:

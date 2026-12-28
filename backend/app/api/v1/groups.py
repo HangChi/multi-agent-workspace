@@ -11,6 +11,7 @@
 """
 
 from fastapi import APIRouter, Query
+from fastapi.responses import Response
 
 from app.api.deps import DB, CurrentUser, MemberUser, ResourceId
 from app.core.audit import write_audit
@@ -27,7 +28,12 @@ from app.schemas.group import (
     GroupUpdate,
     GroupWithMembers,
 )
-from app.services import group_service
+from app.schemas.workflow_graph import (
+    WorkflowDryRunIn,
+    WorkflowDryRunOut,
+    WorkflowDslImportIn,
+)
+from app.services import group_service, workflow_dsl_service
 
 router = APIRouter(prefix="/groups", tags=["groups"])
 
@@ -149,6 +155,59 @@ async def replace_group_topology(
         )
     await db.commit()
     return _to_with_members(group, list(group.members))
+
+
+@router.post("/dry-run", response_model=WorkflowDryRunOut)
+async def dry_run_workflow_node(
+    payload: WorkflowDryRunIn,
+    _m: MemberUser,
+    _user: CurrentUser,
+):
+    """画布单节点试跑（Dry-Run）：使用 Mock 输出零成本验证全部条件边路由（049）。"""
+    return workflow_dsl_service.dry_run_graph_node(payload)
+
+
+@router.post("/import-dsl", response_model=GroupWithMembers, status_code=201)
+async def import_workflow_dsl(
+    payload: WorkflowDslImportIn,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+):
+    """导入单份 YAML/JSON 工作流 DSL 并自动重建 Agent 与拓扑（049）。"""
+    group = await workflow_dsl_service.import_group_dsl(
+        db,
+        user_id=user.id,
+        raw_dsl=payload.raw_dsl,
+        name_override=payload.name_override,
+    )
+    loaded = await group_service.get_group(db, group_id=group.id, user_id=user.id)
+    await write_audit(
+        db,
+        user_id=user.id,
+        action="group_create",
+        target_type="group",
+        target_id=loaded.id,
+        detail={"imported_dsl": True, "name": loaded.name},
+        strict=True,
+    )
+    await db.commit()
+    return _to_with_members(loaded, list(loaded.members))
+
+
+@router.get("/{group_id}/dsl")
+async def export_workflow_dsl(
+    group_id: ResourceId,
+    user: CurrentUser,
+    _m: MemberUser,
+    db: DB,
+    format: str = Query(default="yaml", pattern="^(yaml|json)$"),
+):
+    """导出工作流组 + 图拓扑 + 成员 Agent 快照为可移植 YAML/JSON DSL（049）。"""
+    content, media_type = await workflow_dsl_service.export_group_dsl(
+        db, group_id=group_id, user_id=user.id, fmt=format
+    )
+    return Response(content=content, media_type=media_type)
 
 
 @router.patch("/{group_id}", response_model=GroupOut)

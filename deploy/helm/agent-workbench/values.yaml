@@ -1,0 +1,106 @@
+global:
+  imagePullPolicy: IfNotPresent
+
+api:
+  replicaCount: 2
+  image:
+    repository: aw-api
+    tag: "0.49.0"
+  port: 8000
+  resources:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 1Gi
+  hpa:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+
+worker:
+  replicaCount: 2
+  concurrency: 2
+  image:
+    repository: aw-api
+    tag: "0.49.0"
+  # 可选高敏微虚拟机隔离：gvisor / kata-fc / kata-runtime
+  runtimeClassName: ""
+  dockerProxyHost: "tcp://docker-proxy:2375"
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  hpa:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 16
+    targetCPUUtilizationPercentage: 75
+
+dockerProxy:
+  enabled: true
+  image:
+    repository: tecnativa/docker-socket-proxy
+    tag: "0.3.0"
+  port: 2375
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+
+beat:
+  enabled: true
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
+frontend:
+  replicaCount: 2
+  image:
+    repository: aw-frontend
+    tag: "0.49.0"
+  port: 80
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 128Mi
+
+ingress:
+  enabled: false
+  className: nginx
+  host: workbench.example.com
+  tlsSecretName: ""
+
+config:
+  appEnv: production
+  logLevel: info
+  llmModel: gpt-4o-mini
+  llmBaseUrl: ""
+  corsOrigins: "https://workbench.example.com"
+  sbxImage: "aw-sandbox-python:3.12"
+  sbxAllowedImages: "aw-sandbox-python:3.12,aw-sandbox-browser:3.12"
+  sbxSeccompMode: builtin
+  sbxRuntime: ""
+  guardrailsEnabled: "true"
+  guardrailsRedactPii: "true"
+  guardrailsDetectPromptInjection: "true"
+  guardrailsBlockDangerousTools: "true"
+  pgvectorEnabled: "true"
+
+# 生产环境建议使用 External Secrets / Sealed Secrets 注入
+existingSecretName: "agent-workbench-secrets"

@@ -7,7 +7,8 @@ import type * as api from '../../../api/endpoints'
 import { Button } from '../../ui/Button'
 import { cn } from '../../ui/cn'
 
-export type RunStageTab = 'output' | 'blackboard' | 'raw' | 'logs'
+export type RunStageTab =
+  'output' | 'waterfall' | 'memories' | 'diff' | 'blackboard' | 'raw' | 'logs'
 
 interface Props {
   inspectedStep: api.RunStep | null
@@ -17,6 +18,9 @@ interface Props {
   onClearSelection: () => void
   terminal: boolean
   hasResult: boolean
+  memoryHitsCount?: number
+  showCodeDiff?: boolean
+  codeDiffFilesCount?: number
   showBlackboard?: boolean
   blackboardCount?: number
   logCount: number
@@ -33,6 +37,9 @@ export function RunStageTabBar({
   onClearSelection,
   terminal,
   hasResult,
+  memoryHitsCount = 0,
+  showCodeDiff = false,
+  codeDiffFilesCount = 0,
   showBlackboard = false,
   blackboardCount = 0,
   logCount,
@@ -42,7 +49,7 @@ export function RunStageTabBar({
 }: Props) {
   return (
     <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line-subtle px-5">
-      <div className="flex h-full items-center gap-4">
+      <div className="flex h-full min-w-0 flex-1 items-center gap-4 overflow-x-auto whitespace-nowrap">
         {inspectedStep ? (
           <div className="flex items-center gap-2 text-xs">
             <span className="font-mono font-semibold text-accent">步骤 #{inspectedStep.seq}</span>
@@ -76,6 +83,57 @@ export function RunStageTabBar({
               {!terminal && <span className="h-1.5 w-1.5 rounded-full bg-signal signal-breathe" />}
               {terminal ? '执行产出' : '实时输出'}
             </button>
+
+            <button
+              type="button"
+              onClick={() => onTabChange('waterfall')}
+              className={cn(
+                'relative inline-flex h-full items-center gap-1 border-b-2 text-xs font-medium transition-colors',
+                activeTab === 'waterfall'
+                  ? 'border-brand-600 text-ink'
+                  : 'border-transparent text-ink-muted hover:text-ink'
+              )}
+            >
+              瀑布追踪
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onTabChange('memories')}
+              className={cn(
+                'relative inline-flex h-full items-center gap-1 border-b-2 text-xs font-medium transition-colors',
+                activeTab === 'memories'
+                  ? 'border-brand-600 text-ink'
+                  : 'border-transparent text-ink-muted hover:text-ink'
+              )}
+            >
+              记忆溯源
+              {memoryHitsCount > 0 && (
+                <span className="rounded-full bg-surface-brand px-1.5 py-px font-mono text-[10px] tabular-nums text-accent">
+                  {memoryHitsCount}
+                </span>
+              )}
+            </button>
+
+            {showCodeDiff && (
+              <button
+                type="button"
+                onClick={() => onTabChange('diff')}
+                className={cn(
+                  'relative inline-flex h-full items-center gap-1 border-b-2 text-xs font-medium transition-colors',
+                  activeTab === 'diff'
+                    ? 'border-brand-600 text-ink'
+                    : 'border-transparent text-ink-muted hover:text-ink'
+                )}
+              >
+                代码 Diff
+                {codeDiffFilesCount > 0 && (
+                  <span className="rounded-full bg-emerald-500/15 px-1.5 py-px font-mono text-[10px] tabular-nums text-emerald-700 dark:text-emerald-300">
+                    {codeDiffFilesCount}
+                  </span>
+                )}
+              </button>
+            )}
 
             {showBlackboard && (
               <button
@@ -133,7 +191,7 @@ export function RunStageTabBar({
         )}
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2">
         {!terminal && activeStep && (
           <span className="hidden font-mono text-[11px] text-signal-ink sm:inline">
             {activeStep.kind === 'tool'

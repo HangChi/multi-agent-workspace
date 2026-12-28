@@ -19,7 +19,7 @@ import structlog
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from app.api.deps import DB, CurrentUser, MemberUser, ResourceId
+from app.api.deps import DB, CurrentApiKey, CurrentUser, MemberUser, ResourceId
 from app.core.audit import (
     REQUEST_ACCEPT,
     REQUEST_DISPATCH,
@@ -52,6 +52,7 @@ from app.schemas.request import (
     RequestUpdate,
 )
 from app.services import (
+    api_key_service,
     artifact_service,
     assignment_service,
     dependency_graph_service,
@@ -624,6 +625,7 @@ async def assign_request(
     payload: AssignRequest,
     _m: MemberUser,
     user: CurrentUser,
+    api_key: CurrentApiKey,
     db: DB,
 ):
     """分配（T055 + 007）：拖到 Agent/组 → 建 Run 执行；拖到员工 → 仅转交责任。
@@ -678,6 +680,8 @@ async def assign_request(
             },
         )
         return DispatchActionOut(request_id=request.id, status=request.status)
+
+    await api_key_service.assert_api_key_quota(db, api_key)
 
     parent_run_id, runs, strategy = await assignment_service.assign(
         db,

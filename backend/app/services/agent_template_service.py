@@ -42,6 +42,9 @@ SNAPSHOT_FIELDS = (
     "output_schema",
     "cost_limit_cents",
     "egress_mode",
+    "sandbox_persistent",
+    "runtime_type",
+    "runtime_config",
 )
 
 _VAR_PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
@@ -122,6 +125,9 @@ async def create_template(
         variables_schema=payload.variables_schema,
         cost_limit_cents=payload.cost_limit_cents,
         egress_mode=payload.egress_mode,
+        sandbox_persistent=payload.sandbox_persistent,
+        runtime_type=payload.runtime_type,
+        runtime_config=payload.runtime_config,
     )
     db.add(template)
     await db.flush()
@@ -362,6 +368,9 @@ def instantiate(
         )
     )
 
+    values["sandbox_persistent"] = bool(values.get("sandbox_persistent", False))
+    values["runtime_type"] = str(values.get("runtime_type") or "react")
+
     draft = Agent(**values)
     return draft, filtered
 
@@ -385,6 +394,8 @@ def clone_agent(source, *, owner_id: str, used_names: set[str]) -> Agent:
     values["approval_tools"] = (
         list(approval_tools) if approval_tools is not None else []
     )
+    values["sandbox_persistent"] = bool(values.get("sandbox_persistent", False))
+    values["runtime_type"] = str(values.get("runtime_type") or "react")
     values["owner_id"] = owner_id
     values["status"] = "active"  # 归档源的克隆体仍是活跃态（FR-014）
     values["name"] = _derive_clone_name(source.name, used_names)
@@ -612,5 +623,8 @@ async def duplicate_template(
         variables_schema=getattr(source, "variables_schema", None),
         cost_limit_cents=source.cost_limit_cents,
         egress_mode=source.egress_mode,
+        sandbox_persistent=bool(getattr(source, "sandbox_persistent", False)),
+        runtime_type=str(getattr(source, "runtime_type", "react") or "react"),  # type: ignore[arg-type]
+        runtime_config=getattr(source, "runtime_config", None),
     )
     return await create_template(db, user_id=user_id, payload=payload)

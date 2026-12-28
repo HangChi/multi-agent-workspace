@@ -22,7 +22,9 @@ x-logging: &default-logging
 services:
   # ---------- 基础设施 ----------
   postgres:
-    image: postgres:16-alpine
+    # 047：默认采用内置 pgvector 扩展的 PostgreSQL 16 官方镜像（支持 HNSW 持久化向量索引；
+    # 如需回退普通 postgres:16-alpine 亦可兼容运行，系统会自动降级使用持久化 JSON 向量）
+    image: ${AW_POSTGRES_IMAGE:-pgvector/pgvector:pg16}
     container_name: ${AW_CONTAINER_PREFIX:-aw}-postgres
     restart: unless-stopped
     environment:
@@ -306,26 +308,18 @@ services:
       SBX_ARTIFACT_MAX_FILE_MB: ${SBX_ARTIFACT_MAX_FILE_MB:-20}
       SBX_ARTIFACT_MAX_TOTAL_MB: ${SBX_ARTIFACT_MAX_TOTAL_MB:-50}
       SBX_NETWORK_PREFIX: ${SBX_NETWORK_PREFIX:-aw-sbx}
+      # 049：经最小权限 docker-socket-proxy 通信，Worker 不再直接挂载宿主机 /var/run/docker.sock
+      DOCKER_HOST: ${DOCKER_HOST:-tcp://docker-proxy:2375}
       EGRESS_DNS_PROXY: ${EGRESS_DNS_PROXY:-${AW_CONTAINER_PREFIX:-aw}-dns-proxy}
       EGRESS_BUILTIN_BLACKLIST: ${EGRESS_BUILTIN_BLACKLIST:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,127.0.0.0/8}
       EGRESS_RECORD_ENABLED: ${EGRESS_RECORD_ENABLED:-true}
       TOOL_DENY_THRESHOLD: ${TOOL_DENY_THRESHOLD:-5}
     logging: *default-logging
-    # 沙箱需要：① 通过宿主 docker 守护进程起一次性容器（挂 socket）；
-    # ② 与 dns-proxy 同网络以把它接入每次执行的独立网络。
-    # ⚠️ 绝不给 worker 加 network_mode: host —— 那会同时失去连 postgres/redis
-    #    的 compose 网络（research R-02 已论证）。特权操作走短命 init 容器。
-    # ⚠️ 挂 socket 等价于给 worker 宿主 root 权限，缓解措施见 research R-01，
-    #    该风险本身归 P3 安全复核。
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    # worker 以非 root(10001) 运行，而 socket 是 `root:<socket组> 0660`，
-    # 必须把该组加进补充组才能连上（否则 PermissionError: [Errno 13]）。
-    # 只加组、不改 USER：进程本身仍是 10001，仅获得 socket 的访问权。
-    # 取值：Linux 上 `stat -c '%g' /var/run/docker.sock`（通常 999/998）；
-    #       Docker Desktop（macOS/Windows）呈现为 root:root，取 0。
-    group_add:
-      - '${DOCKER_SOCK_GID:-0}'
+    # 049 安全硬化：移除 Worker 对宿主机 /var/run/docker.sock 的直接挂载，改由独立内网
+    # docker-socket-proxy（最小权限白名单）代为调度沙箱容器，阻断 Worker 漏洞提权宿主机。
+    networks:
+      - default
+      - sandbox_ctrl
     deploy:
       resources:
         limits:
@@ -342,6 +336,8 @@ services:
         condition: service_started
       dns-proxy:
         condition: service_healthy
+      docker-proxy:
+        condition: service_started
     healthcheck:
       test: ['CMD-SHELL', 'celery -A app.tasks.celery_app:celery_app inspect ping 2>&1 | grep -q "pong"']
       interval: 30s
@@ -511,6 +507,49 @@ services:
       timeout: 5s
       retries: 3
 
+  # 049：最小权限 Docker Socket 代理（隔离在 internal sandbox_ctrl 网络，仅开放沙箱必需接口）
+  docker-proxy:
+    image: ${AW_DOCKER_PROXY_IMAGE:-tecnativa/docker-socket-proxy:0.3.0}
+    container_name: ${AW_CONTAINER_PREFIX:-aw}-docker-proxy
+    restart: unless-stopped
+    environment:
+      CONTAINERS: '1'
+      IMAGES: '1'
+      NETWORKS: '1'
+      VOLUMES: '1'
+      EXEC: '1'
+      INFO: '1'
+      POST: '1'
+      PING: '1'
+      VERSION: '1'
+      # 显式关闭所有高危接口（集群/密钥/构建/系统级控制）
+      BUILD: '0'
+      COMMIT: '0'
+      CONFIGS: '0'
+      DISTRIBUTION: '0'
+      NODES: '0'
+      PLUGINS: '0'
+      SECRETS: '0'
+      SERVICES: '0'
+      SESSION: '0'
+      SWARM: '0'
+      SYSTEM: '0'
+      TASKS: '0'
+      AUTH: '0'
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - sandbox_ctrl
+    read_only: true
+    tmpfs:
+      - /run
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 128m
+
 volumes:
   pgdata:
   pgwal:
@@ -518,3 +557,7 @@ volumes:
   miniodata:
   promdata:
   grafanadata:
+
+networks:
+  sandbox_ctrl:
+    internal: true

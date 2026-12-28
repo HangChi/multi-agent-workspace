@@ -27,6 +27,8 @@ import { cn } from '../components/ui/cn'
 import { useToast } from '../components/ui/useToast'
 import { useThemeStore } from '../stores/themeStore'
 import type { ThemeMode } from '../stores/themeStore'
+import { useLocaleStore, type Locale } from '../stores/localeStore'
+import { useT } from '../i18n'
 
 const PASSWORD_RE = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/
 
@@ -106,6 +108,9 @@ export function SettingsPage() {
   const toast = useToast()
   const mode = useThemeStore((s) => s.mode)
   const setMode = useThemeStore((s) => s.setMode)
+  const locale = useLocaleStore((s) => s.locale)
+  const setLocale = useLocaleStore((s) => s.setLocale)
+  const t = useT()
 
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -210,6 +215,30 @@ export function SettingsPage() {
               )
             })}
           </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-3.5">
+            <div>
+              <p className="text-xs font-medium text-ink">{t('settings.language.title')}</p>
+              <p className="text-micro text-ink-faint">{t('settings.language.desc')}</p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  { id: 'zh-CN', label: '简体中文' },
+                  { id: 'en-US', label: 'English' },
+                ] as { id: Locale; label: string }[]
+              ).map((lang) => (
+                <Button
+                  key={lang.id}
+                  size="xs"
+                  variant={locale === lang.id ? 'primary' : 'secondary'}
+                  onClick={() => setLocale(lang.id)}
+                >
+                  {lang.label}
+                </Button>
+              ))}
+            </div>
+          </div>
         </Card>
 
         <Card padding="lg">
@@ -241,10 +270,14 @@ export function SettingsPage() {
             {ROLE_HINT[user?.role ?? 'member']}
           </p>
 
-          <div className="mt-4 flex items-center justify-between gap-3 border-t border-line-subtle pt-3.5">
-            <p className="text-micro leading-relaxed text-ink-faint">
-              登出会撤销刷新凭证并清除浏览器 cookie。
-            </p>
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-3.5">
+            <div className="flex items-center gap-2">
+              {user?.role !== 'viewer' && (
+                <Button as="link" to="/approvals" variant="ghost" size="sm">
+                  移动审批收件箱
+                </Button>
+              )}
+            </div>
             <Button variant="secondary" size="sm" leftIcon="log-out" onClick={logout}>
               退出登录
             </Button>

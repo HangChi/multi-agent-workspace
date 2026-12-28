@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as endpoints from '../../../api/endpoints'
+import { ConfirmContext } from '../../ui/useConfirm'
 import { ToastContext } from '../../ui/useToast'
 import { ProjectContextDialog } from '../ProjectContextDialog'
 
@@ -34,11 +35,14 @@ const project = {
 function renderDialog(canEdit: boolean) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const toast = { success: vi.fn(), error: vi.fn(), info: vi.fn() }
+  const confirm = vi.fn(async () => true)
   render(
     <QueryClientProvider client={qc}>
-      <ToastContext.Provider value={toast}>
-        <ProjectContextDialog project={project} canEdit={canEdit} onClose={() => {}} />
-      </ToastContext.Provider>
+      <ConfirmContext.Provider value={confirm}>
+        <ToastContext.Provider value={toast}>
+          <ProjectContextDialog project={project} canEdit={canEdit} onClose={() => {}} />
+        </ToastContext.Provider>
+      </ConfirmContext.Provider>
     </QueryClientProvider>
   )
 }

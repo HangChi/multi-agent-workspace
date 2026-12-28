@@ -51,6 +51,21 @@ ERROR_MESSAGES: dict[str, str] = {
     "comment": "评论不存在",
     "knowledge_doc": "知识库文档不存在",
     "dispatch_approval": "审批单不存在",
+    "api_key": "API Key 不存在",
+    "inbound_webhook": "入站触发器不存在",
+    "im_integration": "IM 机器人配置不存在",
+    "published_endpoint": "发布端点不存在",
+    "external_a2a_agent": "外部 A2A Agent 不存在",
+    "eval_dataset": "评测数据集不存在",
+    "eval_case": "评测用例不存在",
+    "eval_experiment": "评测实验不存在",
+    "agent_version": "Agent 版本不存在",
+    "agent_skill": "技能包不存在",
+    "openapi_toolset": "OpenAPI 工具集不存在",
+    "knowledge_base": "知识库不存在",
+    "knowledge_mount": "知识库挂载记录不存在",
+    "git_repo": "项目 Git 仓库配置不存在",
+    "code_change": "代码变更记录不存在",
 }
 
 #: 「前置」这类带修饰的 404——与主实体文案刻意区分。

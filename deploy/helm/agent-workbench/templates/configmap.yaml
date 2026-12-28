@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "agent-workbench.fullname" . }}-config
+  labels:
+    {{- include "agent-workbench.labels" . | nindent 4 }}
+data:
+  APP_ENV: {{ .Values.config.appEnv | quote }}
+  LOG_LEVEL: {{ .Values.config.logLevel | quote }}
+  LLM_MODEL: {{ .Values.config.llmModel | quote }}
+  LLM_BASE_URL: {{ .Values.config.llmBaseUrl | quote }}
+  CORS_ORIGINS: {{ .Values.config.corsOrigins | quote }}
+  SBX_IMAGE: {{ .Values.config.sbxImage | quote }}
+  SBX_ALLOWED_IMAGES: {{ .Values.config.sbxAllowedImages | quote }}
+  SBX_SECCOMP_MODE: {{ .Values.config.sbxSeccompMode | quote }}
+  SBX_RUNTIME: {{ .Values.config.sbxRuntime | quote }}
+  GUARDRAILS_ENABLED: {{ .Values.config.guardrailsEnabled | quote }}
+  GUARDRAILS_REDACT_PII: {{ .Values.config.guardrailsRedactPii | quote }}
+  GUARDRAILS_DETECT_PROMPT_INJECTION: {{ .Values.config.guardrailsDetectPromptInjection | quote }}
+  GUARDRAILS_BLOCK_DANGEROUS_TOOLS: {{ .Values.config.guardrailsBlockDangerousTools | quote }}
+  PGVECTOR_ENABLED: {{ .Values.config.pgvectorEnabled | quote }}

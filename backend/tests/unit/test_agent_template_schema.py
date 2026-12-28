@@ -32,6 +32,9 @@ SHARED_FIELDS = (
     "output_schema",
     "cost_limit_cents",
     "egress_mode",
+    "sandbox_persistent",
+    "runtime_type",
+    "runtime_config",
 )
 
 

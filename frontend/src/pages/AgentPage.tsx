@@ -158,6 +158,9 @@ export function AgentPage() {
         tools: values.tools,
         approval_tools: values.approval_tools,
         output_schema: values.output_schema ?? null,
+        sandbox_persistent: Boolean(values.sandbox_persistent),
+        runtime_type: values.runtime_type ?? 'react',
+        runtime_config: values.runtime_config ?? null,
         variables:
           values.variables && Object.keys(values.variables).length > 0
             ? values.variables
@@ -431,6 +434,9 @@ export function AgentPage() {
                           tools: fromTemplate.tools,
                           approval_tools: fromTemplate.approval_tools ?? [],
                           output_schema: fromTemplate.output_schema ?? null,
+                          sandbox_persistent: fromTemplate.sandbox_persistent ?? false,
+                          runtime_type: fromTemplate.runtime_type ?? 'react',
+                          runtime_config: fromTemplate.runtime_config ?? null,
                           cost_limit_cents: fromTemplate.cost_limit_cents,
                           egress_mode: fromTemplate.egress_mode,
                           status: 'active',

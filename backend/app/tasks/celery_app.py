@@ -68,6 +68,11 @@ celery_app.conf.beat_schedule = {
         "task": "app.tasks.maintenance.prune_schedule_history",
         "schedule": crontab(hour=3, minute=30),
     },
+    # 047：长期记忆到期衰减治理（每小时自动归档已过 expires_at 的记忆）
+    "sweep-expired-memories": {
+        "task": "app.tasks.index_knowledge.sweep_expired_memories",
+        "schedule": crontab(minute=15),
+    },
 }
 
 
@@ -140,6 +145,7 @@ from app.tasks import (  # noqa: F401  (must be after celery_app is defined)
     auto_start_request,
     deliver_notification,
     execute_run,
+    index_knowledge,
     maintenance,
     schedule,
     validate_external_server,

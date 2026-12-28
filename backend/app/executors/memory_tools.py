@@ -40,10 +40,12 @@ class MemorySearchExecutor:
         *,
         user_id: str | None,
         project_id: str | None,
+        run_id: str | None = None,
     ) -> None:
         self._db = db
         self._user_id = user_id
         self._project_id = project_id
+        self._run_id = run_id
 
     def schema(self) -> dict[str, Any]:
         return {
@@ -81,7 +83,10 @@ class MemorySearchExecutor:
             project_id=self._project_id,
             query=query,
             top_k=top_k,
+            run_id=self._run_id,
         )
+        if self._run_id and matches:
+            await self._db.commit()
         return {"query": query, "matches": matches}
 
 
@@ -166,9 +171,17 @@ class MemorySaveExecutor:
             source_run_id=self._run_id,
             skip_permission_check=True,
         )
+        reconcile_action = getattr(entry, "reconcile_action", "created")
+        superseded_id = getattr(entry, "superseded_memory_id", None)
         await self._db.commit()
         self._writes += 1
-        return {"ok": True, "memory_id": entry.id, "title": entry.title}
+        return {
+            "ok": True,
+            "memory_id": entry.id,
+            "title": entry.title,
+            "action": reconcile_action,
+            "superseded_memory_id": superseded_id,
+        }
 
 
 class BlackboardReadExecutor:

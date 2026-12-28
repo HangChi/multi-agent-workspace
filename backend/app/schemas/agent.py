@@ -14,6 +14,9 @@ from app.executors.catalog import CATALOG
 # 001 时代这里是硬编码的 5 个旧名字（web_fetch/shell/http/code_interpreter），
 # 与执行器实际实现漂移——catalog 才是单一事实源。
 ALLOWED_TOOLS = frozenset(CATALOG)
+AgentRuntimeType = Literal[
+    "react", "claude_code", "codex_cli", "gemini_cli", "openhands", "custom_cli"
+]
 
 
 def validate_tool_names(v: list[str]) -> list[str]:
@@ -29,8 +32,14 @@ def validate_tool_names(v: list[str]) -> list[str]:
 
 
 def validate_approval_tools(v: list[str]) -> list[str]:
-    """审批工具名校验：目录工具或外部 MCP 工具（`mcp_` 前缀），去重保序。"""
-    bad = [t for t in v if t not in ALLOWED_TOOLS and not t.startswith("mcp_")]
+    """审批工具名校验：目录工具、外部 MCP 工具（`mcp_`）或 OpenAPI 工具（`openapi_`），去重保序。"""
+    bad = [
+        t
+        for t in v
+        if t not in ALLOWED_TOOLS
+        and not t.startswith("mcp_")
+        and not t.startswith("openapi_")
+    ]
     if bad:
         raise ValueError(f"审批工具不在可用范围: {bad}")
     return list(dict.fromkeys(v))
@@ -55,6 +64,11 @@ class AgentCreate(BaseModel):
     approval_tools: list[str] = Field(default_factory=list, max_length=50)
     # P2：可选结构化输出 JSON Schema（供工作流 json_path 确定性路由与契约校验）
     output_schema: dict[str, Any] | None = None
+    # 046：是否开启 Run 生命周期持久沙箱会话
+    sandbox_persistent: bool = False
+    # 048：BYOA 外部 Coding Agent 运行时与可选配置
+    runtime_type: AgentRuntimeType = "react"
+    runtime_config: dict[str, Any] | None = None
 
     @field_validator("approval_tools")
     @classmethod
@@ -82,6 +96,9 @@ class AgentUpdate(BaseModel):
     egress_mode: Literal["default", "restricted"] | None = None
     approval_tools: list[str] | None = Field(default=None, max_length=50)
     output_schema: dict[str, Any] | None = None
+    sandbox_persistent: bool | None = None
+    runtime_type: AgentRuntimeType | None = None
+    runtime_config: dict[str, Any] | None = None
 
     @field_validator("approval_tools")
     @classmethod
@@ -113,6 +130,9 @@ class AgentOut(BaseModel):
     egress_mode: str
     approval_tools: list[str] = Field(default_factory=list)
     output_schema: dict[str, Any] | None = None
+    sandbox_persistent: bool = False
+    runtime_type: str = "react"
+    runtime_config: dict[str, Any] | None = None
     status: str
     # 005：来源追溯。手工创建两者都为 NULL；删模板/删源 Agent 后被置 NULL
     # （外键 ON DELETE SET NULL），因此**不能**据此判断模板是否还存在。

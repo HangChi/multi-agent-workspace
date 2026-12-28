@@ -9,15 +9,11 @@
  */
 
 import { useEffect, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 
 import {
-  type AuditLogItem,
   type BlacklistRule,
-  type EgressAccess,
-  type ExternalInvocationAudit,
-  type ExternalObservability,
   createBlacklist,
   deleteBlacklist,
   fetchAuditLogs,
@@ -137,115 +133,71 @@ export function AdminPage() {
     setSearchParams(nextParams, { replace: true })
   }
 
-  const [items, setItems] = useState<AuditLogItem[]>([])
-  const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
   const [draftUser, setDraftUser] = useState('')
   const [draftAction, setDraftAction] = useState('')
   const [userFilter, setUserFilter] = useState('')
   const [actionFilter, setActionFilter] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [reloadKey, setReloadKey] = useState(0)
 
-  const [blacklist, setBlacklist] = useState<BlacklistRule[]>([])
-  const [accesses, setAccesses] = useState<EgressAccess[]>([])
-  const [accessSummary, setAccessSummary] = useState<Record<string, number>>({})
   const [egressTarget, setEgressTarget] = useState('')
-  const [egressBusy, setEgressBusy] = useState(false)
-  const [egressError, setEgressError] = useState<string | null>(null)
-  const [egressLoading, setEgressLoading] = useState(true)
+  const [egressActionError, setEgressActionError] = useState<string | null>(null)
 
-  const [externalInvocations, setExternalInvocations] = useState<ExternalInvocationAudit[]>([])
-  const [externalInvocationTotal, setExternalInvocationTotal] = useState(0)
   const [invocationPage, setInvocationPage] = useState(1)
   const [draftServerFilter, setDraftServerFilter] = useState('')
   const [draftStatusFilter, setDraftStatusFilter] = useState('')
   const [invocationServerFilter, setInvocationServerFilter] = useState('')
   const [invocationStatusFilter, setInvocationStatusFilter] = useState('')
-  const [invocationLoading, setInvocationLoading] = useState(true)
-  const [invocationError, setInvocationError] = useState<string | null>(null)
 
-  const [observability, setObservability] = useState<ExternalObservability | null>(null)
-  const [observabilityError, setObservabilityError] = useState<string | null>(null)
-  const [observabilityLoading, setObservabilityLoading] = useState(true)
+  // 049：全面迁入 TanStack Query，统一缓存、重试与并发取消管理
+  const auditQuery = useQuery({
+    queryKey: ['adminAuditLogs', userFilter, actionFilter, page],
+    queryFn: () =>
+      fetchAuditLogs({
+        user_id: userFilter || undefined,
+        action: actionFilter || undefined,
+        page,
+        page_size: PAGE_SIZE,
+      }),
+    enabled: activeTab === 'audit',
+    retry: false,
+  })
+  const items = auditQuery.data?.items ?? []
+  const total = auditQuery.data?.total ?? 0
+  const loading = auditQuery.isLoading || auditQuery.isFetching
+  const error = auditQuery.error ? extractError(auditQuery.error) : null
 
-  // 操作审计列表（切到 audit 或点击刷新时拉取）
-  useEffect(() => {
-    if (activeTab !== 'audit') return
-    let cancelled = false
-    setLoading(true)
-    setError(null)
-    fetchAuditLogs({
-      user_id: userFilter || undefined,
-      action: actionFilter || undefined,
-      page,
-      page_size: PAGE_SIZE,
-    })
-      .then((data) => {
-        if (cancelled) return
-        setItems(data.items)
-        setTotal(data.total)
-      })
-      .catch((e: unknown) => {
-        if (cancelled) return
-        setError(extractError(e))
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [activeTab, page, actionFilter, userFilter, reloadKey])
+  const observabilityQuery = useQuery({
+    queryKey: ['adminExternalObservability', 60],
+    queryFn: () => fetchExternalObservability(60),
+    retry: false,
+  })
+  const observability = observabilityQuery.data ?? null
+  const observabilityLoading = observabilityQuery.isLoading
+  const observabilityError = observabilityQuery.error
+    ? extractError(observabilityQuery.error)
+    : null
 
-  // 外部 MCP 运行期计数器（轻量，常驻用于显示页签告警角标）
-  useEffect(() => {
-    let cancelled = false
-    setObservabilityError(null)
-    setObservabilityLoading(true)
-    fetchExternalObservability(60)
-      .then((data) => {
-        if (!cancelled) setObservability(data)
-      })
-      .catch((cause: unknown) => {
-        if (!cancelled) setObservabilityError(extractError(cause))
-      })
-      .finally(() => {
-        if (!cancelled) setObservabilityLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [reloadKey])
-
-  // 外部 MCP 调用审计（切到 mcp 页签时拉取）
-  useEffect(() => {
-    if (activeTab !== 'mcp') return
-    let cancelled = false
-    setInvocationError(null)
-    setInvocationLoading(true)
-    fetchExternalInvocationAudit({
-      server_id: invocationServerFilter || undefined,
-      status: invocationStatusFilter || undefined,
-      page: invocationPage,
-      page_size: PAGE_SIZE,
-    })
-      .then((data) => {
-        if (cancelled) return
-        setExternalInvocations(data.items)
-        setExternalInvocationTotal(data.total)
-      })
-      .catch((cause: unknown) => {
-        if (!cancelled) setInvocationError(extractError(cause))
-      })
-      .finally(() => {
-        if (!cancelled) setInvocationLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [activeTab, invocationServerFilter, invocationStatusFilter, invocationPage, reloadKey])
+  const invocationsQuery = useQuery({
+    queryKey: [
+      'adminExternalInvocations',
+      invocationServerFilter,
+      invocationStatusFilter,
+      invocationPage,
+    ],
+    queryFn: () =>
+      fetchExternalInvocationAudit({
+        server_id: invocationServerFilter || undefined,
+        status: invocationStatusFilter || undefined,
+        page: invocationPage,
+        page_size: PAGE_SIZE,
+      }),
+    enabled: activeTab === 'mcp',
+    retry: false,
+  })
+  const externalInvocations = invocationsQuery.data?.items ?? []
+  const externalInvocationTotal = invocationsQuery.data?.total ?? 0
+  const invocationLoading = invocationsQuery.isLoading
+  const invocationError = invocationsQuery.error ? extractError(invocationsQuery.error) : null
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -256,63 +208,66 @@ export function AdminPage() {
     return () => window.clearTimeout(timer)
   }, [draftServerFilter, draftStatusFilter])
 
-  const loadEgress = async () => {
-    setEgressError(null)
-    setEgressLoading(true)
-    try {
+  const egressQuery = useQuery({
+    queryKey: ['adminEgressOverview'],
+    queryFn: async () => {
       const [blacklistData, accessData] = await Promise.all([
         fetchBlacklist(),
         fetchEgressAccesses({ page: 1, page_size: 50 }),
       ])
-      setBlacklist(blacklistData.items)
-      setAccesses(accessData.items)
-      setAccessSummary(accessData.summary ?? {})
-    } catch (e: unknown) {
-      setEgressError(extractError(e))
-    } finally {
-      setEgressLoading(false)
-    }
-  }
+      return {
+        blacklist: blacklistData.items,
+        accesses: accessData.items,
+        summary: accessData.summary ?? {},
+      }
+    },
+    enabled: activeTab === 'egress',
+    retry: false,
+  })
+  const blacklist = egressQuery.data?.blacklist ?? []
+  const accesses = egressQuery.data?.accesses ?? []
+  const accessSummary = egressQuery.data?.summary ?? {}
+  const egressLoading = egressQuery.isLoading
+  const egressError =
+    egressActionError ?? (egressQuery.error ? extractError(egressQuery.error) : null)
 
-  useEffect(() => {
-    if (activeTab !== 'egress') return
-    void loadEgress()
-  }, [activeTab, reloadKey])
+  const addBlacklistMut = useMutation({
+    mutationFn: (target: string) =>
+      createBlacklist({
+        target_type: inferTargetType(target),
+        target,
+        port_range: null,
+      }),
+    onSuccess: () => {
+      setEgressTarget('')
+      setEgressActionError(null)
+      void qc.invalidateQueries({ queryKey: ['adminEgressOverview'] })
+      toast.success('已加入黑名单', '新规则对所有 Agent 生效')
+    },
+    onError: (e: unknown) => setEgressActionError(extractError(e)),
+  })
+
+  const removeBlacklistMut = useMutation({
+    mutationFn: (id: string) => deleteBlacklist(id),
+    onSuccess: () => {
+      setEgressActionError(null)
+      void qc.invalidateQueries({ queryKey: ['adminEgressOverview'] })
+      toast.success('已移出黑名单')
+    },
+    onError: (e: unknown) => setEgressActionError(extractError(e)),
+  })
+
+  const egressBusy = addBlacklistMut.isPending || removeBlacklistMut.isPending
 
   const addBlacklist = async () => {
     const target = egressTarget.trim().toLowerCase()
     if (!target) return
-    setEgressBusy(true)
-    setEgressError(null)
-    try {
-      await createBlacklist({
-        target_type: inferTargetType(target),
-        target,
-        port_range: null,
-      })
-      setEgressTarget('')
-      await loadEgress()
-      toast.success('已加入黑名单', '新规则对所有 Agent 生效')
-    } catch (e: unknown) {
-      setEgressError(extractError(e))
-    } finally {
-      setEgressBusy(false)
-    }
+    addBlacklistMut.mutate(target)
   }
 
   const removeBlacklist = async (rule: BlacklistRule) => {
     if (rule.builtin) return
-    setEgressBusy(true)
-    setEgressError(null)
-    try {
-      await deleteBlacklist(rule.id)
-      await loadEgress()
-      toast.success('已移出黑名单')
-    } catch (e: unknown) {
-      setEgressError(extractError(e))
-    } finally {
-      setEgressBusy(false)
-    }
+    removeBlacklistMut.mutate(rule.id)
   }
 
   const hasFilter = Boolean(userFilter || actionFilter)
@@ -321,7 +276,7 @@ export function AdminPage() {
     setUserFilter(draftUser.trim())
     setActionFilter(draftAction.trim())
     setPage(1)
-    setReloadKey((k) => k + 1)
+    void qc.invalidateQueries({ queryKey: ['adminAuditLogs'] })
   }
 
   function clearFilter() {
@@ -335,12 +290,19 @@ export function AdminPage() {
   const currentTabMeta = TABS.find((t) => t.key === activeTab) ?? TABS[0]
   const busyRefreshing =
     (activeTab === 'audit' && loading) ||
-    (activeTab === 'mcp' && (observabilityLoading || invocationLoading)) ||
-    (activeTab === 'egress' && egressLoading)
+    (activeTab === 'mcp' &&
+      (observabilityLoading ||
+        observabilityQuery.isFetching ||
+        invocationLoading ||
+        invocationsQuery.isFetching)) ||
+    (activeTab === 'egress' && (egressLoading || egressQuery.isFetching))
   const alertCount = observability?.alerts.length ?? 0
 
   const handleRefresh = () => {
-    setReloadKey((k) => k + 1)
+    void qc.invalidateQueries({ queryKey: ['adminAuditLogs'] })
+    void qc.invalidateQueries({ queryKey: ['adminExternalObservability'] })
+    void qc.invalidateQueries({ queryKey: ['adminExternalInvocations'] })
+    void qc.invalidateQueries({ queryKey: ['adminEgressOverview'] })
     void qc.invalidateQueries({ queryKey: ['adminUsers'] })
     void qc.invalidateQueries({ queryKey: ['llmProviders'] })
     void qc.invalidateQueries({ queryKey: ['availableLlmModels'] })
@@ -449,7 +411,7 @@ export function AdminPage() {
             </div>
           </Card>
 
-          {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
+          {error && <ErrorBanner error={error} retry={() => void auditQuery.refetch()} />}
 
           <Card padding="none" className="overflow-hidden">
             <div className="overflow-x-auto">
@@ -622,7 +584,7 @@ export function AdminPage() {
             {observabilityError && (
               <ErrorBanner
                 error={observabilityError}
-                onDismiss={() => setObservabilityError(null)}
+                retry={() => void observabilityQuery.refetch()}
               />
             )}
 
@@ -704,7 +666,7 @@ export function AdminPage() {
             </div>
 
             {invocationError && (
-              <ErrorBanner error={invocationError} onDismiss={() => setInvocationError(null)} />
+              <ErrorBanner error={invocationError} retry={() => void invocationsQuery.refetch()} />
             )}
 
             <div className="mt-3 overflow-x-auto">

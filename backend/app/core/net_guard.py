@@ -144,6 +144,22 @@ async def resolve_public_hosts(host: str) -> list[str]:
     return sorted(resolved, key=lambda value: ":" in value)[:MAX_CONNECT_ATTEMPTS]
 
 
+async def validate_and_pin_url(
+    raw_url: str, *, allow_private_hosts: bool = False
+) -> tuple[str, list[str]]:
+    """统一规范化 HTTP(S) URL 并解析返回可直接钉扎连接的 IP 列表（防 DNS Rebinding）。"""
+    url = normalize_http_url(raw_url)
+    host = urlparse(url).hostname or ""
+    if allow_private_hosts:
+        ips = await resolve_hosts(host)
+        if any(is_metadata_address(ip) for ip in ips):
+            raise NetGuardError("禁止访问云元数据地址")
+        pinned = sorted(ips, key=lambda value: ":" in value)[:MAX_CONNECT_ATTEMPTS]
+        return url, pinned
+    pinned = await resolve_public_hosts(host)
+    return url, pinned
+
+
 def normalize_http_url(raw: str) -> str:
     """校验 scheme 并补全协议；失败抛 NetGuardError。
 

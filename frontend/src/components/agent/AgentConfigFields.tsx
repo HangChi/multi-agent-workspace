@@ -24,7 +24,8 @@ import { Input, NumberInput, Slider, Select, Textarea } from '../ui/Field'
 import { Skeleton } from '../ui/Skeleton'
 import { cn } from '../ui/cn'
 import { hasFinePointer } from '../../utils/platform'
-import { MODELS, type AgentConfigValues } from './constants'
+import { BYOA_RUNTIME_OPTIONS, MODELS, type AgentConfigValues } from './constants'
+import type { AgentRuntimeType } from '../../api/agents'
 import { useToolsCatalog } from '../../hooks/useToolsCatalog'
 
 interface Props {
@@ -306,6 +307,24 @@ export function AgentConfigFields({
         <option value="restricted">限制模式（按 Agent 域名白名单放行）</option>
       </Select>
 
+      {showApproval && (
+        <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-line bg-surface-muted/50 px-3.5 py-2.5 text-xs">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={Boolean(values.sandbox_persistent)}
+            onChange={(e) => set('sandbox_persistent', e.target.checked)}
+          />
+          <span>
+            <span className="font-medium text-ink">启用持久化 Run 级沙箱会话</span>
+            <span className="mt-0.5 block text-ink-muted">
+              同一次 Run 多次调用 run_python / run_shell 时复用隔离容器，保留 /workspace
+              中间文件与已安装依赖，Run 结束时统一销毁。
+            </span>
+          </span>
+        </label>
+      )}
+
       <div>
         <div className="mb-2 flex items-center justify-between">
           <span className="text-ui font-medium text-ink-soft">工具白名单</span>
@@ -429,6 +448,81 @@ export function AgentConfigFields({
           </div>
         </fieldset>
       )}
+
+      <div className="space-y-3 rounded-xl border border-line bg-surface-muted/40 p-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Select
+            id={`${idPrefix}-runtime-type`}
+            label="执行运行时（内置 ReAct / BYOA Coding Agent）"
+            value={values.runtime_type ?? 'react'}
+            onChange={(e) => {
+              const next = e.target.value as AgentRuntimeType
+              set('runtime_type', next)
+              if (next === 'react') {
+                set('runtime_config', null)
+              } else if (next !== 'custom_cli' && values.runtime_config?.command !== undefined) {
+                const rest = { ...values.runtime_config }
+                delete rest.command
+                set('runtime_config', Object.keys(rest).length ? rest : null)
+              }
+            }}
+          >
+            {BYOA_RUNTIME_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </Select>
+
+          {(values.runtime_type ?? 'react') !== 'react' && (
+            <Input
+              id={`${idPrefix}-byoa-test-cmd`}
+              label="自动验证测试命令（可选，覆盖项目默认）"
+              value={String(values.runtime_config?.test_command ?? '')}
+              onChange={(e) => {
+                const nextCfg = { ...(values.runtime_config ?? {}) }
+                if (e.target.value.trim()) {
+                  nextCfg.test_command = e.target.value
+                } else {
+                  delete nextCfg.test_command
+                }
+                set('runtime_config', Object.keys(nextCfg).length ? nextCfg : null)
+              }}
+              placeholder="例如：pytest -q 或 npm test"
+            />
+          )}
+        </div>
+
+        {(values.runtime_type ?? 'react') === 'custom_cli' && (
+          <Input
+            id={`${idPrefix}-byoa-custom-cmd`}
+            label="自定义 CLI 命令模板（必填，支持 {prompt_file}）"
+            required
+            value={String(values.runtime_config?.command ?? '')}
+            error={
+              touched && !String(values.runtime_config?.command ?? '').trim()
+                ? '使用 custom_cli 时必须填写命令模板'
+                : null
+            }
+            onChange={(e) =>
+              set('runtime_config', {
+                ...(values.runtime_config ?? {}),
+                command: e.target.value,
+              })
+            }
+            placeholder="例如：my-coder --task-file {prompt_file}"
+            hint="Prompt 会写入 /workspace/inputs/.aw_prompt.txt 并经安全引用传入，统一纳入配额、WebSocket 日志与 Diff 采集"
+          />
+        )}
+
+        {(values.runtime_type ?? 'react') !== 'react' && (
+          <p className="text-xs text-ink-muted">
+            已选择 BYOA 外部运行时：派发到绑定了 Git
+            仓库的项目时，将在独立分支/隔离沙箱中修改代码、运行测试并自动在 Run 详情页生成 Code Diff
+            与一键提 PR 入口。
+          </p>
+        )}
+      </div>
 
       <div className="space-y-4 rounded-xl border border-line bg-surface-muted/40 p-4">
         <Textarea

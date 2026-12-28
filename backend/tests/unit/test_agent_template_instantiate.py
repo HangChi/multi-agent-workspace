@@ -37,6 +37,9 @@ _TEMPLATE_KWARGS = {
     "output_schema": None,
     "cost_limit_cents": 222,
     "egress_mode": "default",
+    "sandbox_persistent": True,
+    "runtime_type": "claude_code",
+    "runtime_config": {"test_command": "pytest -q"},
 }
 
 
@@ -61,6 +64,9 @@ def _agent(**overrides):
         "output_schema": None,
         "cost_limit_cents": 777,
         "egress_mode": "restricted",
+        "sandbox_persistent": True,
+        "runtime_type": "codex_cli",
+        "runtime_config": {"test_command": "npm test"},
         "status": "active",
     }
     base.update(overrides)

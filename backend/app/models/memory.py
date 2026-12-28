@@ -12,6 +12,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -41,12 +42,21 @@ class MemoryEntry(Base):
             "importance BETWEEN 1 AND 10", name="ck_memory_entries_importance"
         ),
         CheckConstraint(
+            "confidence >= 0.0 AND confidence <= 1.0",
+            name="ck_memory_entries_confidence",
+        ),
+        CheckConstraint(
+            "status IN ('active', 'superseded', 'expired')",
+            name="ck_memory_entries_status",
+        ),
+        CheckConstraint(
             "(scope = 'user' AND project_id IS NULL) OR (scope = 'project' AND project_id IS NOT NULL)",
             name="ck_memory_entries_scope_project",
         ),
         Index("ix_memory_entries_user_scope", "scope", "owner_id", "updated_at"),
         Index("ix_memory_entries_project_scope", "scope", "project_id", "updated_at"),
         Index("ix_memory_entries_source_run", "source_run_id"),
+        Index("ix_memory_entries_status_expires", "status", "expires_at"),
     )
 
     id: Mapped[str] = mapped_column(
@@ -73,6 +83,26 @@ class MemoryEntry(Base):
     source_run_id: Mapped[str | None] = mapped_column(
         ForeignKey("runs.id", ondelete="SET NULL"), nullable=True
     )
+    # 047：长期记忆置信度、冲突覆盖与过期衰减治理字段
+    confidence: Mapped[float] = mapped_column(
+        Float, nullable=False, default=1.0, server_default="1.0"
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="active", server_default="active"
+    )
+    superseded_by_id: Mapped[str | None] = mapped_column(
+        ForeignKey("memory_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    access_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    last_accessed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    embedding_json: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

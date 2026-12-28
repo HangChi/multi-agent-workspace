@@ -5,7 +5,9 @@
 「我的需求怎么集体没项目了」这类排查就靠这个数。
 """
 
-from fastapi import APIRouter, Query, status
+from typing import Annotated
+
+from fastapi import APIRouter, File, Form, Query, UploadFile, status
 from sqlalchemy import func, select
 
 from app.api.deps import DB, CurrentUser, MemberUser, ResourceId
@@ -17,6 +19,12 @@ from app.core.audit import (
     write_audit,
 )
 from app.models.project_member import ProjectMember
+from app.schemas.knowledge_base import (
+    HitTestRequest,
+    HitTestResponse,
+    KnowledgeChunkList,
+    KnowledgeChunkOut,
+)
 from app.schemas.project import (
     KnowledgeDocCreate,
     KnowledgeDocList,
@@ -29,6 +37,7 @@ from app.schemas.project import (
     ProjectUpdate,
 )
 from app.services import (
+    knowledge_base_service,
     project_context_service,
     project_member_service,
     project_schedule_service,
@@ -234,6 +243,84 @@ async def add_knowledge(
     await db.commit()
     await db.refresh(doc)
     return doc
+
+
+@router.post(
+    "/{project_id}/knowledge/upload",
+    response_model=KnowledgeDocOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_project_knowledge_file(
+    project_id: ResourceId,
+    user: CurrentUser,
+    _m: MemberUser,
+    db: DB,
+    file: Annotated[UploadFile, File()],
+    title: Annotated[str | None, Form()] = None,
+):
+    """上传 PDF / Docx / XLSX / Markdown / TXT / CSV 自动解析分块入项目知识库（047）。"""
+    data = await knowledge_base_service.read_bounded_upload(file)
+    doc = await project_context_service.upload_doc_file(
+        db,
+        project_id,
+        user.id,
+        filename=file.filename or "document.txt",
+        mime=file.content_type or "application/octet-stream",
+        data=data,
+        title=title,
+    )
+    await write_audit(
+        db,
+        user_id=user.id,
+        action=PROJECT_UPDATE,
+        target_type="project",
+        target_id=project_id,
+        detail={"knowledge_upload": doc.title[:100]},
+        strict=True,
+    )
+    await db.commit()
+    await db.refresh(doc)
+    return doc
+
+
+@router.get(
+    "/{project_id}/knowledge/{doc_id}/chunks",
+    response_model=KnowledgeChunkList,
+)
+async def list_project_knowledge_chunks(
+    project_id: ResourceId, doc_id: ResourceId, user: CurrentUser, db: DB
+):
+    """查看项目知识库文档的持久化切片预览（047）。"""
+    rows = await project_context_service.list_doc_chunks(
+        db, project_id, doc_id, user.id
+    )
+    await db.commit()
+    items = []
+    for r in rows:
+        item = KnowledgeChunkOut.model_validate(r)
+        item.has_embedding = bool(r.embedding_json)
+        items.append(item)
+    return KnowledgeChunkList(items=items, total=len(items))
+
+
+@router.post("/{project_id}/knowledge/hit-test", response_model=HitTestResponse)
+async def hit_test_project_knowledge(
+    project_id: ResourceId,
+    payload: HitTestRequest,
+    user: CurrentUser,
+    db: DB,
+):
+    """项目知识库（含已挂载全局知识库）召回命中测试（047）。"""
+    res = await knowledge_base_service.hit_test_project_knowledge(
+        db,
+        project_id,
+        user.id,
+        query=payload.query,
+        top_k=payload.top_k,
+        use_reranker=payload.use_reranker,
+    )
+    await db.commit()
+    return res
 
 
 @router.delete(

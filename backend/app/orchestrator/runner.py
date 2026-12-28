@@ -20,6 +20,7 @@ from dataclasses import asdict, is_dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from app.core import guardrails
 from app.core.config import settings
 from app.executors.base import DeniedToolResult
 from app.executors.catalog import CATALOG
@@ -662,7 +663,12 @@ class ReActRunner:
                 # 在真正请求模型前先推送 running 步骤，前端立即可见正在推理的步骤与增量流
                 await publish_event({"type": "step_new", "step": running_llm_step})
 
+                first_token_at: float | None = None
+
                 async def _on_content_chunk(delta: str, step_seq: int = seq) -> None:
+                    nonlocal first_token_at
+                    if first_token_at is None and delta:
+                        first_token_at = time.monotonic()
                     await publish_event(
                         {
                             "type": "llm_delta",
@@ -673,6 +679,9 @@ class ReActRunner:
                     )
 
                 async def _on_reasoning_chunk(delta: str, step_seq: int = seq) -> None:
+                    nonlocal first_token_at
+                    if first_token_at is None and delta:
+                        first_token_at = time.monotonic()
                     await publish_event(
                         {
                             "type": "llm_delta",
@@ -690,8 +699,20 @@ class ReActRunner:
                 if self._supports_reasoning_cb:
                     chat_kwargs["on_reasoning_chunk"] = _on_reasoning_chunk
 
+                outbound_messages, redacted_rules = (
+                    guardrails.sanitize_outbound_messages(messages)
+                )
+                if redacted_rules:
+                    await publish_event(
+                        {
+                            "type": "log_line",
+                            "level": "warning",
+                            "line": f"[Guardrails] 出站敏感信息已自动脱敏：{', '.join(redacted_rules)}",
+                        }
+                    )
+
                 try:
-                    resp = await self.llm.chat(messages, **chat_kwargs)
+                    resp = await self.llm.chat(outbound_messages, **chat_kwargs)
                 except LLMClientError:
                     # 006：已分类的 LLM 失败向上传播，由 `_execute` 决定「自动重试」
                     # 还是「终态」。在这里吞掉会让重试机制永远看不到原始异常——
@@ -798,6 +819,21 @@ class ReActRunner:
                         "completion_tokens": completion_toks,
                         "total_tokens": total_toks or (prompt_toks + completion_toks),
                     }
+                telemetry: dict[str, Any] = {
+                    "model": getattr(self.llm, "model", None)
+                    or getattr(run, "model", None),
+                }
+                if first_token_at is not None:
+                    telemetry["ttft_ms"] = max(
+                        0, int((first_token_at - started) * 1000)
+                    )
+                if prompt_toks or completion_toks or total_toks:
+                    telemetry["prompt_tokens"] = prompt_toks
+                    telemetry["completion_tokens"] = completion_toks
+                    telemetry["total_tokens"] = total_toks or (
+                        prompt_toks + completion_toks
+                    )
+                llm_output["telemetry"] = telemetry
 
                 llm_step: dict[str, Any] = {
                     "seq": seq,
@@ -1097,6 +1133,10 @@ class ReActRunner:
                         self.authorize_tool is None
                         or await self.authorize_tool(candidate.name)
                     )
+                    and guardrails.inspect_tool_arguments(
+                        candidate.name, candidate.arguments
+                    )
+                    is None
                 ):
                     batch_indices.append(idx)
             if len(batch_indices) > 1:
@@ -1265,7 +1305,34 @@ class ReActRunner:
                         }
                     )
             denied = executor is None and tc.name in CATALOG
-            if executor is None:
+            guard_violation = (
+                guardrails.inspect_tool_arguments(tc.name, tc.arguments)
+                if executor is not None
+                else None
+            )
+            output: Any
+            if guard_violation is not None:
+                output = {
+                    "error": guard_violation.message,
+                    "guardrail_rule": guard_violation.rule,
+                }
+                tool_name = tc.name
+                await publish_event(
+                    {
+                        "type": "log_line",
+                        "level": "warning",
+                        "line": f"[Guardrails] {guard_violation.message}",
+                    }
+                )
+                if self.audit_denied is not None:
+                    await self.audit_denied(
+                        {
+                            "tool_name": tc.name,
+                            "guardrail_rule": guard_violation.rule,
+                            "message": guard_violation.message,
+                        }
+                    )
+            elif executor is None:
                 if denied:
                     denied_count += 1
                     output = DeniedToolResult.build(tc.name, sorted(self.executors))
@@ -1581,12 +1648,24 @@ class ReActRunner:
                 if self.max_context_chars > 0
                 else 0
             )
+            capped_tool_str = _cap_tool_output_for_llm(output, tool_output_cap)
+            guarded_tool_str, pi_violations = guardrails.guard_tool_output(
+                tc.name, capped_tool_str
+            )
+            if pi_violations:
+                await publish_event(
+                    {
+                        "type": "log_line",
+                        "level": "warning",
+                        "line": f"[Guardrails] {pi_violations[0].message}",
+                    }
+                )
             tool_messages.append(
                 {
                     "role": "tool",
                     "tool_call_id": call_id,
                     "name": tc.name,
-                    "content": _cap_tool_output_for_llm(output, tool_output_cap),
+                    "content": guarded_tool_str,
                 }
             )
 

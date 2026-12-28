@@ -10,17 +10,20 @@
 
 import { useMemo, useState } from 'react'
 
-import type {
-  Agent,
-  GraphConditionKind,
-  GraphEdgeDef,
-  GraphNodeSpec,
-  WorkflowGraphSpec,
+import {
+  dryRunGraphNode,
+  type Agent,
+  type GraphConditionKind,
+  type GraphEdgeDef,
+  type GraphNodeSpec,
+  type WorkflowDryRunResult,
+  type WorkflowGraphSpec,
 } from '../../api/endpoints'
+import { extractError } from '../../api/client'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { ErrorBanner } from '../ui/ErrorBanner'
-import { Input, Select } from '../ui/Field'
+import { Input, Select, Textarea } from '../ui/Field'
 import { Modal } from '../ui/Modal'
 import { computeBezier, formatGraphEdgeLabel } from './workflowGraph'
 
@@ -91,6 +94,37 @@ export function GraphTopologyModal({
   const [maxSteps, setMaxSteps] = useState<number>(seed.max_steps || 10)
   const [onLimit, setOnLimit] = useState<'fail' | 'complete_with_last'>(seed.on_limit ?? 'fail')
   const [localError, setLocalError] = useState<string | null>(null)
+  const [dryNodeId, setDryNodeId] = useState<string>(seed.nodes[0]?.id ?? '')
+  const [dryMockOutput, setDryMockOutput] = useState<string>(
+    '{"decision": "approved", "score": 92}'
+  )
+  const [dryRunning, setDryRunning] = useState(false)
+  const [dryResult, setDryResult] = useState<WorkflowDryRunResult | null>(null)
+
+  const handleDryRun = async () => {
+    const targetNode = nodes.some((n) => n.id === dryNodeId) ? dryNodeId : nodes[0]?.id
+    if (!targetNode) return
+    setLocalError(null)
+    setDryRunning(true)
+    try {
+      const res = await dryRunGraphNode({
+        graph_spec: {
+          nodes,
+          edges,
+          entry_node_ids: entryIds.length ? entryIds : [nodes[0].id],
+          max_steps: maxSteps,
+          on_limit: onLimit,
+        },
+        node_id: targetNode,
+        mock_output: dryMockOutput,
+      })
+      setDryResult(res)
+    } catch (err) {
+      setLocalError(extractError(err))
+    } finally {
+      setDryRunning(false)
+    }
+  }
 
   const applyCyclicReviewPreset = () => {
     if (agents.length < 2) {
@@ -209,7 +243,7 @@ export function GraphTopologyModal({
         on_limit: onLimit,
       })
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : String(err))
+      setLocalError(extractError(err))
     }
   }
 
@@ -668,6 +702,81 @@ export function GraphTopologyModal({
               </div>
             )
           })}
+        </div>
+
+        {/* 049：单节点 Dry-Run 试跑器（零 LLM 成本验证条件边路由） */}
+        <div className="space-y-3 rounded-xl border border-brand-200/70 bg-surface-brand/30 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold text-ink">单节点试跑（Dry-Run 条件路由验证）</p>
+              <p className="text-[11px] text-ink-muted">
+                输入 Mock 文本或 JSON，无需建真实需求即可立即验证该节点全部出边条件命中结果。
+              </p>
+            </div>
+            <Button
+              size="xs"
+              variant="primary"
+              loading={dryRunning}
+              disabled={nodes.length === 0}
+              onClick={() => void handleDryRun()}
+            >
+              试跑条件路由
+            </Button>
+          </div>
+          <div className="grid gap-2.5 sm:grid-cols-[180px_1fr]">
+            <Select
+              label="试跑节点"
+              value={dryNodeId || nodes[0]?.id || ''}
+              onChange={(e) => setDryNodeId(e.target.value)}
+            >
+              {nodes.map((n) => (
+                <option key={n.id} value={n.id}>
+                  {n.label || n.id} ({n.id})
+                </option>
+              ))}
+            </Select>
+            <Textarea
+              label="Mock 节点输出（纯文本或 JSON）"
+              rows={2}
+              value={dryMockOutput}
+              onChange={(e) => setDryMockOutput(e.target.value)}
+              className="font-mono text-xs"
+            />
+          </div>
+          {dryResult && (
+            <div className="space-y-1.5 border-t border-line-subtle pt-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-ink">命中下游节点：</span>
+                {dryResult.matched_targets.length > 0 ? (
+                  dryResult.matched_targets.map((t) => (
+                    <Badge key={t} tone="emerald">
+                      {t}
+                    </Badge>
+                  ))
+                ) : (
+                  <Badge tone="amber">无命中（流程将在本节点收口）</Badge>
+                )}
+              </div>
+              <ul className="space-y-1">
+                {dryResult.edges.map((e) => (
+                  <li
+                    key={e.edge_id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded bg-surface px-2.5 py-1 text-[11px]"
+                  >
+                    <span className="font-mono text-ink-soft">
+                      {e.source} → {e.target} ({e.condition_kind})
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-ink-muted">{e.reason}</span>
+                      <Badge tone={e.matched ? 'emerald' : 'slate'}>
+                        {e.matched ? '命中' : '跳过'}
+                      </Badge>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       </div>
     </Modal>

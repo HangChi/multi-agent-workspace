@@ -10,7 +10,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 
 import * as api from '../api/endpoints'
 import { dictKeys } from '../api/queryKeys'
@@ -47,6 +47,7 @@ import { useRunSocket } from '../hooks/useRunSocket'
 
 export function RunDetailPage() {
   const { runId } = useParams<{ runId: string }>()
+  const navigate = useNavigate()
   const qc = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
@@ -81,6 +82,12 @@ export function RunDetailPage() {
   const [activeTab, setActiveTab] = useState<RunStageTab>('output')
   const [sharedStateItems, setSharedStateItems] = useState<api.RunSharedStateItem[]>([])
   const [sharedStateLoading, setSharedStateLoading] = useState(false)
+  const [memoryHitItems, setMemoryHitItems] = useState<api.RunMemoryHitItem[]>([])
+  const [memoryHitsLoading, setMemoryHitsLoading] = useState(false)
+  const [codeDiff, setCodeDiff] = useState<api.RunCodeChange | null>(null)
+  const [codeDiffLoading, setCodeDiffLoading] = useState(false)
+  const [runTrace, setRunTrace] = useState<api.RunTrace | null>(null)
+  const [runTraceLoading, setRunTraceLoading] = useState(false)
 
   const loadedRunRef = useRef(false)
   const activeRunIdRef = useRef(runId)
@@ -96,6 +103,9 @@ export function RunDetailPage() {
     setPreviewArtifactId(null)
     setRequestMeta(null)
     setSharedStateItems([])
+    setMemoryHitItems([])
+    setCodeDiff(null)
+    setRunTrace(null)
     setActiveTab('output')
     loadedRunRef.current = false
     autoFollowRef.current = true
@@ -161,8 +171,49 @@ export function RunDetailPage() {
   }, [runId])
 
   useEffect(() => {
+    if (!run) return
     void loadSharedState()
-  }, [loadSharedState, run?.status])
+  }, [loadSharedState, run])
+
+  const loadMemoryHits = useCallback(async () => {
+    if (!runId || typeof api.fetchRunMemoryHits !== 'function') return
+    setMemoryHitsLoading(true)
+    try {
+      const res = await api.fetchRunMemoryHits(runId)
+      if (activeRunIdRef.current === runId && Array.isArray(res?.items)) {
+        setMemoryHitItems(res.items)
+      }
+    } catch {
+      /* 忽略单测未 mock 或权限受限情况 */
+    } finally {
+      if (activeRunIdRef.current === runId) setMemoryHitsLoading(false)
+    }
+  }, [runId])
+
+  useEffect(() => {
+    if (!run) return
+    void loadMemoryHits()
+  }, [loadMemoryHits, run])
+
+  const loadCodeDiff = useCallback(async () => {
+    if (!runId || typeof api.fetchRunCodeDiff !== 'function') return
+    setCodeDiffLoading(true)
+    try {
+      const res = await api.fetchRunCodeDiff(runId)
+      if (activeRunIdRef.current === runId) {
+        setCodeDiff(res ?? null)
+      }
+    } catch {
+      /* 忽略单测未 mock 或权限受限情况 */
+    } finally {
+      if (activeRunIdRef.current === runId) setCodeDiffLoading(false)
+    }
+  }, [runId])
+
+  useEffect(() => {
+    if (!run) return
+    void loadCodeDiff()
+  }, [loadCodeDiff, run])
 
   useEffect(() => {
     const reqId = run?.request_id
@@ -299,12 +350,40 @@ export function RunDetailPage() {
     }
   }
 
-  const handleApproval = async (decision: 'approve' | 'reject') => {
+  const loadTrace = useCallback(async () => {
+    if (!runId || typeof api.fetchRunTrace !== 'function') return
+    setRunTraceLoading(true)
+    try {
+      const res = await api.fetchRunTrace(runId)
+      if (activeRunIdRef.current === runId) setRunTrace(res)
+    } catch {
+      /* 单测未 mock 时静默 */
+    } finally {
+      if (activeRunIdRef.current === runId) setRunTraceLoading(false)
+    }
+  }, [runId])
+
+  useEffect(() => {
+    if (activeTab === 'waterfall') void loadTrace()
+  }, [activeTab, loadTrace])
+
+  const handleForkStep = async (payload: api.RunForkPayload) => {
+    if (!runId) return
+    const res = await api.forkRun(runId, payload)
+    toast.success(`已从步骤 #${payload.from_step_seq} 创建分叉运行`)
+    invalidateRunLists()
+    navigate(`/runs/${res.run_id}`)
+  }
+
+  const handleApproval = async (
+    decision: 'approve' | 'reject',
+    editedArguments?: Record<string, unknown>
+  ) => {
     if (!runId) return
     setActionError(null)
     setApproving(decision)
     try {
-      await api.approveRun(runId, decision, approvalNote)
+      await api.approveRun(runId, decision, approvalNote, editedArguments)
       setRun((prev) => {
         if (!prev) return prev
         const rest = { ...(prev.result ?? {}) }
@@ -315,7 +394,13 @@ export function RunDetailPage() {
       setNeedsInputPrompt(null)
       reconnect()
       invalidateRunLists()
-      toast.success(decision === 'approve' ? '已批准，继续执行' : '已拒绝该工具调用，继续执行')
+      toast.success(
+        decision === 'approve'
+          ? editedArguments
+            ? '已按修改后的参数批准，继续执行'
+            : '已批准，继续执行'
+          : '已拒绝该工具调用，继续执行'
+      )
     } catch (e) {
       setActionError(extractError(e))
     } finally {
@@ -504,11 +589,12 @@ export function RunDetailPage() {
 
       {!isViewer && pendingApproval && (
         <RunApprovalCard
+          key={`${run.id}-${pendingApproval.tool}-${run.current_step}`}
           pending={pendingApproval}
           note={approvalNote}
           onNoteChange={setApprovalNote}
           approving={approving}
-          onDecide={(decision) => void handleApproval(decision)}
+          onDecide={(decision, editedArguments) => void handleApproval(decision, editedArguments)}
         />
       )}
 
@@ -559,6 +645,11 @@ export function RunDetailPage() {
               onClearSelection={() => setSelectedSeq(null)}
               terminal={terminal}
               hasResult={Boolean(run.result)}
+              memoryHitsCount={memoryHitItems.length}
+              showCodeDiff={
+                Boolean(codeDiff) || (matchedAgent?.runtime_type ?? 'react') !== 'react'
+              }
+              codeDiffFilesCount={codeDiff?.files_changed_json?.length ?? 0}
               showBlackboard={showBlackboard}
               blackboardCount={sharedStateItems.length}
               logCount={logs.length}
@@ -590,6 +681,19 @@ export function RunDetailPage() {
               sharedStateItems={sharedStateItems}
               sharedStateLoading={sharedStateLoading}
               onRefreshSharedState={() => void loadSharedState()}
+              memoryHitItems={memoryHitItems}
+              memoryHitsLoading={memoryHitsLoading}
+              onRefreshMemoryHits={() => void loadMemoryHits()}
+              codeDiff={codeDiff}
+              codeDiffLoading={codeDiffLoading}
+              onRefreshCodeDiff={() => void loadCodeDiff()}
+              onCodeDiffUpdated={(updated) => setCodeDiff(updated)}
+              runTrace={runTrace}
+              runTraceLoading={runTraceLoading}
+              onRefreshTrace={() => void loadTrace()}
+              canFork={!isViewer && run.assignee_type === 'agent'}
+              onForkStep={handleForkStep}
+              readOnly={isViewer}
             />
 
             {!isViewer && canFollowup && activeTab === 'output' && !inspectedStep && (
