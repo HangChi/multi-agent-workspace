@@ -14,12 +14,12 @@ import { Button, IconButton } from '../components/ui/Button'
 import { ErrorBanner } from '../components/ui/ErrorBanner'
 import { Input } from '../components/ui/Field'
 import { useAuth } from '../hooks/useAuth'
+import { useT } from '../i18n'
 import { cn } from '../components/ui/cn'
 import { hasFinePointer } from '../utils/platform'
 import { isEmail } from '../utils/validation'
 
 const STRENGTH_STYLE = ['bg-line', 'bg-rose-500', 'bg-signal', 'bg-emerald-500']
-const STRENGTH_LABEL = ['', '偏弱', '中等', '较强']
 const STRENGTH_TEXT = [
   '',
   'text-rose-700 dark:text-rose-400',
@@ -47,6 +47,7 @@ export function RegisterPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const { register } = useAuth()
+  const t = useT()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [inviteCode, setInviteCode] = useState('')
@@ -63,15 +64,15 @@ export function RegisterPage() {
 
   const validate = () => {
     const next: FieldErrors = {}
-    if (!email.trim()) next.email = '请输入邮箱'
-    else if (!isEmail(email)) next.email = '邮箱格式不正确'
+    if (!email.trim()) next.email = t('auth.login.errEmailRequired')
+    else if (!isEmail(email)) next.email = t('auth.login.errEmailInvalid')
 
-    if (!password) next.password = '请设置密码'
-    else if (password.length < 8) next.password = '密码至少 8 位'
+    if (!password) next.password = t('auth.register.errPasswordRequired')
+    else if (password.length < 8) next.password = t('auth.register.errPasswordMin')
     else if (!(/[a-zA-Z]/.test(password) && /\d/.test(password)))
-      next.password = '密码需同时包含字母和数字'
+      next.password = t('auth.register.errPasswordMix')
 
-    if (!inviteCode.trim()) next.invite = '请输入邀请码'
+    if (!inviteCode.trim()) next.invite = t('auth.register.errInviteRequired')
 
     setFieldErrors(next)
     const firstKey = (['email', 'password', 'invite'] as const).find((k) => next[k])
@@ -94,18 +95,20 @@ export function RegisterPage() {
     }
   }
 
+  const strengthLabel = strength > 0 ? t(`auth.register.strength.${strength}`) : ''
+
   return (
     <AuthShell
-      title="创建账号"
-      subtitle="注册需要管理员发放的邀请码，开通后即可加入团队工作台。"
+      title={t('auth.register.title')}
+      subtitle={t('auth.register.subtitle')}
       footer={
         <>
-          已有账号？{' '}
+          {t('auth.register.hasAccount')}{' '}
           <Link
             to="/login"
             className="font-medium text-accent underline-offset-4 hover:text-accent hover:underline"
           >
-            去登录
+            {t('auth.register.toLogin')}
           </Link>
         </>
       }
@@ -113,7 +116,7 @@ export function RegisterPage() {
       <form onSubmit={onSubmit} className="space-y-4" noValidate>
         <Input
           id="register-email"
-          label="邮箱"
+          label={t('auth.login.email')}
           type="email"
           value={email}
           onChange={(e) => {
@@ -130,7 +133,7 @@ export function RegisterPage() {
         <div>
           <Input
             id="register-password"
-            label="密码"
+            label={t('auth.login.password')}
             type={showPassword ? 'text' : 'password'}
             value={password}
             onChange={(e) => {
@@ -139,12 +142,12 @@ export function RegisterPage() {
             }}
             error={fieldErrors.password}
             leftIcon="lock"
-            placeholder="至少 8 位，含字母与数字"
+            placeholder={t('auth.register.passwordPlaceholder')}
             autoComplete="new-password"
             rightSlot={
               <IconButton
                 icon={showPassword ? 'eye-off' : 'eye'}
-                label={showPassword ? '隐藏密码' : '显示密码'}
+                label={showPassword ? t('auth.login.hidePassword') : t('auth.login.showPassword')}
                 size="sm"
                 aria-pressed={showPassword}
                 onClick={() => setShowPassword((v) => !v)}
@@ -169,11 +172,11 @@ export function RegisterPage() {
                   ))}
                 </div>
                 <span className={cn('text-micro font-medium', STRENGTH_TEXT[strength])}>
-                  {STRENGTH_LABEL[strength]}
+                  {strengthLabel}
                 </span>
               </div>
               <p role="status" className="sr-only">
-                密码强度：{STRENGTH_LABEL[strength]}
+                {strengthLabel}
               </p>
             </>
           )}
@@ -181,7 +184,7 @@ export function RegisterPage() {
 
         <Input
           id="register-invite"
-          label="邀请码"
+          label={t('auth.register.inviteCode')}
           value={inviteCode}
           onChange={(e) => {
             setInviteCode(e.target.value.toUpperCase())
@@ -190,7 +193,7 @@ export function RegisterPage() {
           error={fieldErrors.invite}
           leftIcon="key"
           placeholder="ABC-123-XYZ"
-          hint="邀请码由管理员发放，请与发放内容保持一致"
+          hint={t('auth.register.inviteHint')}
           autoComplete="off"
           spellCheck={false}
           className="font-mono uppercase tracking-[0.12em]"
@@ -206,11 +209,11 @@ export function RegisterPage() {
           loading={loading}
           className="mt-2"
         >
-          {loading ? '注册中…' : '创建账号'}
+          {loading ? t('auth.register.submitting') : t('auth.register.submit')}
         </Button>
 
         <p className="text-center text-xs leading-relaxed text-ink-faint">
-          注册即表示同意团队内部使用规范，账号仅限本人使用。
+          {t('auth.register.notice')}
         </p>
       </form>
     </AuthShell>

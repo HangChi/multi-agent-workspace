@@ -7,6 +7,7 @@ export interface UserOut {
   email: string
   role: 'admin' | 'member' | 'viewer'
   status: string
+  mfa_enabled?: boolean
 }
 
 export interface TokenPair {
@@ -23,6 +24,7 @@ export interface RegisterRequest {
 export interface LoginRequest {
   email: string
   password: string
+  totp_code?: string
 }
 
 export interface AuthResponse {

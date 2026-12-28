@@ -160,6 +160,31 @@ async def overview(db: AsyncSession, owner_id: str, *, cache: bool = False) -> d
     total_7d = row["success_7d"] + row["fail_7d"]
     today_micros = int(row["cost_today_micros"] or 0)
     trend_micros = [int(row[f"cost_day_micros_{i}"] or 0) for i in range(7)]
+
+    # 054：近 7 日 Prompt Caching 命中率与节省汇总
+    ov_prompt_tokens = 0
+    ov_cached_tokens = 0
+    ov_saved_micros = 0
+    ov_results = (
+        (
+            await db.execute(
+                select(Run.result).where(
+                    Run.owner_id == owner_id,
+                    this_week,
+                    Run.result.is_not(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for res in ov_results:
+        if isinstance(res, dict) and isinstance(res.get("cache_stats"), dict):
+            cs = res["cache_stats"]
+            ov_prompt_tokens += int(cs.get("prompt_tokens") or 0)
+            ov_cached_tokens += int(cs.get("cached_tokens") or 0)
+            ov_saved_micros += int(cs.get("cache_saved_micros") or 0)
+
     snapshot = {
         "running": row["running"],
         "queued": row["queued"],
@@ -172,6 +197,17 @@ async def overview(db: AsyncSession, owner_id: str, *, cache: bool = False) -> d
         "cost_trend_7d_micros": trend_micros,
         "sandbox_runs_today": row["sandbox_runs_today"],
         "sandbox_minutes_today": round(row["sandbox_duration_ms"] / 60000, 2),
+        "cache_stats": {
+            "prompt_tokens": ov_prompt_tokens,
+            "cached_tokens": ov_cached_tokens,
+            "cache_hit_rate": (
+                round(ov_cached_tokens / ov_prompt_tokens, 4)
+                if ov_prompt_tokens > 0
+                else 0.0
+            ),
+            "cache_saved_micros": ov_saved_micros,
+            "cache_saved_cents": round(ov_saved_micros / 1_000_000),
+        },
     }
     if use_cache:
         _store_snapshot(owner_id, now, snapshot)
@@ -509,12 +545,44 @@ async def billing_report(
         for row in model_rows
     ]
 
+    # 5. 054：当月 Prompt Caching 命中与节省汇总（从 Run.result["cache_stats"] 聚合）
+    cache_prompt_tokens = 0
+    cache_hit_tokens = 0
+    cache_saved_micros = 0
+    result_rows = (
+        (
+            await db.execute(
+                select(Run.result).where(*base_filters, Run.result.is_not(None))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for res in result_rows:
+        if isinstance(res, dict) and isinstance(res.get("cache_stats"), dict):
+            cs = res["cache_stats"]
+            cache_prompt_tokens += int(cs.get("prompt_tokens") or 0)
+            cache_hit_tokens += int(cs.get("cached_tokens") or 0)
+            cache_saved_micros += int(cs.get("cache_saved_micros") or 0)
+    cache_hit_rate = (
+        round(cache_hit_tokens / cache_prompt_tokens, 4)
+        if cache_prompt_tokens > 0
+        else 0.0
+    )
+
     return {
         "month": month_label,
         "scope": "global" if is_admin else "personal",
         "total_runs": total_runs,
         "total_cost_micros": total_micros,
         "total_cost_cents": round(total_micros / 1_000_000),
+        "cache_stats": {
+            "prompt_tokens": cache_prompt_tokens,
+            "cached_tokens": cache_hit_tokens,
+            "cache_hit_rate": cache_hit_rate,
+            "cache_saved_micros": cache_saved_micros,
+            "cache_saved_cents": round(cache_saved_micros / 1_000_000),
+        },
         "by_project": by_project,
         "by_department": by_department,
         "by_model": by_model,

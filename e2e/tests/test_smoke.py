@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pytest
 from playwright.sync_api import Browser
+
 from support.api import PASSWORD
 from support.ui import error_banner_count
 
@@ -55,8 +56,18 @@ def test_main_nav_pages_render(base_url: str, page_as, path: str, nav_label: str
 
 
 def test_settings_pages_render(base_url: str, page_as) -> None:
-    """设置二级页（模板 / 调度 / 工具市场）可打开——015 重排后的结构。"""
+    """设置二级页与 044–049 新增业务入口均可打开且零错误横幅。"""
     page = page_as("owner")
-    for path in ("/settings/general", "/settings/templates", "/settings/schedules", "/settings/marketplace"):
+    for path in (
+        "/settings/general",
+        "/settings/templates",
+        "/settings/schedules",
+        "/settings/marketplace",
+        "/settings/integrations",
+        "/settings/evals",
+        "/settings/skills",
+        "/settings/knowledge",
+        "/approvals",
+    ):
         page.goto(f"{base_url}{path}", wait_until="networkidle")
         assert error_banner_count(page) == 0, f"{path} 出现错误横幅"

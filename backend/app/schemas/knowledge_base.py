@@ -144,3 +144,68 @@ class HitTestResponse(BaseModel):
     pgvector_used: bool = False
     total_chunks_scanned: int = 0
     matches: list[HitTestMatch]
+
+
+# ======================== 052 知识库外部同步源 ========================
+
+SyncSourceType = Literal["url", "git_repo"]
+SyncInterval = Literal["manual", "hourly", "daily"]
+
+
+class KnowledgeSyncSourceCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    source_type: SyncSourceType
+    url: str | None = Field(default=None, max_length=1000)
+    project_id: str | None = Field(default=None, max_length=64)
+    path_prefix: str | None = Field(default=None, max_length=300)
+    sync_interval: SyncInterval = "manual"
+    auth_header_name: str | None = Field(default=None, max_length=80)
+    auth_token: str | None = Field(default=None, max_length=512)
+    enabled: bool = True
+
+
+class KnowledgeSyncSourceUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    url: str | None = Field(default=None, max_length=1000)
+    path_prefix: str | None = Field(default=None, max_length=300)
+    sync_interval: SyncInterval | None = None
+    auth_header_name: str | None = Field(default=None, max_length=80)
+    auth_token: str | None = Field(default=None, max_length=512)
+    enabled: bool | None = None
+
+
+class KnowledgeSyncSourceOut(BaseModel):
+    model_config = {"from_attributes": True}
+
+    id: str
+    knowledge_base_id: str
+    name: str
+    source_type: str
+    url: str | None = None
+    project_id: str | None = None
+    path_prefix: str | None = None
+    sync_interval: str
+    auth_header_name: str | None = None
+    has_auth_token: bool = False
+    enabled: bool = True
+    last_synced_at: datetime | None = None
+    last_status: str = "idle"
+    last_error: str | None = None
+    last_stats_json: dict | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class KnowledgeSyncSourceList(BaseModel):
+    items: list[KnowledgeSyncSourceOut]
+    total: int
+
+
+class KnowledgeSyncRunOut(BaseModel):
+    source_id: str
+    status: str
+    created: int = 0
+    updated: int = 0
+    skipped: int = 0
+    error: str | None = None
+    synced_at: datetime

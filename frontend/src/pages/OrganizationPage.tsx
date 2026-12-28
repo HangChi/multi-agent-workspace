@@ -27,6 +27,7 @@ import { ErrorBanner } from '../components/ui/ErrorBanner'
 import { Input, Select } from '../components/ui/Field'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
+import { useT } from '../i18n'
 import { useConfirm } from '../components/ui/useConfirm'
 import { useToast } from '../components/ui/useToast'
 import { useAuth } from '../hooks/useAuth'
@@ -35,6 +36,7 @@ const SCOPE_TONE = { all: 'slate', subtree: 'sky', self: 'amber' } as const
 const ISOLATION_TONE = { open: 'emerald', cross_approval: 'amber', isolated: 'rose' } as const
 
 export function OrganizationPage() {
+  const t = useT()
   const qc = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
@@ -202,10 +204,7 @@ export function OrganizationPage() {
 
   return (
     <Page>
-      <PageHeader
-        title="组织架构"
-        description="部门树、部门负责人自治与跨部门派单治理：支持开放协同、跨部门负责人审批与严格部门隔离。"
-      />
+      <PageHeader title={t('page.organization.title')} description={t('page.organization.desc')} />
 
       {error && <ErrorBanner error={error} onDismiss={() => setError(null)} className="mt-4" />}
 

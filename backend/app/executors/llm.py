@@ -96,6 +96,10 @@ class LLMResponse:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    # 054：Prompt Caching 命中统计与折扣节省金额（人民币微分）
+    cached_tokens: int = 0
+    cache_creation_tokens: int = 0
+    cache_saved_micros: int = 0
     needs_input: bool = False
     needs_input_message: str = ""
     multimodal_fallback: bool = False
@@ -221,6 +225,82 @@ def litellm_model_name(model: str, base_url: str) -> str:
     return f"openai/{model}"
 
 
+def cached_input_multiplier(model: str) -> float:
+    """不同模型家族的提示词缓存读取折扣系数（0.1 表示 90% 折扣，0.5 表示 50% 折扣）。"""
+    key = (model or "").split("/", 1)[-1].strip().lower()
+    if key.startswith(("claude", "deepseek", "gemini")):
+        return 0.1
+    return 0.5
+
+
+def extract_cached_tokens(usage: dict[str, Any] | None) -> tuple[int, int]:
+    """跨供应商提取 (cache_read_tokens, cache_creation_tokens)。
+
+    兼容 OpenAI (`prompt_tokens_details.cached_tokens`)、
+    Anthropic (`cache_read_input_tokens` / `cache_creation_input_tokens`)、
+    DeepSeek (`prompt_cache_hit_tokens`) 及 Gemini 兼容格式。
+    """
+    if not usage:
+        return 0, 0
+    details = _field(usage, "prompt_tokens_details")
+    cached_read = _field(details, "cached_tokens") if details is not None else None
+    if cached_read is None:
+        cached_read = _field(usage, "cache_read_input_tokens")
+    if cached_read is None:
+        cached_read = _field(usage, "prompt_cache_hit_tokens")
+    if cached_read is None:
+        cached_read = _field(usage, "cached_tokens")
+
+    cache_create = _field(usage, "cache_creation_input_tokens")
+    if cache_create is None:
+        cache_create = _field(usage, "prompt_cache_miss_write_tokens")
+
+    return max(0, int(cached_read or 0)), max(0, int(cache_create or 0))
+
+
+def usage_to_cost_breakdown(
+    model: str,
+    usage: dict[str, Any] | None,
+    *,
+    custom_price_usd_per_1k: tuple[float, float] | None = None,
+) -> tuple[int, int, int, int]:
+    """按缓存折扣精确拆分成本，返回 `(actual_micros, saved_micros, cached_tokens, cache_creation_tokens)`。"""
+    if not usage:
+        return 0, 0, 0, 0
+    input_tokens = max(
+        0,
+        int(_field(usage, "prompt_tokens") or _field(usage, "input_tokens") or 0),
+    )
+    output_tokens = max(
+        0,
+        int(_field(usage, "completion_tokens") or _field(usage, "output_tokens") or 0),
+    )
+    raw_cached, cache_create = extract_cached_tokens(usage)
+    # 钳位保护：代理异常上报 cached > input 时绝不算负费用
+    cached_tokens = min(raw_cached, input_tokens)
+    uncached_input = max(0, input_tokens - cached_tokens)
+
+    in_price, out_price = (
+        custom_price_usd_per_1k
+        if custom_price_usd_per_1k is not None
+        else _price_for_model(model)
+    )
+    mult = cached_input_multiplier(model)
+
+    full_input_usd = (input_tokens * in_price) / 1000
+    discounted_input_usd = ((uncached_input + cached_tokens * mult) * in_price) / 1000
+    output_usd = (output_tokens * out_price) / 1000
+
+    actual_micros = max(
+        0, round((discounted_input_usd + output_usd) * USD_TO_CNY * 100 * 1_000_000)
+    )
+    full_micros = max(
+        0, round((full_input_usd + output_usd) * USD_TO_CNY * 100 * 1_000_000)
+    )
+    saved_micros = max(0, full_micros - actual_micros)
+    return actual_micros, saved_micros, cached_tokens, cache_create
+
+
 def usage_to_cost_micros(
     model: str,
     usage: dict[str, Any] | None,
@@ -229,22 +309,78 @@ def usage_to_cost_micros(
 ) -> int:
     """把 usage 换算成**人民币微分**（1 元 = 100 分 = 1e8 微分；1 分 = 1e6 微分）。
 
-    为什么不直接算「分」：单次短对话往往只有 0.05~0.2 分，`round()` 到整分
-    会记成 0 —— 多步小调用累计下来成本被系统性归零，配额与熔断都会偏松。
-    微分是整数，既能精确累计，又不需要浮点比较。
+    054 起自动纳入 Prompt Caching 命中折扣。
     """
-    if not usage:
-        return 0
-    input_tokens = int(_field(usage, "prompt_tokens") or 0)
-    output_tokens = int(_field(usage, "completion_tokens") or 0)
-    in_price, out_price = (
-        custom_price_usd_per_1k
-        if custom_price_usd_per_1k is not None
-        else _price_for_model(model)
+    actual_micros, _, _, _ = usage_to_cost_breakdown(
+        model, usage, custom_price_usd_per_1k=custom_price_usd_per_1k
     )
-    cost_usd = (input_tokens * in_price + output_tokens * out_price) / 1000
-    cost_cny = cost_usd * USD_TO_CNY
-    return max(0, round(cost_cny * 100 * 1_000_000))
+    return actual_micros
+
+
+_PROMPT_CACHE_MIN_SYSTEM_CHARS = 1800
+_CACHE_CONTROL_REJECT_MARKERS = ("cache_control", "ephemeral", "unknown parameter")
+
+
+def _supports_explicit_cache_control(model: str) -> bool:
+    key = (model or "").split("/", 1)[-1].strip().lower()
+    return key.startswith("claude") or "anthropic" in (model or "").lower()
+
+
+def apply_prompt_cache_breakpoints(
+    messages: list[dict[str, Any]],
+    *,
+    model: str,
+    enabled: bool = True,
+) -> tuple[list[dict[str, Any]], bool]:
+    """为兼容模型的长系统前缀自动注入 `cache_control: {"type": "ephemeral"}` 断点（054）。"""
+    if not enabled or not _supports_explicit_cache_control(model):
+        return messages, False
+    out: list[dict[str, Any]] = []
+    changed = False
+    for msg in messages:
+        if (
+            not changed
+            and msg.get("role") == "system"
+            and isinstance(msg.get("content"), str)
+            and len(msg["content"]) >= _PROMPT_CACHE_MIN_SYSTEM_CHARS
+        ):
+            out.append(
+                {
+                    **msg,
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": msg["content"],
+                            "cache_control": {"type": "ephemeral"},
+                        }
+                    ],
+                }
+            )
+            changed = True
+        else:
+            out.append(msg)
+    return out, changed
+
+
+def strip_prompt_cache_breakpoints(
+    messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """当兼容网关拒绝 `cache_control` 参数时，安全剥离回退为纯文本消息。"""
+    cleaned: list[dict[str, Any]] = []
+    for msg in messages:
+        content = msg.get("content")
+        if (
+            msg.get("role") == "system"
+            and isinstance(content, list)
+            and len(content) == 1
+            and isinstance(content[0], dict)
+            and content[0].get("type") == "text"
+            and "cache_control" in content[0]
+        ):
+            cleaned.append({**msg, "content": str(content[0].get("text") or "")})
+        else:
+            cleaned.append(msg)
+    return cleaned
 
 
 def usage_to_cost_cents(model: str, usage: dict[str, Any] | None) -> int:
@@ -501,7 +637,11 @@ class LiteLLMClient:
         started = time.perf_counter()
         deadline = self.timeout_seconds + 15
         has_images = _has_multimodal_images(messages)
-        effective_messages = messages
+        effective_messages, cache_injected = apply_prompt_cache_breakpoints(
+            messages,
+            model=self.model,
+            enabled=settings.llm_prompt_caching_enabled,
+        )
 
         async def _invoke(call_messages: list[dict[str, Any]]) -> Any:
             call_kwargs = {**kwargs, "messages": call_messages}
@@ -536,7 +676,21 @@ class LiteLLMClient:
             try:
                 response = await _invoke(effective_messages)
             except Exception as first_exc:
-                if has_images and is_multimodal_rejection(first_exc):
+                err_low = str(first_exc).lower()
+                if cache_injected and any(
+                    m in err_low for m in _CACHE_CONTROL_REJECT_MARKERS
+                ):
+                    logger.warning(
+                        "llm_prompt_cache_stripped_fallback",
+                        model=self.model,
+                        error=str(first_exc)[:200],
+                    )
+                    cache_injected = False
+                    effective_messages = strip_prompt_cache_breakpoints(
+                        effective_messages
+                    )
+                    response = await _invoke(effective_messages)
+                elif has_images and is_multimodal_rejection(first_exc):
                     logger.warning(
                         "llm_multimodal_stripped_fallback",
                         model=self.model,
@@ -632,7 +786,12 @@ class LiteLLMClient:
 
         metrics.LLM_CALLS.inc(model=self.model, outcome="ok")
         metrics.LLM_DURATION.observe(time.perf_counter() - started, model=self.model)
-        cost_micros = usage_to_cost_micros(
+        (
+            cost_micros,
+            cache_saved_micros,
+            cached_tokens,
+            cache_creation_tokens,
+        ) = usage_to_cost_breakdown(
             self.model, usage, custom_price_usd_per_1k=custom_price_usd_per_1k
         )
         metrics.LLM_COST.inc(cost_micros / 1_000_000, model=self.model)
@@ -654,6 +813,9 @@ class LiteLLMClient:
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
+            cached_tokens=cached_tokens,
+            cache_creation_tokens=cache_creation_tokens,
+            cache_saved_micros=cache_saved_micros,
             needs_input=needs_input,
             needs_input_message=needs_input_message,
             multimodal_fallback=multimodal_stripped,

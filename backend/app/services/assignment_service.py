@@ -307,15 +307,18 @@ async def assign(
         runs.append(parent)
         for index, entry_id in enumerate(spec.entry_node_ids, start=1):
             entry_node = nodes_by_id[entry_id]
+            is_det = entry_node.node_type != "agent"
             child = _build_run(
                 request,
-                assignee_type="agent",
-                assignee_id=entry_node.agent_id,
+                assignee_type="group" if is_det else "agent",
+                assignee_id=assignee_id if is_det else (entry_node.agent_id or ""),
                 strategy="graph",
                 parent_run_id=parent.id,
                 sequence=index,
                 graph_node_id=entry_node.id,
             )
+            if is_det:
+                child.model = f"deterministic:{entry_node.node_type}"
             db.add(child)
             runs.append(child)
     else:  # fan_out（并发）/ pipeline（顺序）/ map_reduce：父 Run + N 个子 Run

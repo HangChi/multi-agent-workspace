@@ -30,7 +30,7 @@ interface AuthState {
   accessToken: string | null
   user: api.UserOut | null
   initialized: boolean
-  login: (email: string, password: string) => Promise<void>
+  login: (email: string, password: string, totpCode?: string) => Promise<void>
   register: (payload: api.RegisterRequest) => Promise<void>
   logout: () => void
   init: () => Promise<void>
@@ -49,8 +49,9 @@ export const useAuthStore = create<AuthState>()(
       setTokens: (tokens) => set({ accessToken: tokens.access }),
       setSession: ({ user, tokens }) => set({ user, accessToken: tokens.access }),
 
-      login: async (email, password) => {
-        const { user, tokens } = await api.login({ email, password })
+      login: async (email, password, totpCode) => {
+        const payload = totpCode ? { email, password, totp_code: totpCode } : { email, password }
+        const { user, tokens } = await api.login(payload)
         set({ user, accessToken: tokens.access })
       },
 

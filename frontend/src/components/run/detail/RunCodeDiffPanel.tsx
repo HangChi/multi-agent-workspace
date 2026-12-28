@@ -1,15 +1,23 @@
 /**
- * Run 详情页代码变更 Diff 视图、审查结论与一键提 PR/MR 面板（048）。
+ * Run 详情页代码变更 Diff 视图、行级内联批注、并发文件冲突预警、审查结论与一键提 PR/MR 面板（048 / 051）。
  */
 
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { extractError } from '../../../api/client'
 import {
+  addRunDiffComment,
+  applyDiffReviewFollowup,
   createRunPullRequest,
+  deleteRunDiffComment,
+  fetchRunCodeConflicts,
+  patchRunDiffComment,
   reviewRunCodeDiff,
   type CodeReviewDecision,
+  type DiffInlineComment,
+  type DiffLineSide,
   type RunCodeChange,
+  type RunCodeConflictReport,
 } from '../../../api/codingWorkflow'
 import { Badge } from '../../ui/Badge'
 import { Button } from '../../ui/Button'
@@ -18,6 +26,7 @@ import { ErrorBanner } from '../../ui/ErrorBanner'
 import { Input, Textarea } from '../../ui/Field'
 import { cn } from '../../ui/cn'
 import { useToast } from '../../ui/useToast'
+import { useT } from '../../../i18n'
 
 interface Props {
   runId: string
@@ -26,6 +35,106 @@ interface Props {
   readOnly?: boolean
   onRefresh?: () => void
   onUpdated?: (updated: RunCodeChange) => void
+  onFollowupStarted?: () => void
+}
+
+interface ParsedDiffLine {
+  raw: string
+  filePath: string
+  lineNumber: number | null
+  side: DiffLineSide
+  commentable: boolean
+}
+
+function parseUnifiedDiffLines(unifiedDiff: string): ParsedDiffLine[] {
+  if (!unifiedDiff) return []
+  const rawLines = unifiedDiff.split('\n')
+  const parsed: ParsedDiffLine[] = []
+  let currentFile = 'changes.diff'
+  let oldLine = 0
+  let newLine = 0
+
+  for (const raw of rawLines) {
+    const fileMatch = raw.match(/^diff --git a\/(.+?) b\/(.+)$/)
+    if (fileMatch) {
+      currentFile = fileMatch[2]
+      parsed.push({
+        raw,
+        filePath: currentFile,
+        lineNumber: null,
+        side: 'context',
+        commentable: false,
+      })
+      continue
+    }
+    if (raw.startsWith('+++ b/')) {
+      currentFile = raw.slice(6).trim()
+      parsed.push({
+        raw,
+        filePath: currentFile,
+        lineNumber: null,
+        side: 'context',
+        commentable: false,
+      })
+      continue
+    }
+    if (raw.startsWith('--- ') || raw.startsWith('+++ ') || raw.startsWith('index ')) {
+      parsed.push({
+        raw,
+        filePath: currentFile,
+        lineNumber: null,
+        side: 'context',
+        commentable: false,
+      })
+      continue
+    }
+    const hunkMatch = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/)
+    if (hunkMatch) {
+      oldLine = Number(hunkMatch[1])
+      newLine = Number(hunkMatch[2])
+      parsed.push({
+        raw,
+        filePath: currentFile,
+        lineNumber: null,
+        side: 'context',
+        commentable: false,
+      })
+      continue
+    }
+    if (raw.startsWith('+')) {
+      const ln = newLine > 0 ? newLine : 1
+      newLine = ln + 1
+      parsed.push({ raw, filePath: currentFile, lineNumber: ln, side: 'add', commentable: true })
+      continue
+    }
+    if (raw.startsWith('-')) {
+      const ln = oldLine > 0 ? oldLine : 1
+      oldLine = ln + 1
+      parsed.push({ raw, filePath: currentFile, lineNumber: ln, side: 'del', commentable: true })
+      continue
+    }
+    if (newLine > 0 || oldLine > 0) {
+      const ln = newLine > 0 ? newLine : oldLine
+      newLine += 1
+      oldLine += 1
+      parsed.push({
+        raw,
+        filePath: currentFile,
+        lineNumber: ln,
+        side: 'context',
+        commentable: true,
+      })
+      continue
+    }
+    parsed.push({
+      raw,
+      filePath: currentFile,
+      lineNumber: null,
+      side: 'context',
+      commentable: false,
+    })
+  }
+  return parsed
 }
 
 function renderDiffLineClass(line: string): string {
@@ -51,17 +160,77 @@ export function RunCodeDiffPanel({
   readOnly = false,
   onRefresh,
   onUpdated,
+  onFollowupStarted,
 }: Props) {
+  const t = useT()
   const toast = useToast()
   const [error, setError] = useState<string | null>(null)
   const [reviewComment, setReviewComment] = useState('')
   const [reviewing, setReviewing] = useState<CodeReviewDecision | null>(null)
+  const [applyingFollowup, setApplyingFollowup] = useState(false)
 
   const [showPrForm, setShowPrForm] = useState(false)
   const [prTitle, setPrTitle] = useState('')
   const [prBody, setPrBody] = useState('')
   const [prDraft, setPrDraft] = useState(false)
   const [creatingPr, setCreatingPr] = useState(false)
+
+  const [draftTarget, setDraftTarget] = useState<{
+    key: string
+    filePath: string
+    lineNumber: number
+    side: DiffLineSide
+    lineContent: string
+  } | null>(null)
+  const [draftBody, setDraftBody] = useState('')
+  const [submittingComment, setSubmittingComment] = useState(false)
+  const [busyCommentId, setBusyCommentId] = useState<string | null>(null)
+
+  const [conflicts, setConflicts] = useState<RunCodeConflictReport | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    if (!change || !change.project_id) {
+      setConflicts(null)
+      return undefined
+    }
+    void fetchRunCodeConflicts(runId)
+      .then((res) => {
+        if (!cancelled) setConflicts(res)
+      })
+      .catch(() => {
+        if (!cancelled) setConflicts(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [runId, change?.id, change?.project_id, change?.updated_at])
+
+  const parsedLines = useMemo(
+    () => (change?.unified_diff ? parseUnifiedDiffLines(change.unified_diff) : []),
+    [change?.unified_diff]
+  )
+
+  const inlineComments = useMemo(
+    () => change?.inline_comments_json ?? [],
+    [change?.inline_comments_json]
+  )
+
+  const commentsByAnchor = useMemo(() => {
+    const map = new Map<string, DiffInlineComment[]>()
+    for (const c of inlineComments) {
+      const k = `${c.file_path}:${c.line_number}:${c.side}`
+      const arr = map.get(k) ?? []
+      arr.push(c)
+      map.set(k, arr)
+    }
+    return map
+  }, [inlineComments])
+
+  const unresolvedCount = useMemo(
+    () => inlineComments.filter((c) => !c.resolved).length,
+    [inlineComments]
+  )
 
   if (!change) {
     return (
@@ -120,11 +289,129 @@ export function RunCodeDiffPanel({
     }
   }
 
-  const diffLines = change.unified_diff ? change.unified_diff.split('\n') : []
+  const handleAddInlineComment = async () => {
+    if (!draftTarget || !draftBody.trim()) return
+    setError(null)
+    setSubmittingComment(true)
+    try {
+      const updated = await addRunDiffComment(runId, {
+        file_path: draftTarget.filePath,
+        line_number: draftTarget.lineNumber,
+        side: draftTarget.side,
+        line_content: draftTarget.lineContent,
+        body: draftBody.trim(),
+      })
+      setDraftTarget(null)
+      setDraftBody('')
+      onUpdated?.(updated)
+      toast.success('已添加行级审查批注')
+    } catch (e) {
+      setError(extractError(e))
+    } finally {
+      setSubmittingComment(false)
+    }
+  }
+
+  const handleToggleCommentResolved = async (c: DiffInlineComment) => {
+    setError(null)
+    setBusyCommentId(c.id)
+    try {
+      const updated = await patchRunDiffComment(runId, c.id, !c.resolved)
+      onUpdated?.(updated)
+    } catch (e) {
+      setError(extractError(e))
+    } finally {
+      setBusyCommentId(null)
+    }
+  }
+
+  const handleDeleteComment = async (commentId: string) => {
+    setError(null)
+    setBusyCommentId(commentId)
+    try {
+      const updated = await deleteRunDiffComment(runId, commentId)
+      onUpdated?.(updated)
+    } catch (e) {
+      setError(extractError(e))
+    } finally {
+      setBusyCommentId(null)
+    }
+  }
+
+  const handleApplyFollowup = async () => {
+    if (unresolvedCount === 0 && !reviewComment.trim()) return
+    setError(null)
+    setApplyingFollowup(true)
+    try {
+      const res = await applyDiffReviewFollowup(runId, reviewComment.trim())
+      setReviewComment('')
+      toast.success(`已向 Agent 发送 ${res.comment_count} 条行级批注，正在续修`)
+      onRefresh?.()
+      onFollowupStarted?.()
+    } catch (e) {
+      setError(extractError(e))
+    } finally {
+      setApplyingFollowup(false)
+    }
+  }
 
   return (
     <div className="max-w-4xl space-y-4">
       {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
+
+      {/* 051：同项目活跃分支文件冲突预警横幅 */}
+      {conflicts?.has_conflicts && conflicts.peers.length > 0 && (
+        <div
+          className="rounded-xl border border-amber-500/40 bg-amber-50/75 p-3.5 text-xs dark:bg-amber-500/10"
+          data-testid="code-diff-conflict-banner"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold text-amber-900 dark:text-amber-200">
+              <Badge tone="amber" dot>
+                {t('diff.conflictBanner')}
+              </Badge>
+              <span>
+                检测到同项目其他未合入分支修改了 {conflicts.total_overlapping_files} 个相同文件
+              </span>
+            </div>
+          </div>
+          <ul className="mt-2 space-y-1.5">
+            {conflicts.peers.map((peer) => (
+              <li
+                key={peer.run_id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/20 bg-surface/80 px-2.5 py-1.5"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <code className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[11px] text-ink">
+                      {peer.head_branch || peer.run_id.slice(0, 8)}
+                    </code>
+                    {peer.request_title && (
+                      <span className="truncate font-medium text-ink">{peer.request_title}</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {peer.overlapping_files.map((fp) => (
+                      <span
+                        key={fp}
+                        className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] text-amber-900 dark:text-amber-200"
+                      >
+                        {fp}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <a
+                  href={`/runs/${peer.run_id}`}
+                  className="shrink-0 font-medium text-accent hover:underline"
+                >
+                  查看对端变更 →
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* 顶部元信息与 PR 动作条 */}
       <div className="rounded-xl border border-line bg-surface-muted/40 p-4">
@@ -161,6 +448,11 @@ export function RunCodeDiffPanel({
                     ? '需修改'
                     : '待审查'}
               </Badge>
+              {inlineComments.length > 0 && (
+                <Badge tone={unresolvedCount > 0 ? 'amber' : 'emerald'}>
+                  批注 {unresolvedCount} 待处理 / 共 {inlineComments.length}
+                </Badge>
+              )}
             </div>
             {change.diff_stat && <p className="text-xs text-ink-muted">{change.diff_stat}</p>}
           </div>
@@ -278,48 +570,171 @@ export function RunCodeDiffPanel({
         </div>
       )}
 
-      {/* 彩色 Unified Diff 视图 */}
-      {diffLines.length > 0 && (
+      {/* 彩色 Unified Diff 视图 + 051 行级内联批注 */}
+      {parsedLines.length > 0 && (
         <div className="overflow-hidden rounded-lg border border-line bg-surface">
-          <div className="border-b border-line-subtle bg-surface-muted/50 px-3 py-1.5 font-mono text-[11px] text-ink-muted">
-            Unified Diff ({diffLines.length} 行)
+          <div className="flex items-center justify-between border-b border-line-subtle bg-surface-muted/50 px-3 py-1.5 font-mono text-[11px] text-ink-muted">
+            <span>Unified Diff ({parsedLines.length} 行)</span>
+            {!readOnly && <span>点击代码行右侧「+ 批注」可添加行级修改意见</span>}
           </div>
-          <pre className="max-h-[420px] overflow-auto p-0 font-mono text-[11px] leading-5">
-            {diffLines.map((line, idx) => (
-              <div key={idx} className={cn('px-3', renderDiffLineClass(line))}>
-                {line || ' '}
-              </div>
-            ))}
-          </pre>
+          <div className="max-h-[460px] overflow-auto font-mono text-[11px] leading-5">
+            {parsedLines.map((item, idx) => {
+              const anchorKey =
+                item.lineNumber !== null ? `${item.filePath}:${item.lineNumber}:${item.side}` : ''
+              const lineComments = anchorKey ? (commentsByAnchor.get(anchorKey) ?? []) : []
+              const isDraftingHere = draftTarget?.key === `${idx}:${anchorKey}`
+              return (
+                <div key={idx}>
+                  <div
+                    className={cn(
+                      'group flex items-start gap-2 px-3',
+                      renderDiffLineClass(item.raw)
+                    )}
+                  >
+                    <span className="w-8 shrink-0 select-none text-right text-ink-faint">
+                      {item.lineNumber ?? ''}
+                    </span>
+                    <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">
+                      {item.raw || ' '}
+                    </span>
+                    {!readOnly && item.commentable && item.lineNumber !== null && (
+                      <button
+                        type="button"
+                        aria-label={`批注 ${item.filePath} ${item.side === 'add' ? '新增' : item.side === 'del' ? '删除' : ''}第 ${item.lineNumber} 行`}
+                        className="shrink-0 rounded px-1.5 text-[10px] font-medium text-accent opacity-60 transition-opacity hover:bg-surface-brand hover:opacity-100 group-hover:opacity-100"
+                        onClick={() => {
+                          setDraftTarget({
+                            key: `${idx}:${anchorKey}`,
+                            filePath: item.filePath,
+                            lineNumber: item.lineNumber!,
+                            side: item.side,
+                            lineContent: item.raw,
+                          })
+                          setDraftBody('')
+                        }}
+                      >
+                        {t('diff.addComment')}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* 内联已有批注卡片 */}
+                  {lineComments.map((c) => (
+                    <div
+                      key={c.id}
+                      className="mx-3 my-1.5 rounded-lg border border-brand-500/25 bg-surface-brand/45 p-2.5 font-sans text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <Badge tone={c.resolved ? 'emerald' : 'amber'}>
+                            {c.resolved ? '已解决' : '待修改'}
+                          </Badge>
+                          <span className="font-mono text-[11px] text-ink-muted">
+                            {c.file_path}:L{c.line_number}
+                          </span>
+                          {c.author_email && (
+                            <span className="text-[11px] text-ink-faint">{c.author_email}</span>
+                          )}
+                        </div>
+                        {!readOnly && (
+                          <div className="flex items-center gap-1">
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              loading={busyCommentId === c.id}
+                              onClick={() => void handleToggleCommentResolved(c)}
+                            >
+                              {c.resolved ? '重新打开' : '标记已解决'}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              loading={busyCommentId === c.id}
+                              onClick={() => void handleDeleteComment(c.id)}
+                            >
+                              删除
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                      <p className="mt-1 whitespace-pre-wrap text-ink">{c.body}</p>
+                    </div>
+                  ))}
+
+                  {/* 内联新增批注表单 */}
+                  {isDraftingHere && (
+                    <div className="mx-3 my-1.5 space-y-2 rounded-lg border border-brand-500/40 bg-surface p-2.5 font-sans">
+                      <p className="font-mono text-[11px] text-ink-muted">
+                        添加批注 · {item.filePath}:L{item.lineNumber}
+                      </p>
+                      <Textarea
+                        label="批注内容"
+                        rows={2}
+                        value={draftBody}
+                        onChange={(e) => setDraftBody(e.target.value)}
+                        placeholder="具体说明该行需要如何修复或重构…"
+                      />
+                      <div className="flex justify-end gap-2">
+                        <Button size="xs" variant="secondary" onClick={() => setDraftTarget(null)}>
+                          取消
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="primary"
+                          loading={submittingComment}
+                          disabled={!draftBody.trim()}
+                          onClick={() => void handleAddInlineComment()}
+                        >
+                          保存批注
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
         </div>
       )}
 
-      {/* 人工 / QA 评审动作条 */}
+      {/* 人工 / QA 评审动作条 + 051 一键按批注续修 */}
       {!readOnly && (
         <div className="space-y-2 rounded-lg border border-line bg-surface-muted/40 p-3">
           <Input
             label="代码审查备注（可选）"
             value={reviewComment}
             onChange={(e) => setReviewComment(e.target.value)}
-            placeholder="填写审查结论或修改建议…"
+            placeholder="填写审查结论或补充修改建议…"
           />
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <Button
               size="xs"
               variant="secondary"
-              loading={reviewing === 'changes_requested'}
-              onClick={() => void handleReview('changes_requested')}
+              loading={applyingFollowup}
+              disabled={unresolvedCount === 0 && !reviewComment.trim()}
+              onClick={() => void handleApplyFollowup()}
             >
-              要求修改
+              {t('diff.applyFollowup')}
+              {unresolvedCount > 0 ? ` (${unresolvedCount})` : ''}
             </Button>
-            <Button
-              size="xs"
-              variant="primary"
-              loading={reviewing === 'approved'}
-              onClick={() => void handleReview('approved')}
-            >
-              审查通过
-            </Button>
+            <div className="flex gap-2">
+              <Button
+                size="xs"
+                variant="secondary"
+                loading={reviewing === 'changes_requested'}
+                onClick={() => void handleReview('changes_requested')}
+              >
+                要求修改
+              </Button>
+              <Button
+                size="xs"
+                variant="primary"
+                loading={reviewing === 'approved'}
+                onClick={() => void handleReview('approved')}
+              >
+                审查通过
+              </Button>
+            </div>
           </div>
         </div>
       )}

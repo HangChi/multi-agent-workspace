@@ -93,10 +93,18 @@ class StrategyResolver:
         if strategy == "graph":
             spec = resolve_group_graph_spec(group)
             nodes_by_id = {n.id: n for n in spec.nodes}
-            return [
-                Target(assignee_type="agent", assignee_id=nodes_by_id[eid].agent_id)
-                for eid in spec.entry_node_ids
-            ]
+            result_targets: list[Target] = []
+            for eid in spec.entry_node_ids:
+                node = nodes_by_id[eid]
+                if node.node_type == "agent" and node.agent_id is not None:
+                    result_targets.append(
+                        Target(assignee_type="agent", assignee_id=node.agent_id)
+                    )
+                else:
+                    result_targets.append(
+                        Target(assignee_type="group", assignee_id=assignee_id)
+                    )
+            return result_targets
 
         # fan_out / pipeline / map_reduce：展开全部可用成员
         targets = cls._group_members(group)

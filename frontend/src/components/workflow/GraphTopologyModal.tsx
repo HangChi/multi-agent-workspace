@@ -16,6 +16,7 @@ import {
   type GraphConditionKind,
   type GraphEdgeDef,
   type GraphNodeSpec,
+  type GraphNodeType,
   type WorkflowDryRunResult,
   type WorkflowGraphSpec,
 } from '../../api/endpoints'
@@ -36,6 +37,26 @@ const CONDITION_OPTIONS: { value: GraphConditionKind; label: string; needsValue:
   { value: 'llm_judge', label: 'LLM 语义裁判（自然语言规则）', needsValue: true },
   { value: 'otherwise', label: '否则兜底（同源其他条件未命中）', needsValue: false },
 ]
+
+const NODE_TYPE_OPTIONS: { value: GraphNodeType; label: string; shortTag: string }[] = [
+  { value: 'agent', label: 'Agent 节点（LLM）', shortTag: '' },
+  { value: 'http', label: 'HTTP 调用（零 LLM）', shortTag: 'HTTP' },
+  { value: 'transform', label: '数据转换（零 LLM）', shortTag: '转换' },
+  { value: 'approval', label: '人工审批门禁（零 LLM）', shortTag: '审批' },
+]
+
+function defaultNodeConfig(type: GraphNodeType): Record<string, unknown> | null {
+  if (type === 'http') {
+    return { method: 'GET', url: 'https://api.example.com/status', timeout_seconds: 15 }
+  }
+  if (type === 'transform') {
+    return { mode: 'template', template: '{{upstream}}' }
+  }
+  if (type === 'approval') {
+    return { prompt: '请审核上游产出并确认是否放行', form_fields: [] }
+  }
+  return null
+}
 
 export interface GraphTopologyModalProps {
   open: boolean
@@ -167,22 +188,32 @@ export function GraphTopologyModal({
     setLocalError(null)
   }
 
-  const addNode = () => {
+  const addNode = (nodeType: GraphNodeType = 'agent') => {
     const fallbackAgent = agents[nodes.length % Math.max(1, agents.length)]
-    if (!fallbackAgent) return
+    if (nodeType === 'agent' && !fallbackAgent) return
     const nextIdx = nodes.length + 1
-    let candidateId = `node_${nextIdx}`
+    let candidateId = nodeType === 'agent' ? `node_${nextIdx}` : `${nodeType}_${nextIdx}`
     while (nodes.some((n) => n.id === candidateId)) {
       candidateId = `${candidateId}_x`
     }
+    const defaultLabel =
+      nodeType === 'agent'
+        ? (fallbackAgent?.name ?? candidateId)
+        : nodeType === 'http'
+          ? 'HTTP 调用'
+          : nodeType === 'transform'
+            ? '数据转换'
+            : '人工审批'
     setNodes((prev) => [
       ...prev,
       {
         id: candidateId,
-        agent_id: fallbackAgent.id,
-        label: fallbackAgent.name,
+        node_type: nodeType,
+        agent_id: nodeType === 'agent' ? (fallbackAgent?.id ?? null) : null,
+        label: defaultLabel,
         join_mode: 'any',
         max_visits: 3,
+        node_config: defaultNodeConfig(nodeType),
       },
     ])
   }
@@ -380,7 +411,11 @@ export function GraphTopologyModal({
                     textAnchor="middle"
                     className="fill-current text-[9px] opacity-70"
                   >
-                    {isEntry ? '★入口 · ' : ''}≤{node.max_visits ?? 3}轮
+                    {isEntry ? '★入口 · ' : ''}
+                    {node.node_type && node.node_type !== 'agent'
+                      ? `${NODE_TYPE_OPTIONS.find((o) => o.value === node.node_type)?.shortTag ?? node.node_type} · `
+                      : ''}
+                    ≤{node.max_visits ?? 3}轮
                   </text>
                 </g>
               )
@@ -390,169 +425,346 @@ export function GraphTopologyModal({
 
         {/* 节点列表 */}
         <div className="space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-ink">节点定义（{nodes.length}）</span>
-            <Button size="xs" variant="secondary" leftIcon="plus" onClick={addNode}>
-              添加节点
-            </Button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="secondary"
+                leftIcon="plus"
+                onClick={() => addNode('agent')}
+              >
+                添加 Agent 节点
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => addNode('http')}>
+                + HTTP 节点
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => addNode('transform')}>
+                + 数据转换
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => addNode('approval')}>
+                + 人工审批
+              </Button>
+            </div>
           </div>
-          {nodes.map((node, idx) => (
-            <div
-              key={`${node.id}-${idx}`}
-              className="grid grid-cols-1 gap-2 rounded-lg border border-line bg-surface p-2.5 sm:grid-cols-12 sm:items-center"
-            >
-              <div className="sm:col-span-2">
-                <Input
-                  controlSize="sm"
-                  aria-label={`节点 ${idx + 1} ID`}
-                  value={node.id}
-                  placeholder="节点 ID"
-                  onChange={(e) => {
-                    const newId = e.target.value.trim()
-                    const oldId = node.id
-                    setNodes((prev) =>
-                      prev.map((item, i) => (i === idx ? { ...item, id: newId } : item))
-                    )
-                    if (newId && oldId !== newId) {
-                      setEdges((prev) =>
-                        prev.map((ed) => ({
-                          ...ed,
-                          source: ed.source === oldId ? newId : ed.source,
-                          target: ed.target === oldId ? newId : ed.target,
-                        }))
-                      )
-                      setEntryIds((prev) => prev.map((id) => (id === oldId ? newId : id)))
-                    }
-                  }}
-                />
-              </div>
-              <div className="sm:col-span-3">
-                <Input
-                  controlSize="sm"
-                  aria-label={`节点 ${idx + 1} 名称`}
-                  value={node.label ?? ''}
-                  placeholder="显示名称"
-                  onChange={(e) =>
-                    setNodes((prev) =>
-                      prev.map((item, i) => (i === idx ? { ...item, label: e.target.value } : item))
-                    )
-                  }
-                />
-              </div>
-              <div className="sm:col-span-3">
-                <Select
-                  controlSize="sm"
-                  aria-label={`节点 ${idx + 1} Agent`}
-                  value={node.agent_id}
-                  onChange={(e) =>
-                    setNodes((prev) =>
-                      prev.map((item, i) =>
-                        i === idx ? { ...item, agent_id: e.target.value } : item
-                      )
-                    )
-                  }
-                >
-                  {agents.map((ag) => (
-                    <option key={ag.id} value={ag.id}>
-                      {ag.name}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <div className="sm:col-span-2">
-                <Select
-                  controlSize="sm"
-                  aria-label={`节点 ${idx + 1} 汇聚模式`}
-                  value={node.join_mode ?? 'any'}
-                  onChange={(e) =>
-                    setNodes((prev) =>
-                      prev.map((item, i) =>
-                        i === idx ? { ...item, join_mode: e.target.value as 'any' | 'all' } : item
-                      )
-                    )
-                  }
-                >
-                  <option value="any">任一到达触发</option>
-                  <option value="all">全部前置汇聚</option>
-                </Select>
-              </div>
-              <div className="flex items-center justify-between gap-1.5 sm:col-span-2">
-                <label className="inline-flex cursor-pointer items-center gap-1 text-xs text-ink-soft">
-                  <input
-                    type="checkbox"
-                    checked={entryIds.includes(node.id)}
-                    onChange={() => toggleEntry(node.id)}
-                  />
-                  <span>入口</span>
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={10}
-                  title="单节点最大重入轮次"
-                  aria-label={`节点 ${idx + 1} 最大轮次`}
-                  value={node.max_visits ?? 3}
-                  onChange={(e) =>
-                    setNodes((prev) =>
-                      prev.map((item, i) =>
-                        i === idx
-                          ? {
-                              ...item,
-                              max_visits: Math.max(1, Math.min(10, Number(e.target.value) || 1)),
-                            }
-                          : item
-                      )
-                    )
-                  }
-                  className="h-7 w-12 rounded border border-line bg-surface px-1.5 font-mono text-xs"
-                />
-                <button
-                  type="button"
-                  onClick={() => removeNode(node.id)}
-                  className="text-xs text-rose-600 hover:underline"
-                >
-                  删
-                </button>
-              </div>
-              <div className="grid grid-cols-1 gap-2 sm:col-span-12 sm:grid-cols-2">
-                <Input
-                  controlSize="sm"
-                  aria-label={`节点 ${idx + 1} 专属提示词追加`}
-                  value={node.prompt_appendix ?? ''}
-                  placeholder="可选：节点专属提示词追加（复用同一 Agent 承担不同职责）"
-                  maxLength={2000}
-                  onChange={(e) =>
-                    setNodes((prev) =>
-                      prev.map((item, i) =>
-                        i === idx ? { ...item, prompt_appendix: e.target.value || null } : item
-                      )
-                    )
-                  }
-                />
-                {node.join_mode === 'all' && (
+          {nodes.map((node, idx) => {
+            const nodeType: GraphNodeType = node.node_type ?? 'agent'
+            const nodeCfg = (node.node_config ?? {}) as Record<string, unknown>
+            const updateCfg = (patch: Record<string, unknown>) =>
+              setNodes((prev) =>
+                prev.map((item, i) =>
+                  i === idx
+                    ? { ...item, node_config: { ...(item.node_config ?? {}), ...patch } }
+                    : item
+                )
+              )
+            return (
+              <div
+                key={`${node.id}-${idx}`}
+                className="grid grid-cols-1 gap-2 rounded-lg border border-line bg-surface p-2.5 sm:grid-cols-12 sm:items-center"
+              >
+                <div className="sm:col-span-2">
                   <Input
                     controlSize="sm"
-                    aria-label={`节点 ${idx + 1} 汇聚前置节点`}
-                    value={(node.join_sources ?? []).join(', ')}
-                    placeholder="可选汇聚前驱 ID（逗号分隔，留空默认等待全部入边）"
+                    aria-label={`节点 ${idx + 1} ID`}
+                    value={node.id}
+                    placeholder="节点 ID"
                     onChange={(e) => {
-                      const parsed = e.target.value
-                        .split(',')
-                        .map((s) => s.trim())
-                        .filter(Boolean)
+                      const newId = e.target.value.trim()
+                      const oldId = node.id
+                      setNodes((prev) =>
+                        prev.map((item, i) => (i === idx ? { ...item, id: newId } : item))
+                      )
+                      if (newId && oldId !== newId) {
+                        setEdges((prev) =>
+                          prev.map((ed) => ({
+                            ...ed,
+                            source: ed.source === oldId ? newId : ed.source,
+                            target: ed.target === oldId ? newId : ed.target,
+                          }))
+                        )
+                        setEntryIds((prev) => prev.map((id) => (id === oldId ? newId : id)))
+                      }
+                    }}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <Input
+                    controlSize="sm"
+                    aria-label={`节点 ${idx + 1} 名称`}
+                    value={node.label ?? ''}
+                    placeholder="显示名称"
+                    onChange={(e) =>
+                      setNodes((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, label: e.target.value } : item
+                        )
+                      )
+                    }
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <Select
+                    controlSize="sm"
+                    aria-label={`节点 ${idx + 1} 类型`}
+                    value={nodeType}
+                    onChange={(e) => {
+                      const nextType = e.target.value as GraphNodeType
                       setNodes((prev) =>
                         prev.map((item, i) =>
                           i === idx
-                            ? { ...item, join_sources: parsed.length > 0 ? parsed : null }
+                            ? {
+                                ...item,
+                                node_type: nextType,
+                                agent_id:
+                                  nextType === 'agent'
+                                    ? (item.agent_id ?? agents[0]?.id ?? null)
+                                    : null,
+                                node_config: defaultNodeConfig(nextType),
+                              }
                             : item
                         )
                       )
                     }}
+                  >
+                    {NODE_TYPE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="sm:col-span-2">
+                  {nodeType === 'agent' ? (
+                    <Select
+                      controlSize="sm"
+                      aria-label={`节点 ${idx + 1} Agent`}
+                      value={node.agent_id ?? ''}
+                      onChange={(e) =>
+                        setNodes((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, agent_id: e.target.value } : item
+                          )
+                        )
+                      }
+                    >
+                      {agents.map((ag) => (
+                        <option key={ag.id} value={ag.id}>
+                          {ag.name}
+                        </option>
+                      ))}
+                    </Select>
+                  ) : (
+                    <Badge tone="sky">零 LLM 确定性</Badge>
+                  )}
+                </div>
+                <div className="sm:col-span-2">
+                  <Select
+                    controlSize="sm"
+                    aria-label={`节点 ${idx + 1} 汇聚模式`}
+                    value={node.join_mode ?? 'any'}
+                    onChange={(e) =>
+                      setNodes((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, join_mode: e.target.value as 'any' | 'all' } : item
+                        )
+                      )
+                    }
+                  >
+                    <option value="any">任一到达触发</option>
+                    <option value="all">全部前置汇聚</option>
+                  </Select>
+                </div>
+                <div className="flex items-center justify-between gap-1.5 sm:col-span-2">
+                  <label className="inline-flex cursor-pointer items-center gap-1 text-xs text-ink-soft">
+                    <input
+                      type="checkbox"
+                      checked={entryIds.includes(node.id)}
+                      onChange={() => toggleEntry(node.id)}
+                    />
+                    <span>入口</span>
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    title="单节点最大重入轮次"
+                    aria-label={`节点 ${idx + 1} 最大轮次`}
+                    value={node.max_visits ?? 3}
+                    onChange={(e) =>
+                      setNodes((prev) =>
+                        prev.map((item, i) =>
+                          i === idx
+                            ? {
+                                ...item,
+                                max_visits: Math.max(1, Math.min(10, Number(e.target.value) || 1)),
+                              }
+                            : item
+                        )
+                      )
+                    }
+                    className="h-7 w-12 rounded border border-line bg-surface px-1.5 font-mono text-xs"
                   />
+                  <button
+                    type="button"
+                    onClick={() => removeNode(node.id)}
+                    className="text-xs text-rose-600 hover:underline"
+                  >
+                    删
+                  </button>
+                </div>
+                {nodeType === 'http' && (
+                  <div className="grid grid-cols-1 gap-2 rounded-md bg-surface-muted/50 p-2 sm:col-span-12 sm:grid-cols-12">
+                    <div className="sm:col-span-3">
+                      <Select
+                        controlSize="sm"
+                        aria-label={`节点 ${idx + 1} HTTP 方法`}
+                        value={String(nodeCfg.method ?? 'GET')}
+                        onChange={(e) => updateCfg({ method: e.target.value })}
+                      >
+                        {['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <div className="sm:col-span-9">
+                      <Input
+                        controlSize="sm"
+                        aria-label={`节点 ${idx + 1} HTTP URL`}
+                        value={String(nodeCfg.url ?? '')}
+                        placeholder="https://api.example.com/v1/resource（支持 {{upstream.id}} 插值）"
+                        onChange={(e) => updateCfg({ url: e.target.value })}
+                      />
+                    </div>
+                    <div className="sm:col-span-12">
+                      <Input
+                        controlSize="sm"
+                        aria-label={`节点 ${idx + 1} HTTP 请求体模板`}
+                        value={String(nodeCfg.body_template ?? '')}
+                        placeholder='可选 JSON 请求体模板，例如 {"summary": "{{upstream}}"}'
+                        onChange={(e) => updateCfg({ body_template: e.target.value })}
+                      />
+                    </div>
+                  </div>
                 )}
+                {nodeType === 'transform' && (
+                  <div className="grid grid-cols-1 gap-2 rounded-md bg-surface-muted/50 p-2 sm:col-span-12 sm:grid-cols-12">
+                    <div className="sm:col-span-4">
+                      <Select
+                        controlSize="sm"
+                        aria-label={`节点 ${idx + 1} 转换模式`}
+                        value={String(nodeCfg.mode ?? 'template')}
+                        onChange={(e) => {
+                          const mode = e.target.value
+                          if (mode === 'json_extract') {
+                            updateCfg({ mode, mapping: { result: 'status' } })
+                          } else if (mode === 'python_sandbox') {
+                            updateCfg({
+                              mode,
+                              script:
+                                'import json\ndata = json.load(open("/workspace/inputs/upstream.json"))\nprint(json.dumps({"ok": True}))',
+                            })
+                          } else {
+                            updateCfg({ mode, template: '{{upstream}}' })
+                          }
+                        }}
+                      >
+                        <option value="template">文本模板拼装</option>
+                        <option value="json_extract">JSON 字段抽取</option>
+                        <option value="python_sandbox">隔离沙箱 Python 脚本</option>
+                      </Select>
+                    </div>
+                    <div className="sm:col-span-8">
+                      {String(nodeCfg.mode ?? 'template') === 'json_extract' ? (
+                        <Input
+                          controlSize="sm"
+                          aria-label={`节点 ${idx + 1} JSON 映射`}
+                          value={JSON.stringify(nodeCfg.mapping ?? {})}
+                          placeholder='JSON 映射，如 {"ticket_id":"body.id","score":"body.score"}'
+                          onChange={(e) => {
+                            try {
+                              const parsed = JSON.parse(e.target.value)
+                              if (parsed && typeof parsed === 'object') {
+                                updateCfg({ mapping: parsed })
+                              }
+                            } catch {
+                              // 等待输入完整 JSON
+                            }
+                          }}
+                        />
+                      ) : String(nodeCfg.mode ?? 'template') === 'python_sandbox' ? (
+                        <Textarea
+                          rows={2}
+                          aria-label={`节点 ${idx + 1} 沙箱脚本`}
+                          value={String(nodeCfg.script ?? '')}
+                          placeholder="在隔离 Docker 沙箱运行，读取 /workspace/inputs/upstream.json 并打印 JSON"
+                          onChange={(e) => updateCfg({ script: e.target.value })}
+                        />
+                      ) : (
+                        <Input
+                          controlSize="sm"
+                          aria-label={`节点 ${idx + 1} 转换模板`}
+                          value={String(nodeCfg.template ?? '')}
+                          placeholder="支持 {{input}} / {{upstream}} / {{upstream.key}}"
+                          onChange={(e) => updateCfg({ template: e.target.value })}
+                        />
+                      )}
+                    </div>
+                  </div>
+                )}
+                {nodeType === 'approval' && (
+                  <div className="rounded-md bg-surface-muted/50 p-2 sm:col-span-12">
+                    <Input
+                      controlSize="sm"
+                      aria-label={`节点 ${idx + 1} 审批提示`}
+                      value={String(nodeCfg.prompt ?? '')}
+                      placeholder="请审批上游方案是否允许继续（审批后自动输出 decision==approved|rejected）"
+                      onChange={(e) => updateCfg({ prompt: e.target.value })}
+                    />
+                  </div>
+                )}
+                <div className="grid grid-cols-1 gap-2 sm:col-span-12 sm:grid-cols-2">
+                  <Input
+                    controlSize="sm"
+                    aria-label={`节点 ${idx + 1} 专属提示词追加`}
+                    value={node.prompt_appendix ?? ''}
+                    placeholder="可选：节点专属提示词追加（复用同一 Agent 承担不同职责）"
+                    maxLength={2000}
+                    onChange={(e) =>
+                      setNodes((prev) =>
+                        prev.map((item, i) =>
+                          i === idx ? { ...item, prompt_appendix: e.target.value || null } : item
+                        )
+                      )
+                    }
+                  />
+                  {node.join_mode === 'all' && (
+                    <Input
+                      controlSize="sm"
+                      aria-label={`节点 ${idx + 1} 汇聚前置节点`}
+                      value={(node.join_sources ?? []).join(', ')}
+                      placeholder="可选汇聚前驱 ID（逗号分隔，留空默认等待全部入边）"
+                      onChange={(e) => {
+                        const parsed = e.target.value
+                          .split(',')
+                          .map((s) => s.trim())
+                          .filter(Boolean)
+                        setNodes((prev) =>
+                          prev.map((item, i) =>
+                            i === idx
+                              ? { ...item, join_sources: parsed.length > 0 ? parsed : null }
+                              : item
+                          )
+                        )
+                      }}
+                    />
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
 
         {/* 有向条件边列表 */}

@@ -12,7 +12,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
-import { fetchStatsOverview } from '../api/endpoints'
+import { fetchStatsOverview, type CacheStats } from '../api/endpoints'
 import { BillingReportSection } from '../components/stats/BillingReportSection'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
@@ -22,6 +22,7 @@ import { Icon } from '../components/ui/Icons'
 import type { IconName } from '../components/ui/Icons'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
+import { useT } from '../i18n'
 import { Skeleton } from '../components/ui/Skeleton'
 import { cn } from '../components/ui/cn'
 import { formatCostYuan } from '../utils/formatCost'
@@ -250,7 +251,17 @@ function QuotaRing({ pct }: { pct: number }) {
   )
 }
 
-function CostCard({ cents, micros, trend }: { cents: number; micros?: number; trend: number[] }) {
+function CostCard({
+  cents,
+  micros,
+  trend,
+  cacheStats,
+}: {
+  cents: number
+  micros?: number
+  trend: number[]
+  cacheStats?: CacheStats
+}) {
   const effectiveCents = micros && micros > 0 ? micros / 1_000_000 : cents
   const pct = (effectiveCents / MONTHLY_QUOTA_CENTS) * 100
   const remaining = Math.max(MONTHLY_QUOTA_CENTS - cents, 0)
@@ -300,6 +311,18 @@ function CostCard({ cents, micros, trend }: { cents: number; micros?: number; tr
         <span>剩余配额 {formatCents(remaining)}</span>
         <span className="tabular-nums">额度 ¥{MONTHLY_QUOTA_CENTS / 100}</span>
       </div>
+
+      {cacheStats && cacheStats.prompt_tokens > 0 && (
+        <div
+          className="mt-2 flex flex-wrap items-center justify-between gap-1 rounded-md border border-emerald-500/25 bg-emerald-50/60 px-2.5 py-1.5 text-micro text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-200"
+          data-testid="dashboard-cache-stats"
+        >
+          <span>近 7 日缓存命中 {(cacheStats.cache_hit_rate * 100).toFixed(1)}%</span>
+          <span className="font-mono font-medium tabular-nums">
+            节省 {formatCents(cacheStats.cache_saved_cents, cacheStats.cache_saved_micros)}
+          </span>
+        </div>
+      )}
 
       {danger && (
         <p className="mt-2 flex items-center gap-1 text-micro font-medium text-rose-600 dark:text-rose-300">
@@ -384,6 +407,7 @@ function HealthCard({
 }
 
 export function DashboardPage() {
+  const t = useT()
   const { data, isLoading, error, refetch, isFetching, dataUpdatedAt } = useQuery({
     queryKey: ['stats', 'overview'],
     queryFn: fetchStatsOverview,
@@ -392,8 +416,8 @@ export function DashboardPage() {
 
   const header = (
     <PageHeader
-      title="仪表盘"
-      description={`工作负载与成本概览 · 每 ${REFRESH_MS / 1000}s 自动刷新`}
+      title={t('page.dashboard.title')}
+      description={t('page.dashboard.desc', { seconds: REFRESH_MS / 1000 })}
       actions={
         <>
           {dataUpdatedAt > 0 && (
@@ -521,6 +545,7 @@ export function DashboardPage() {
             cents={data.cost_today_cents}
             micros={data.cost_today_micros}
             trend={data.cost_trend_7d}
+            cacheStats={data.cache_stats}
           />
           <HealthCard
             completed={data.completed_today}

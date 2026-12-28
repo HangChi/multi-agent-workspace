@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import hmac
 import json
 import os
@@ -19,12 +21,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.errors import AppError
 from app.api.messages import raise_for_missing
 from app.api.v1.runs import _enqueue as enqueue_runs
-from app.api.v1.runs import prepare_approval_decision
+from app.api.v1.runs import prepare_approval_decision, prepare_followup_turns
 from app.core.audit import write_audit
 from app.core.config import settings
 from app.core.redis import get_redis
 from app.core.secrets import CredentialCipher, EncryptedCredential
-from app.models.open_ecosystem import ImBotIntegration
+from app.models.open_ecosystem import ImBotIntegration, ImThreadBinding
 from app.models.request import Request
 from app.models.run import Run
 from app.orchestrator.state_machine import RunStatus, transition
@@ -40,12 +42,14 @@ from app.services import (
     request_service,
 )
 from app.services.notification_cards import verify_approval_action_token
+from app.services.quota_service import assert_execution_quotas
 from app.tasks import events as run_events
 
 logger = structlog.get_logger(__name__)
 
 _FEISHU_MENTION_RE = re.compile(r"@_user_\d+\s*")
 _SLACK_MENTION_RE = re.compile(r"<@[A-Z0-9]+>\s*")
+_AT_MENTION_RE = re.compile(r"@[^\s@]+\s*")
 _IM_DEDUPE_CACHE: OrderedDict[str, float] = OrderedDict()
 _IM_DEDUPE_MAX = 2048
 _IM_DEDUPE_TTL_SECONDS = 3600
@@ -103,13 +107,69 @@ def _decrypt_optional(ciphertext: str | None, key_version: str | None) -> str | 
 
 
 def strip_bot_mentions(platform: str, text: str) -> str:
-    """剥离飞书 `@_user_1` 或 Slack `<@U12345>` 提及标签，提取纯指令文本。"""
+    """剥离飞书 `@_user_1`、Slack `<@U12345>`、企微/钉钉 `@机器人` 提及标签，提取纯指令文本。"""
     cleaned = text or ""
     if platform == "feishu":
         cleaned = _FEISHU_MENTION_RE.sub("", cleaned)
     elif platform == "slack":
         cleaned = _SLACK_MENTION_RE.sub("", cleaned)
+    elif platform in {"wecom", "dingtalk"}:
+        cleaned = _AT_MENTION_RE.sub("", cleaned)
     return cleaned.strip()
+
+
+_IM_TIMESTAMP_MAX_SKEW_SECONDS = 300
+
+
+def _is_fresh_timestamp(raw_ts: str, *, now_seconds: float | None = None) -> bool:
+    """校验 IM 回调时间戳新鲜度（兼容秒与毫秒，防 ±300s 以外重放攻击）。"""
+    cleaned = (raw_ts or "").strip()
+    if not cleaned.isdigit():
+        return False
+    val = int(cleaned)
+    ts_sec = val / 1000.0 if len(cleaned) >= 13 else float(val)
+    now_val = datetime.now(UTC).timestamp() if now_seconds is None else now_seconds
+    return abs(now_val - ts_sec) <= _IM_TIMESTAMP_MAX_SKEW_SECONDS
+
+
+def verify_wecom_signature(
+    *,
+    token: str,
+    timestamp: str,
+    nonce: str,
+    signature: str,
+    encrypt: str = "",
+    check_freshness: bool = False,
+) -> bool:
+    """企业微信回调 SHA-1 字典序签名校验（支持明文模式与密文模式，可选防重放时间窗）。"""
+    if not token or not timestamp or not nonce or not signature:
+        return False
+    if check_freshness and not _is_fresh_timestamp(timestamp):
+        return False
+    parts = [token, timestamp, nonce]
+    if encrypt:
+        parts.append(encrypt)
+    parts.sort()
+    digest = hashlib.sha1("".join(parts).encode("utf-8")).hexdigest()
+    return hmac.compare_digest(digest.lower(), signature.strip().lower())
+
+
+def verify_dingtalk_signature(
+    *,
+    secret: str,
+    timestamp: str,
+    signature: str,
+    check_freshness: bool = False,
+) -> bool:
+    """钉钉机器人回调 HMAC-SHA256 Base64 签名校验（可选防重放时间窗）。"""
+    if not secret or not timestamp or not signature:
+        return False
+    if check_freshness and not _is_fresh_timestamp(timestamp):
+        return False
+    msg = f"{timestamp}\n{secret}".encode()
+    digest = hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).digest()
+    expected = base64.b64encode(digest).decode("ascii")
+    return hmac.compare_digest(expected, signature.strip())
 
 
 async def _validate_bot_target(
@@ -352,6 +412,150 @@ async def apply_im_approval_action(
     }
 
 
+async def _upsert_thread_binding(
+    db: AsyncSession,
+    *,
+    integration: ImBotIntegration,
+    thread_key: str,
+    request_id: str,
+    run_id: str,
+) -> None:
+    clean_key = thread_key.strip()[:200]
+    if not clean_key:
+        return
+    existing = (
+        await db.execute(
+            select(ImThreadBinding).where(
+                ImThreadBinding.integration_id == integration.id,
+                ImThreadBinding.thread_key == clean_key,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is None:
+        db.add(
+            ImThreadBinding(
+                integration_id=integration.id,
+                platform=integration.platform,
+                thread_key=clean_key,
+                request_id=request_id,
+                run_id=run_id,
+            )
+        )
+    else:
+        existing.request_id = request_id
+        existing.run_id = run_id
+        existing.updated_at = datetime.now(UTC)
+
+
+async def _try_thread_followup_or_reply(
+    db: AsyncSession,
+    *,
+    integration: ImBotIntegration,
+    thread_ref: str,
+    text: str,
+    sender_label: str,
+) -> dict[str, Any] | None:
+    """052：同线程续聊路由——若绑定 Run 处于 needs_input 自动回复，completed 自动追问。"""
+    clean_key = thread_ref.strip()[:200]
+    if not clean_key:
+        return None
+    binding = (
+        await db.execute(
+            select(ImThreadBinding).where(
+                ImThreadBinding.integration_id == integration.id,
+                ImThreadBinding.thread_key == clean_key,
+            )
+        )
+    ).scalar_one_or_none()
+    if binding is None or not binding.run_id:
+        return None
+
+    run = await db.get(Run, binding.run_id)
+    if run is None:
+        return None
+
+    # 1. 等待补充态（非高危工具审批挂起）：直接作为人工回复继续执行
+    if run.status == "needs_input" and not (
+        isinstance(run.result, dict) and run.result.get("pending_approval")
+    ):
+        run.user_reply = text
+        transition(run, RunStatus.RUNNING)
+        await write_audit(
+            db,
+            user_id=integration.owner_id,
+            action="im_thread_reply",
+            target_type="run",
+            target_id=run.id,
+            detail={
+                "platform": integration.platform,
+                "sender": sender_label,
+                "thread_key": clean_key,
+            },
+        )
+        integration.last_event_at = datetime.now(UTC)
+        binding.updated_at = datetime.now(UTC)
+        await db.commit()
+        try:
+            run_events.status_change(run.id, "running")
+            run_events.log_line(
+                run.id, f"收到 {integration.platform} 线程补充回复：{text[:80]}"
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("im_thread_reply_event_failed: %s", exc)
+        enqueue_runs([run.id])
+        return {
+            "status": "replied",
+            "request_id": run.request_id,
+            "run_id": run.id,
+        }
+
+    # 2. 已完成态：自动触发多轮追问继续执行（受既有月配额保护）
+    if run.status == "completed":
+        updated_result = prepare_followup_turns(run, text)
+        req = await db.get(Request, run.request_id)
+        await assert_execution_quotas(
+            db, run.owner_id, getattr(req, "project_id", None)
+        )
+        run.result = updated_result
+        run.error = None
+        run.finished_at = None
+        transition(run, RunStatus.RUNNING, force=True)
+        if req is not None and req.status == "completed":
+            req.status = "running"
+        await write_audit(
+            db,
+            user_id=integration.owner_id,
+            action="im_thread_followup",
+            target_type="run",
+            target_id=run.id,
+            detail={
+                "platform": integration.platform,
+                "sender": sender_label,
+                "thread_key": clean_key,
+                "turns": len(updated_result["turns"]),
+            },
+        )
+        integration.last_event_at = datetime.now(UTC)
+        binding.updated_at = datetime.now(UTC)
+        await db.commit()
+        try:
+            run_events.status_change(run.id, "running")
+            run_events.log_line(
+                run.id, f"收到 {integration.platform} 线程追问：{text[:80]}"
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("im_thread_followup_event_failed: %s", exc)
+        enqueue_runs([run.id])
+        return {
+            "status": "followed_up",
+            "request_id": run.request_id,
+            "run_id": run.id,
+            "turns": len(updated_result["turns"]),
+        }
+
+    return None
+
+
 async def _dispatch_im_mention_request(
     db: AsyncSession,
     *,
@@ -360,10 +564,23 @@ async def _dispatch_im_mention_request(
     sender_label: str,
     thread_ref: str | None = None,
 ) -> dict[str, Any]:
-    """将群聊 `@机器人` 文本转为需求并派发至默认目标 Agent/组。"""
+    """将群聊 `@机器人` 文本转为需求并派发至默认目标 Agent/组，支持同线程自动回复/追问（052）。"""
     text = strip_bot_mentions(integration.platform, raw_text)
     if not text:
         return {"status": "ignored", "reason": "消息内容为空"}
+
+    # 优先路由至同线程已绑定的运行（needs_input 回复 / completed 追问）
+    if thread_ref:
+        routed = await _try_thread_followup_or_reply(
+            db,
+            integration=integration,
+            thread_ref=thread_ref,
+            text=text,
+            sender_label=sender_label,
+        )
+        if routed is not None:
+            return routed
+
     if not integration.default_target_type or not integration.default_target_id:
         return {"status": "ignored", "reason": "未绑定默认目标 Agent 或组"}
 
@@ -393,6 +610,14 @@ async def _dispatch_im_mention_request(
         assignee_id=integration.default_target_id,
         strategy=integration.default_strategy,
     )
+    if thread_ref:
+        await _upsert_thread_binding(
+            db,
+            integration=integration,
+            thread_key=thread_ref,
+            request_id=req.id,
+            run_id=parent_run_id,
+        )
     await write_audit(
         db,
         user_id=integration.owner_id,
@@ -712,6 +937,194 @@ async def handle_slack_callback(
                 sender_label=sender,
                 thread_ref=ref or None,
             )
+
+    await db.commit()
+    return {"status": "ignored"}
+
+
+async def handle_wecom_callback(
+    db: AsyncSession,
+    *,
+    callback_token: str,
+    raw_body: bytes,
+    query_params: dict[str, str],
+) -> dict[str, Any] | str:
+    """企业微信双向回调（052）：URL 验签校验、审批按钮回调、`@机器人` 建单与线程追问。"""
+    integration = (
+        await db.execute(_load_im_by_token_query("wecom", callback_token))
+    ).scalar_one_or_none()
+    if integration is None:
+        raise_for_missing("im_integration")
+    if not integration.enabled:
+        raise AppError("FORBIDDEN", "IM 机器人集成已停用")
+
+    token = _decrypt_optional(
+        integration.verification_token_ciphertext,
+        integration.verification_token_key_version,
+    ) or _decrypt_optional(
+        integration.signing_secret_ciphertext,
+        integration.signing_secret_key_version,
+    )
+    if not token:
+        raise AppError(
+            "UNAUTHORIZED", "企业微信集成未配置验证 Token 或签名密钥，拒绝处理回调"
+        )
+
+    msg_sig = query_params.get("msg_signature") or query_params.get("signature") or ""
+    ts = query_params.get("timestamp") or ""
+    nonce = query_params.get("nonce") or ""
+    echostr = query_params.get("echostr") or ""
+
+    if echostr:
+        if not verify_wecom_signature(
+            token=token,
+            timestamp=ts,
+            nonce=nonce,
+            signature=msg_sig,
+            encrypt=echostr,
+            check_freshness=True,
+        ):
+            raise AppError("UNAUTHORIZED", "企业微信 URL 校验签名失败或时间戳已过期")
+        return echostr
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise AppError("INVALID_INPUT", "企业微信回调体不是合法 JSON") from None
+    if not isinstance(payload, dict):
+        raise AppError("INVALID_INPUT", "企业微信回调体格式错误")
+
+    body_encrypt = str(payload.get("encrypt") or payload.get("Encrypt") or "")
+    if not verify_wecom_signature(
+        token=token,
+        timestamp=ts,
+        nonce=nonce,
+        signature=msg_sig,
+        encrypt=body_encrypt,
+        check_freshness=True,
+    ):
+        raise AppError("UNAUTHORIZED", "企业微信回调签名校验失败或时间戳已过期")
+
+    integration.last_event_at = datetime.now(UTC)
+
+    # 1. 审批卡片动作回调
+    action = payload.get("action")
+    if action == "run_approval" and payload.get("token"):
+        operator = str(payload.get("userid") or payload.get("operator") or "")
+        outcome = await apply_im_approval_action(
+            db,
+            token=str(payload.get("token") or ""),
+            actor_user_id=integration.owner_id,
+            platform="wecom",
+            operator_label=operator,
+        )
+        return {"errcode": 0, "errmsg": "ok", "result": outcome}
+
+    # 2. 消息回调（@机器人建单或同线程追问）
+    event_id = str(payload.get("msgid") or payload.get("event_id") or "")
+    if not await _claim_im_event_id("wecom", integration.id, event_id):
+        return {"status": "duplicate"}
+
+    text_obj = payload.get("text")
+    content = (
+        str(text_obj.get("content") or "")
+        if isinstance(text_obj, dict)
+        else str(payload.get("content") or "")
+    )
+    sender = str(payload.get("from_user") or payload.get("userid") or "")
+    chat_id = str(payload.get("chatid") or payload.get("thread_id") or "")
+    if content.strip():
+        return await _dispatch_im_mention_request(
+            db,
+            integration=integration,
+            raw_text=content,
+            sender_label=sender,
+            thread_ref=chat_id or None,
+        )
+
+    await db.commit()
+    return {"status": "ignored"}
+
+
+async def handle_dingtalk_callback(
+    db: AsyncSession,
+    *,
+    callback_token: str,
+    raw_body: bytes,
+    headers: dict[str, str],
+) -> dict[str, Any]:
+    """钉钉双向机器人回调（052）：HMAC-SHA256 验签、审批卡片回调、`@机器人` 建单与线程追问。"""
+    integration = (
+        await db.execute(_load_im_by_token_query("dingtalk", callback_token))
+    ).scalar_one_or_none()
+    if integration is None:
+        raise_for_missing("im_integration")
+    if not integration.enabled:
+        raise AppError("FORBIDDEN", "IM 机器人集成已停用")
+
+    signing_secret = _decrypt_optional(
+        integration.signing_secret_ciphertext,
+        integration.signing_secret_key_version,
+    )
+    if not signing_secret:
+        raise AppError(
+            "UNAUTHORIZED", "钉钉集成未配置签名密钥（AppSecret），拒绝处理回调"
+        )
+
+    lowered_headers = {k.lower(): v for k, v in headers.items()}
+    ts = lowered_headers.get("timestamp", "")
+    sign = lowered_headers.get("sign", "")
+    if not verify_dingtalk_signature(
+        secret=signing_secret,
+        timestamp=ts,
+        signature=sign,
+        check_freshness=True,
+    ):
+        raise AppError("UNAUTHORIZED", "钉钉回调签名校验失败或时间戳已过期")
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise AppError("INVALID_INPUT", "钉钉回调体不是合法 JSON") from None
+    if not isinstance(payload, dict):
+        raise AppError("INVALID_INPUT", "钉钉回调体格式错误")
+
+    integration.last_event_at = datetime.now(UTC)
+
+    # 1. 交互审批卡片回调
+    action = payload.get("action")
+    if action == "run_approval" and payload.get("token"):
+        operator = str(payload.get("senderNick") or payload.get("senderId") or "")
+        outcome = await apply_im_approval_action(
+            db,
+            token=str(payload.get("token") or ""),
+            actor_user_id=integration.owner_id,
+            platform="dingtalk",
+            operator_label=operator,
+        )
+        return {"status": "ok", "result": outcome}
+
+    # 2. 群聊/单聊 @机器人 消息与同线程追问
+    event_id = str(payload.get("msgId") or payload.get("eventId") or "")
+    if not await _claim_im_event_id("dingtalk", integration.id, event_id):
+        return {"status": "duplicate"}
+
+    text_obj = payload.get("text")
+    content = (
+        str(text_obj.get("content") or "")
+        if isinstance(text_obj, dict)
+        else str(payload.get("content") or "")
+    )
+    sender = str(payload.get("senderNick") or payload.get("senderStaffId") or "")
+    conv_id = str(payload.get("conversationId") or payload.get("openThreadId") or "")
+    if content.strip():
+        return await _dispatch_im_mention_request(
+            db,
+            integration=integration,
+            raw_text=content,
+            sender_label=sender,
+            thread_ref=conv_id or None,
+        )
 
     await db.commit()
     return {"status": "ignored"}

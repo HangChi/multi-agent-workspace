@@ -70,6 +70,9 @@ spec:
         {{- include "agent-workbench.labels" . | nindent 8 }}
         app.kubernetes.io/component: worker
     spec:
+      {{- if eq .Values.sandbox.backend "kubernetes" }}
+      serviceAccountName: {{ default (printf "%s-worker" (include "agent-workbench.fullname" .)) .Values.sandbox.serviceAccount.name }}
+      {{- end }}
       {{- if .Values.worker.runtimeClassName }}
       runtimeClassName: {{ .Values.worker.runtimeClassName | quote }}
       {{- end }}
@@ -94,8 +97,10 @@ spec:
           env:
             - name: DB_POOL
               value: "null"
+            {{- if .Values.dockerProxy.enabled }}
             - name: DOCKER_HOST
               value: {{ .Values.worker.dockerProxyHost | quote }}
+            {{- end }}
           envFrom:
             - configMapRef:
                 name: {{ include "agent-workbench.fullname" . }}-config

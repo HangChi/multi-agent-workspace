@@ -37,6 +37,18 @@ export function RunSummaryHeader({
   actionError,
   onDownloadAttachment,
 }: Props) {
+  const rawCache =
+    run.result && typeof run.result === 'object' && 'cache_stats' in run.result
+      ? (run.result.cache_stats as {
+          prompt_tokens?: number
+          cached_tokens?: number
+          cache_hit_rate?: number
+          cache_saved_micros?: number
+          cache_saved_cents?: number
+        } | null)
+      : null
+  const hasCacheHit = Boolean(rawCache && (rawCache.cached_tokens ?? 0) > 0)
+
   return (
     <div className="border-b border-line px-5 py-4">
       <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -48,6 +60,12 @@ export function RunSummaryHeader({
             <h1 className="min-w-0 truncate font-display text-lg font-semibold tracking-tight text-ink">
               {requestMeta?.title ?? `运行任务 #${run.id.slice(0, 8)}`}
             </h1>
+            {hasCacheHit && rawCache && (
+              <Badge tone="emerald" data-testid="run-cache-hit-badge">
+                缓存命中 {((rawCache.cache_hit_rate ?? 0) * 100).toFixed(0)}% · 省 ¥
+                {formatCostYuan(rawCache.cache_saved_cents ?? 0, rawCache.cache_saved_micros ?? 0)}
+              </Badge>
+            )}
           </div>
 
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-muted">

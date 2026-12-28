@@ -347,12 +347,10 @@ async def upload_document_file(
     await _get_owned_kb(db, kb_id, user_id)
     if len(data) > MAX_UPLOAD_BYTES:
         raise AppError("INVALID_INPUT", "单个知识库文件不得超过 20 MB")
-    extracted = document_parser.extract_knowledge_text(filename, mime, data)
-    if not extracted:
-        raise AppError(
-            "INVALID_INPUT",
-            "无法解析该文件内容，请上传 PDF / Docx / XLSX / Markdown / TXT / CSV 文件",
-        )
+    detail = document_parser.extract_knowledge_detail(filename, mime, data)
+    if not detail.text:
+        raise AppError("INVALID_INPUT", document_parser.format_extract_error(detail))
+    extracted = detail.text
     resolved_title = (title or "").strip() or (filename.rsplit("/", 1)[-1][:200])
     return await add_document(
         db,

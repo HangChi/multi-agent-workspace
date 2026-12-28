@@ -205,13 +205,13 @@ class InboundWebhookLog(Base):
 
 
 class ImBotIntegration(Base):
-    """飞书 / Slack 双向机器人集成配置。"""
+    """飞书 / Slack / 企业微信 / 钉钉 双向机器人集成配置。"""
 
     __tablename__ = "im_bot_integrations"
     __table_args__ = (
         UniqueConstraint("callback_token", name="uq_im_bot_integrations_token"),
         CheckConstraint(
-            "platform IN ('feishu', 'slack')",
+            "platform IN ('feishu', 'slack', 'wecom', 'dingtalk')",
             name="ck_im_bot_integrations_platform",
         ),
         CheckConstraint(
@@ -367,6 +367,44 @@ class ExternalA2AAgent(Base):
     )
     last_discovered_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class ImThreadBinding(Base):
+    """IM 会话/线程与工作台最近需求/运行的绑定关系（052 同线程多轮追问）。"""
+
+    __tablename__ = "im_thread_bindings"
+    __table_args__ = (
+        UniqueConstraint(
+            "integration_id",
+            "thread_key",
+            name="uq_im_thread_bindings_integration_thread",
+        ),
+        Index("ix_im_thread_bindings_integration", "integration_id", "updated_at"),
+    )
+
+    id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), primary_key=True, default=new_uuid
+    )
+    integration_id: Mapped[str] = mapped_column(
+        ForeignKey("im_bot_integrations.id", ondelete="CASCADE"), nullable=False
+    )
+    platform: Mapped[str] = mapped_column(String(20), nullable=False)
+    thread_key: Mapped[str] = mapped_column(String(200), nullable=False)
+    request_id: Mapped[str | None] = mapped_column(
+        ForeignKey("requests.id", ondelete="SET NULL"), nullable=True
+    )
+    run_id: Mapped[str | None] = mapped_column(
+        ForeignKey("runs.id", ondelete="SET NULL"), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

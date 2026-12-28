@@ -32,14 +32,10 @@ import { ThemeToggle } from '../ui/ThemeToggle'
 import { cn } from '../ui/cn'
 import { useCommandPalette } from '../command/useCommandPalette'
 import { NotificationBell } from './NotificationBell'
-import { MAIN_NAV, filterNav } from './nav'
+import { MAIN_NAV, filterNav, navShortLabel } from './nav'
 import { modCombo } from '../../utils/platform'
-
-const ROLE_LABEL: Record<string, string> = {
-  admin: '管理员',
-  member: '成员',
-  viewer: '只读',
-}
+import { useT } from '../../i18n'
+import { useLocaleStore } from '../../stores/localeStore'
 
 const ROLE_TONE: Record<string, BadgeTone> = {
   admin: 'brand',
@@ -64,8 +60,11 @@ export function Topbar() {
   const { user, logout } = useAuth()
   const { toggle } = useCommandPalette()
   const navigate = useNavigate()
+  const t = useT()
+  const locale = useLocaleStore((s) => s.locale)
   const mainItems = filterNav(MAIN_NAV, user?.role)
   const initial = (user?.email ?? '?').slice(0, 1).toUpperCase()
+  const roleKey = `role.${user?.role ?? 'member'}`
 
   return (
     // 白底顶栏压在灰蓝画布上：明度差给页面「建立了结构」，
@@ -78,18 +77,18 @@ export function Topbar() {
         >
           <LogoMark size={24} title="" />
           <span className="hidden font-display text-body font-semibold tracking-tight text-ink sm:block">
-            Agent 工作台
+            {t('brand.name')}
           </span>
         </Link>
 
         <span aria-hidden="true" className="mx-1 hidden h-5 w-px bg-line md:block" />
 
         {/* 桌面横向导航：只放业务入口，设置走头像菜单（见下方账号菜单） */}
-        <nav className="hidden items-center gap-0.5 md:flex" aria-label="主导航">
+        <nav className="hidden items-center gap-0.5 md:flex" aria-label={t('topbar.mainNavAria')}>
           {mainItems.map((item) => (
             <NavLink key={item.to} to={item.to} end={item.end} className={navClass}>
               <Icon name={item.icon} className="h-3.5 w-3.5 opacity-70" />
-              {item.shortLabel ?? item.label}
+              {navShortLabel(item, user?.role, locale)}
             </NavLink>
           ))}
         </nav>
@@ -99,7 +98,7 @@ export function Topbar() {
           <button
             type="button"
             onClick={toggle}
-            aria-label="打开命令面板"
+            aria-label={t('topbar.openCommand')}
             className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface-muted px-2 text-ink-faint transition-colors hover:border-line-strong hover:text-ink-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 lg:hidden"
           >
             <Icon name="search" className="h-3.5 w-3.5" />
@@ -110,11 +109,11 @@ export function Topbar() {
           <button
             type="button"
             onClick={toggle}
-            aria-label="打开命令面板"
+            aria-label={t('topbar.openCommand')}
             className="hidden h-8 shrink-0 items-center gap-2 rounded-lg border border-line bg-surface-muted pl-2.5 pr-1.5 text-ui text-ink-faint transition-colors hover:border-line-strong hover:text-ink-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/45 lg:flex"
           >
             <Icon name="search" className="h-3.5 w-3.5" />
-            <span className="w-24 text-left">搜索或跳转…</span>
+            <span className="w-24 text-left">{t('topbar.searchPlaceholder')}</span>
             <kbd className="rounded border border-line bg-surface px-1 py-px font-mono text-2xs font-medium">
               {modCombo('K')}
             </kbd>
@@ -127,7 +126,7 @@ export function Topbar() {
           <NotificationBell />
 
           <Dropdown
-            ariaLabel="个人菜单"
+            ariaLabel={t('topbar.userMenuAria')}
             panelClassName="w-64"
             triggerClassName="py-0.5 pl-0.5 pr-1.5 hover:bg-ink/[0.05]"
             trigger={
@@ -146,7 +145,7 @@ export function Topbar() {
               <p className="truncate text-ui font-medium text-ink">{user?.email}</p>
               <div className="mt-1.5">
                 <Badge tone={ROLE_TONE[user?.role ?? 'member'] ?? 'slate'} dot>
-                  {ROLE_LABEL[user?.role ?? 'member'] ?? user?.role}
+                  {t(roleKey, undefined, user?.role ?? 'member')}
                 </Badge>
               </div>
             </div>
@@ -156,12 +155,12 @@ export function Topbar() {
                 规范，也会让焦点在菜单卸载后坠回 body；Dropdown 的 panel
                 onClick 会顺手把焦点还给头像按钮 */}
             <DropdownItem icon="settings" onClick={() => navigate('/settings/general')}>
-              设置
+              {t('common.settings')}
             </DropdownItem>
 
             <DropdownSeparator />
             <DropdownItem icon="log-out" tone="danger" onClick={logout}>
-              退出登录
+              {t('common.logout')}
             </DropdownItem>
           </Dropdown>
         </div>
@@ -171,12 +170,12 @@ export function Topbar() {
       <div className="relative border-t border-line-subtle md:hidden">
         <nav
           className="scrollbar-none flex items-center gap-1 overflow-x-auto px-3 py-2"
-          aria-label="主导航（移动端）"
+          aria-label={t('topbar.mobileNavAria')}
         >
           {mainItems.map((item) => (
             <NavLink key={item.to} to={item.to} end={item.end} className={navClass}>
               <Icon name={item.icon} className="h-3.5 w-3.5 opacity-70" />
-              {item.shortLabel ?? item.label}
+              {navShortLabel(item, user?.role, locale)}
             </NavLink>
           ))}
         </nav>

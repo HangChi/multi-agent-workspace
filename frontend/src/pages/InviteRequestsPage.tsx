@@ -27,6 +27,7 @@ import { Input, Select } from '../components/ui/Field'
 import { Icon } from '../components/ui/Icons'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
+import { useT } from '../i18n'
 import { useConfirm } from '../components/ui/useConfirm'
 import { useToast } from '../components/ui/useToast'
 
@@ -39,6 +40,7 @@ const STATUS_META = {
 type AdminInviteTab = 'codes' | 'requests'
 
 export function InviteRequestsPage() {
+  const t = useT()
   const { user } = useAuth()
   const qc = useQueryClient()
   const toast = useToast()
@@ -131,12 +133,8 @@ export function InviteRequestsPage() {
   return (
     <Page>
       <PageHeader
-        title={isAdmin ? '邀请与准入' : '邀请码申请'}
-        description={
-          isAdmin
-            ? '统一管理注册邀请码发放、部门月度配额与成员发码申请审批。'
-            : '需要给新同事开账号时在这里申请；管理员批准后邀请码会直接出现在记录里。'
-        }
+        title={isAdmin ? t('page.invites.adminTitle') : t('page.invites.title')}
+        description={isAdmin ? t('page.invites.adminDesc') : t('page.invites.desc')}
         icon={<Icon name="key" />}
         actions={
           <Button variant="secondary" size="sm" leftIcon="refresh" onClick={refreshAll}>

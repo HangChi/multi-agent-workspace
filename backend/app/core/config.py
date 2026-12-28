@@ -186,6 +186,11 @@ class Settings(BaseSettings):
     guardrails_detect_prompt_injection: bool = True
     guardrails_block_dangerous_tools: bool = True
 
+    # 054：Prompt Caching、输出侧防泄露扫描与高敏 MFA 治理
+    llm_prompt_caching_enabled: bool = True
+    guardrails_scan_output: bool = True
+    mfa_required_for_admins: bool = False
+
     # CORS
     cors_origins: str = Field(default="http://localhost:5173")
 
@@ -197,7 +202,8 @@ class Settings(BaseSettings):
         "text/plain,text/markdown,application/pdf,application/json,text/csv,"
         "image/png,image/jpeg,image/gif,application/zip,application/x-tar,"
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document,"
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,"
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
     )
 
     # 配额
@@ -214,9 +220,18 @@ class Settings(BaseSettings):
     # - sbx_gpu_enabled: 默认关闭；开启后按 sbx_gpu_devices（all 或逗号分隔 GPU ID）透传算力卡
     sbx_seccomp_mode: str = "builtin"
     sbx_runtime: str = ""
-    sbx_allowed_runtimes: str = "runc,runsc,sysbox-runc,kata-runtime,kata-fc"
+    sbx_allowed_runtimes: str = "runc,runsc,gvisor,sysbox-runc,kata-runtime,kata-fc"
     sbx_gpu_enabled: bool = False
     sbx_gpu_devices: str = "all"
+    # 055：Kubernetes 原生隔离沙箱后端（docker | kubernetes；默认 docker 保持本地与 Compose 100% 兼容）
+    sbx_backend: str = "docker"
+    sbx_k8s_namespace: str = "default"
+    sbx_k8s_runtime_class: str = ""
+    sbx_k8s_api_server: str = ""
+    sbx_k8s_bearer_token: str = ""
+    sbx_k8s_ca_cert: str = ""
+    sbx_k8s_image_pull_policy: str = "IfNotPresent"
+    sbx_k8s_orphan_ttl_seconds: int = 900
     # 单次执行时长上限（秒）：默认值与硬上限。请求超过硬上限直接拒绝，
     # 不允许 LLM 传个 86400 把 Worker 占住。
     sbx_timeout_default: int = 120

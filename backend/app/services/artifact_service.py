@@ -16,6 +16,7 @@ import asyncio
 import base64
 import hashlib
 import io
+import logging
 import os
 import uuid
 from collections.abc import Sequence
@@ -40,7 +41,10 @@ from app.schemas.request import (
     MultipartUploadedPartOut,
     MultipartUploadInitOut,
 )
-from app.services.document_parser import extract_document_preview
+from app.services.document_parser import (
+    extract_document_detail,
+    format_extract_error,
+)
 
 # 预签名有效期
 _PUT_EXPIRY = timedelta(minutes=15)
@@ -350,16 +354,31 @@ def preview_request_attachment(
             truncated=True,
         )
 
-    doc_text = extract_document_preview(filename, mime, raw, max_chars=max_chars + 1)
-    if doc_text is not None:
-        truncated = len(doc_text) > max_chars
+    doc_detail = extract_document_detail(filename, mime, raw, max_chars=max_chars + 1)
+    if doc_detail.text is not None:
+        truncated = len(doc_detail.text) > max_chars or doc_detail.truncated
         return AttachmentPreviewOut(
             key=key,
             filename=filename,
             mime_type=mime,
             size_bytes=declared_size or len(raw),
-            content=doc_text[:max_chars],
+            content=doc_detail.text[:max_chars],
             truncated=truncated,
+        )
+
+    if doc_detail.format != "unknown":
+        notice = (
+            format_extract_error(doc_detail)
+            if doc_detail.reason in {"encrypted", "image_only"}
+            else None
+        )
+        return AttachmentPreviewOut(
+            key=key,
+            filename=filename,
+            mime_type=mime,
+            size_bytes=declared_size or len(raw),
+            content=notice,
+            truncated=False,
         )
 
     if b"\x00" not in raw[:4096]:
@@ -1097,6 +1116,12 @@ def classify_artifact_preview_kind(filename: str, mime_type: str | None) -> str:
     if ext in {".md", ".markdown"} or lowered_mime == "text/markdown":
         return "markdown"
 
+    if ext in {".mmd", ".mermaid"}:
+        return "mermaid"
+
+    if ext == ".pdf" or lowered_mime == "application/pdf":
+        return "pdf"
+
     if ext in {".csv", ".tsv"} or lowered_mime in {
         "text/csv",
         "application/csv",
@@ -1142,17 +1167,20 @@ def read_artifact_preview(
             message="该文件格式暂不支持页内预览，请点击下载查看。",
         )
 
-    if kind == "image" and size_bytes > _PREVIEW_IMAGE_MAX_BYTES:
+    if kind in {"image", "pdf"} and size_bytes > _PREVIEW_IMAGE_MAX_BYTES:
+        label = "图片" if kind == "image" else "PDF 文档"
         return ArtifactPreview(
             kind="unsupported",
             filename=filename,
             mime_type=mime_type,
             size_bytes=size_bytes,
-            message="图片超过 8MB 在线预览上限，请下载原图查看。",
+            message=f"{label}超过 8MB 在线预览上限，请下载原文件查看。",
         )
 
     read_limit = (
-        _PREVIEW_IMAGE_MAX_BYTES if kind == "image" else _PREVIEW_TEXT_MAX_BYTES
+        _PREVIEW_IMAGE_MAX_BYTES
+        if kind in {"image", "pdf"}
+        else _PREVIEW_TEXT_MAX_BYTES
     )
     resp: Any = None
     try:
@@ -1191,6 +1219,40 @@ def read_artifact_preview(
             size_bytes=size_bytes or len(raw),
             data_url=f"data:{safe_mime};base64,{encoded}",
             truncated=False,
+        )
+
+    if kind == "pdf":
+        if len(raw) > _PREVIEW_IMAGE_MAX_BYTES:
+            return ArtifactPreview(
+                kind="unsupported",
+                filename=filename,
+                mime_type=mime_type,
+                size_bytes=size_bytes,
+                message="PDF 文档超过 8MB 在线预览上限，请下载原文件查看。",
+            )
+        detail = extract_document_detail(
+            filename, mime_type or "application/pdf", raw, max_chars=60_000
+        )
+        if detail.text:
+            return ArtifactPreview(
+                kind="pdf",
+                filename=filename,
+                mime_type="application/pdf",
+                size_bytes=size_bytes or len(raw),
+                content=detail.text,
+                truncated=detail.truncated,
+                message="PDF 文档较长，当前仅展示前 60,000 字文本摘要；完整排版请下载原文件。"
+                if detail.truncated
+                else None,
+            )
+        return ArtifactPreview(
+            kind="pdf",
+            filename=filename,
+            mime_type="application/pdf",
+            size_bytes=size_bytes or len(raw),
+            content=None,
+            truncated=False,
+            message=format_extract_error(detail),
         )
 
     truncated = len(raw) > _PREVIEW_TEXT_MAX_BYTES
@@ -1232,3 +1294,23 @@ async def read_artifact_preview_async(
         mime_type=mime_type,
         size_bytes=size_bytes,
     )
+
+
+_logger = logging.getLogger(__name__)
+
+
+async def delete_object_best_effort(object_key: str) -> None:
+    """最佳努力删除对象存储中的文件（用于数据留存清理，不中断数据库事务）。"""
+    cleaned = (object_key or "").strip()
+    if not cleaned:
+        return
+
+    def _remove() -> None:
+        _minio_client().remove_object(settings.minio_bucket, cleaned)
+
+    try:
+        await asyncio.to_thread(_remove)
+    except (S3Error, OSError, RuntimeError) as exc:
+        _logger.warning(
+            "best-effort MinIO remove_object failed for %s: %s", cleaned, exc
+        )

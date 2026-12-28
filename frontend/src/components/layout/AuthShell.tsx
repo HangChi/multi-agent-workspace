@@ -10,6 +10,7 @@ import { LogoMark, LogoWordmark } from '../ui/Logo'
 import { StepTrack } from '../ui/StepTrack'
 import type { StepTrackStep } from '../ui/StepTrack'
 import { ThemeToggle } from '../ui/ThemeToggle'
+import { useT } from '../../i18n'
 
 /** 登录页演示：三条「派发中」的运行，用步进轨展示 Agent 如何一步步执行。
  *  数据是静态示意，不是实时数据。 */
@@ -72,30 +73,35 @@ interface AuthShellProps {
 }
 
 export function AuthShell({ title, subtitle, children, footer }: AuthShellProps) {
+  const t = useT()
   return (
     <div className="grid min-h-screen bg-canvas lg:grid-cols-[1.05fr_1fr]">
       {/* 品牌区：墨色调度面板 + 步进轨演示（固定深色，不随主题变） */}
       <aside className="relative hidden overflow-hidden bg-[#0E0F13] text-[#EAECF1] lg:flex lg:flex-col lg:justify-between">
         <div className="relative z-10 flex items-center gap-2.5 p-10 xl:p-14">
           <LogoMark size={32} />
-          <span className="font-display text-base font-semibold tracking-tight">Agent 工作台</span>
+          <span className="font-display text-base font-semibold tracking-tight">
+            {t('brand.name')}
+          </span>
         </div>
 
         <div className="relative z-10 px-10 xl:px-14">
           <h2 className="max-w-md font-display text-[2rem] font-semibold leading-tight tracking-[-0.02em]">
-            需求进来，
+            {t('auth.shell.headline1')}
             <br />
-            Agent 一步一步做完。
+            {t('auth.shell.headline2')}
           </h2>
           <p className="mt-3 max-w-md text-sm leading-relaxed text-[#9CA2AE]">
-            把需求卡拖给 Agent 或组，每一步推理、工具调用和成本都记录在案。
+            {t('auth.shell.subhead')}
           </p>
 
           {/* 演示面板 */}
           <div className="mt-9 max-w-lg rounded-xl border border-white/10 bg-white/[0.03]">
             <div className="flex items-center justify-between border-b border-white/10 px-4 py-2.5">
-              <span className="text-xs font-medium text-[#9CA2AE]">执行中的运行</span>
-              <span className="font-mono text-2xs text-[#6B7280]">示例</span>
+              <span className="text-xs font-medium text-[#9CA2AE]">
+                {t('auth.shell.runningTitle')}
+              </span>
+              <span className="font-mono text-2xs text-[#6B7280]">{t('auth.shell.demoTag')}</span>
             </div>
             <ul className="divide-y divide-white/[0.06]">
               {DEMO_RUNS.map((r) => (

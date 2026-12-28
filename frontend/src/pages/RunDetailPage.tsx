@@ -688,6 +688,14 @@ export function RunDetailPage() {
               codeDiffLoading={codeDiffLoading}
               onRefreshCodeDiff={() => void loadCodeDiff()}
               onCodeDiffUpdated={(updated) => setCodeDiff(updated)}
+              onCodeDiffFollowupStarted={() => {
+                setSelectedSeq(null)
+                setActiveTab('output')
+                autoFollowRef.current = true
+                setRun((prev) =>
+                  prev ? { ...prev, status: 'running', error: null, finished_at: null } : prev
+                )
+              }}
               runTrace={runTrace}
               runTraceLoading={runTraceLoading}
               onRefreshTrace={() => void loadTrace()}

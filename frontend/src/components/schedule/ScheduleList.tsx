@@ -20,6 +20,7 @@ const RESULT_LABEL: Record<ScheduleTriggerResult, string> = {
   missed: '错过',
   skipped_busy: '跳过',
   failed: '失败',
+  ok_silent: '健康静默',
 }
 
 const RESULT_TONE: Record<ScheduleTriggerResult, BadgeTone> = {
@@ -27,6 +28,7 @@ const RESULT_TONE: Record<ScheduleTriggerResult, BadgeTone> = {
   missed: 'amber',
   skipped_busy: 'sky',
   failed: 'rose',
+  ok_silent: 'slate',
 }
 
 const TARGET_TYPE_LABEL: Record<string, string> = {
@@ -118,6 +120,7 @@ export function ScheduleList({
                 已停用
               </Badge>
             )}
+            {schedule.mode === 'heartbeat' && <Badge tone="sky">巡检心跳</Badge>}
             {schedule.last_result && (
               <Badge tone={RESULT_TONE[schedule.last_result]}>
                 最近：{RESULT_LABEL[schedule.last_result]}

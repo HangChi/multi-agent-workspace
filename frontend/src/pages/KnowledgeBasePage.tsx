@@ -44,15 +44,18 @@ import { ErrorBanner } from '../components/ui/ErrorBanner'
 import { Input, Select, Textarea } from '../components/ui/Field'
 import { Modal } from '../components/ui/Modal'
 import { Page } from '../components/ui/Page'
+import { KnowledgeSyncSourcesTab } from '../components/knowledge/KnowledgeSyncSourcesTab'
 import { PageHeader } from '../components/ui/PageHeader'
+import { useT } from '../i18n'
 import { SegmentedControl } from '../components/ui/Segmented'
 import { CardSkeleton } from '../components/ui/Skeleton'
 import { useConfirm } from '../components/ui/useConfirm'
 import { useToast } from '../components/ui/useToast'
 
-type DetailTab = 'docs' | 'hittest' | 'mounts'
+type DetailTab = 'docs' | 'hittest' | 'mounts' | 'sync'
 
 export function KnowledgeBasePage() {
+  const t = useT()
   const { user } = useAuth()
   const qc = useQueryClient()
   const toast = useToast()
@@ -265,8 +268,8 @@ export function KnowledgeBasePage() {
   return (
     <Page width="wide">
       <PageHeader
-        title="全局 RAG 知识库"
-        description="基于 PostgreSQL 持久化分块与 pgvector / Reranker 混合检索；支持 PDF、Docx、Markdown、Excel 上传与多项目/Agent 复用挂载。"
+        title={t('page.knowledge.title')}
+        description={t('page.knowledge.desc')}
         actions={
           <Button
             variant="primary"
@@ -409,6 +412,7 @@ export function KnowledgeBasePage() {
                       { value: 'docs', label: `文档与切片 (${docs.length})` },
                       { value: 'hittest', label: '召回命中测试' },
                       { value: 'mounts', label: `挂载管理 (${mounts.length})` },
+                      ...(isOwner ? [{ value: 'sync' as const, label: t('kb.tab.sync') }] : []),
                     ]}
                     value={detailTab}
                     onChange={setDetailTab}
@@ -428,10 +432,10 @@ export function KnowledgeBasePage() {
                         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-brand-500/30 bg-surface-brand px-3 py-1.5 text-xs font-medium text-accent hover:opacity-90">
                           {uploadFileMut.isPending
                             ? '正在解析上传…'
-                            : '上传 PDF / Docx / MD / Excel'}
+                            : '上传 PDF / Docx / PPTX / Excel / MD'}
                           <input
                             type="file"
-                            accept=".pdf,.docx,.xlsx,.md,.markdown,.txt,.csv,.json,.yaml,.yml"
+                            accept=".pdf,.docx,.xlsx,.pptx,.md,.markdown,.txt,.csv,.json,.yaml,.yml"
                             className="sr-only"
                             disabled={uploadFileMut.isPending}
                             onChange={handleFileChange}
@@ -720,6 +724,18 @@ export function KnowledgeBasePage() {
                     </ul>
                   )}
                 </Card>
+              )}
+
+              {/* 052：数据源同步页签 */}
+              {detailTab === 'sync' && isOwner && (
+                <KnowledgeSyncSourcesTab
+                  kbId={activeKb.id}
+                  projects={(projectsData?.items ?? []).map((p) => ({ id: p.id, name: p.name }))}
+                  onSynced={() => {
+                    void qc.invalidateQueries({ queryKey: ['kbDocs', activeKb.id] })
+                    void qc.invalidateQueries({ queryKey: ['knowledgeBases'] })
+                  }}
+                />
               )}
             </div>
           )}

@@ -21,6 +21,7 @@ from pydantic import AfterValidator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import AppError
+from app.core.config import settings
 from app.core.db import get_db
 from app.core.security import decode_token
 from app.models.open_ecosystem import ApiKey
@@ -126,11 +127,21 @@ CurrentApiKey = Annotated[ApiKey | None, Depends(get_current_api_key)]
 
 
 def require_role(*roles: str):
-    """角色权限依赖：当前用户角色不在允许列表内则 403。"""
+    """角色权限依赖：当前用户角色不在允许列表内则 403；若开启管理员强制 MFA 则要求管理员先绑定 MFA。"""
 
     async def _checker(user: CurrentUser) -> User:
         if user.role not in roles:
             raise _forbidden()
+        if (
+            roles == ("admin",)
+            and settings.mfa_required_for_admins
+            and not getattr(user, "mfa_enabled", False)
+        ):
+            raise AppError(
+                "MFA_SETUP_REQUIRED",
+                "系统已开启管理员强制两步验证，请先在「通用设置」启用 TOTP MFA",
+                status_code=403,
+            )
         return user
 
     return _checker

@@ -115,3 +115,28 @@ async def slack_callback(callback_token: str, request: Request, db: DB):
         headers=dict(request.headers),
         content_type=request.headers.get("content-type", ""),
     )
+
+
+@router.get("/wecom/{callback_token}")
+@router.post("/wecom/{callback_token}")
+async def wecom_callback(callback_token: str, request: Request, db: DB):
+    """企业微信回调 URL 验签校验、审批按钮与 @机器人 入口（052）。"""
+    raw_body = await request.body()
+    return await im_integration_service.handle_wecom_callback(
+        db,
+        callback_token=callback_token,
+        raw_body=raw_body,
+        query_params=dict(request.query_params),
+    )
+
+
+@router.post("/dingtalk/{callback_token}")
+async def dingtalk_callback(callback_token: str, request: Request, db: DB):
+    """钉钉机器人审批卡片与 @机器人 公开回调入口（052）。"""
+    raw_body = await request.body()
+    return await im_integration_service.handle_dingtalk_callback(
+        db,
+        callback_token=callback_token,
+        raw_body=raw_body,
+        headers=dict(request.headers),
+    )

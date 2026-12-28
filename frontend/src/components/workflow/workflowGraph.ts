@@ -305,8 +305,9 @@ export function deriveEdgeSpecs({
 
       for (const eid of entryIds) {
         const entryNode = nodesById.get(eid)
-        if (!entryNode || !agentMap.has(entryNode.agent_id)) continue
-        const targetRuns = (runsByAgent.get(entryNode.agent_id) ?? []).filter(belongsToControl)
+        const entryAgentId = entryNode?.agent_id
+        if (!entryNode || !entryAgentId || !agentMap.has(entryAgentId)) continue
+        const targetRuns = (runsByAgent.get(entryAgentId) ?? []).filter(belongsToControl)
         const active = targetRuns.some((r) => ACTIVE_RUN_STATUSES.includes(r.status))
         const failed =
           !active && targetRuns.some((r) => r.status === 'failed' || r.status === 'timeout')
@@ -315,8 +316,8 @@ export function deriveEdgeSpecs({
           id: `graph-entry:${cg.id}->${entryNode.id}`,
           groupId: cg.id,
           sourceKey: `group:${cg.id}`,
-          targetKey: `agent:${entryNode.agent_id}`,
-          targetAgentId: entryNode.agent_id,
+          targetKey: `agent:${entryAgentId}`,
+          targetAgentId: entryAgentId,
           label: '入口',
           active,
           completed,
@@ -327,10 +328,12 @@ export function deriveEdgeSpecs({
       cg.graph_spec.edges.forEach((edge, idx) => {
         const srcNode = nodesById.get(edge.source)
         const dstNode = nodesById.get(edge.target)
-        if (!srcNode || !dstNode) return
-        if (!agentMap.has(srcNode.agent_id) || !agentMap.has(dstNode.agent_id)) return
-        const targetRuns = (runsByAgent.get(dstNode.agent_id) ?? []).filter(belongsToControl)
-        const sourceRuns = (runsByAgent.get(srcNode.agent_id) ?? []).filter(belongsToControl)
+        const srcAgentId = srcNode?.agent_id
+        const dstAgentId = dstNode?.agent_id
+        if (!srcNode || !dstNode || !srcAgentId || !dstAgentId) return
+        if (!agentMap.has(srcAgentId) || !agentMap.has(dstAgentId)) return
+        const targetRuns = (runsByAgent.get(dstAgentId) ?? []).filter(belongsToControl)
+        const sourceRuns = (runsByAgent.get(srcAgentId) ?? []).filter(belongsToControl)
         const active = targetRuns.some((r) => ACTIVE_RUN_STATUSES.includes(r.status))
         const failed =
           !active && targetRuns.some((r) => r.status === 'failed' || r.status === 'timeout')
@@ -342,9 +345,9 @@ export function deriveEdgeSpecs({
         specs.push({
           id: `graph-edge:${cg.id}:${idx}:${edge.source}->${edge.target}`,
           groupId: cg.id,
-          sourceKey: `agent:${srcNode.agent_id}`,
-          targetKey: `agent:${dstNode.agent_id}`,
-          targetAgentId: dstNode.agent_id,
+          sourceKey: `agent:${srcAgentId}`,
+          targetKey: `agent:${dstAgentId}`,
+          targetAgentId: dstAgentId,
           label: formatGraphEdgeLabel(edge),
           active,
           completed,

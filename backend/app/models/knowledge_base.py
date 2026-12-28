@@ -105,6 +105,10 @@ class KnowledgeDocument(Base):
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     source_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     source_mime: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    sync_source_id: Mapped[str | None] = mapped_column(
+        ForeignKey("knowledge_sync_sources.id", ondelete="SET NULL"), nullable=True
+    )
+    external_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     char_count: Mapped[int] = mapped_column(
@@ -249,4 +253,71 @@ class RunMemoryHit(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class KnowledgeSyncSource(Base):
+    """全局知识库外部同步数据源（052：URL 文档源 / 关联项目 Git 仓库文档目录）。"""
+
+    __tablename__ = "knowledge_sync_sources"
+    __table_args__ = (
+        CheckConstraint(
+            "source_type IN ('url', 'git_repo')",
+            name="ck_kb_sync_sources_type",
+        ),
+        CheckConstraint(
+            "sync_interval IN ('manual', 'hourly', 'daily')",
+            name="ck_kb_sync_sources_interval",
+        ),
+        CheckConstraint(
+            "last_status IN ('idle', 'ok', 'failed')",
+            name="ck_kb_sync_sources_status",
+        ),
+        Index("ix_kb_sync_sources_kb", "knowledge_base_id", "created_at"),
+        Index("ix_kb_sync_sources_enabled_interval", "enabled", "sync_interval"),
+    )
+
+    id: Mapped[str] = mapped_column(
+        Uuid(as_uuid=False), primary_key=True, default=new_uuid
+    )
+    knowledge_base_id: Mapped[str] = mapped_column(
+        ForeignKey("knowledge_bases.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    source_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    project_id: Mapped[str | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="SET NULL"), nullable=True
+    )
+    path_prefix: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    sync_interval: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="manual", server_default="manual"
+    )
+    auth_header_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    auth_token_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
+    auth_token_key_version: Mapped[str | None] = mapped_column(
+        String(16), nullable=True
+    )
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    last_synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="idle", server_default="idle"
+    )
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_stats_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
     )

@@ -19,6 +19,7 @@ import { Button, IconButton } from '../components/ui/Button'
 import { ErrorBanner } from '../components/ui/ErrorBanner'
 import { Input } from '../components/ui/Field'
 import { useAuth } from '../hooks/useAuth'
+import { useT } from '../i18n'
 import { hasFinePointer } from '../utils/platform'
 import { isEmail } from '../utils/validation'
 
@@ -32,8 +33,11 @@ export function LoginPage() {
   const location = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
   const { login, setSession } = useAuth()
+  const t = useT()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [totpCode, setTotpCode] = useState('')
+  const [mfaRequired, setMfaRequired] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
@@ -103,9 +107,9 @@ export function LoginPage() {
 
   const validate = () => {
     const next: FieldErrors = {}
-    if (!email.trim()) next.email = '请输入邮箱'
-    else if (!isEmail(email)) next.email = '邮箱格式不正确'
-    if (!password) next.password = '请输入密码'
+    if (!email.trim()) next.email = t('auth.login.errEmailRequired')
+    else if (!isEmail(email)) next.email = t('auth.login.errEmailInvalid')
+    if (!password) next.password = t('auth.login.errPasswordRequired')
     setFieldErrors(next)
     const firstKey = (['email', 'password'] as const).find((k) => next[k])
     if (firstKey) document.getElementById(`login-${firstKey}`)?.focus()
@@ -118,9 +122,14 @@ export function LoginPage() {
     if (!validate()) return
     setLoading(true)
     try {
-      await login(email.trim(), password)
+      await login(email.trim(), password, mfaRequired ? totpCode.trim() : undefined)
       navigate(from ?? '/', { replace: true })
     } catch (err) {
+      const code = (err as { response?: { data?: { error?: { code?: string } } } })?.response?.data
+        ?.error?.code
+      if (code === 'MFA_REQUIRED') {
+        setMfaRequired(true)
+      }
       setError(extractError(err))
     } finally {
       setLoading(false)
@@ -129,17 +138,17 @@ export function LoginPage() {
 
   return (
     <AuthShell
-      title="登录工作台"
-      subtitle="使用你的企业邮箱登录，继续管理需求与 Agent。"
+      title={t('auth.login.title')}
+      subtitle={t('auth.login.subtitle')}
       footer={
         <>
-          还没有账号？{' '}
+          {t('auth.login.noAccount')}{' '}
           <Link
             to="/register"
             state={location.state}
             className="font-medium text-accent underline-offset-4 hover:text-accent hover:underline"
           >
-            使用邀请码注册
+            {t('auth.login.toRegister')}
           </Link>
         </>
       }
@@ -147,7 +156,7 @@ export function LoginPage() {
       <form onSubmit={onSubmit} className="space-y-4" noValidate>
         <Input
           id="login-email"
-          label="邮箱"
+          label={t('auth.login.email')}
           type="email"
           value={email}
           onChange={(e) => {
@@ -163,7 +172,7 @@ export function LoginPage() {
 
         <Input
           id="login-password"
-          label="密码"
+          label={t('auth.login.password')}
           type={showPassword ? 'text' : 'password'}
           value={password}
           onChange={(e) => {
@@ -172,18 +181,30 @@ export function LoginPage() {
           }}
           error={fieldErrors.password}
           leftIcon="lock"
-          placeholder="请输入密码"
+          placeholder={t('auth.login.passwordPlaceholder')}
           autoComplete="current-password"
           rightSlot={
             <IconButton
               icon={showPassword ? 'eye-off' : 'eye'}
-              label={showPassword ? '隐藏密码' : '显示密码'}
+              label={showPassword ? t('auth.login.hidePassword') : t('auth.login.showPassword')}
               size="sm"
               aria-pressed={showPassword}
               onClick={() => setShowPassword((v) => !v)}
             />
           }
         />
+
+        {mfaRequired && (
+          <Input
+            id="login-totp"
+            label="两步验证码（TOTP / 备用恢复码）"
+            value={totpCode}
+            onChange={(e) => setTotpCode(e.target.value)}
+            leftIcon="shield"
+            placeholder="输入 6 位动态口令或备用恢复码"
+            autoComplete="one-time-code"
+          />
+        )}
 
         {error && <ErrorBanner error={error} onDismiss={() => setError(null)} className="mt-0" />}
 
@@ -196,14 +217,14 @@ export function LoginPage() {
           disabled={ssoBusy}
           className="mt-2"
         >
-          {loading ? '登录中…' : '登录'}
+          {loading ? t('auth.login.submitting') : t('auth.login.submit')}
         </Button>
 
         {ssoConfig?.enabled && (
           <div className="space-y-3 pt-1">
             <div className="flex items-center gap-3 text-micro text-ink-faint">
               <span className="h-px flex-1 bg-line" />
-              <span>或企业认证</span>
+              <span>{t('auth.login.orEnterprise')}</span>
               <span className="h-px flex-1 bg-line" />
             </div>
             <Button
@@ -216,7 +237,9 @@ export function LoginPage() {
               disabled={loading}
               onClick={() => void startSsoLogin()}
             >
-              {ssoBusy ? '正在验证企业身份…' : `使用 ${ssoConfig.provider_name} 登录`}
+              {ssoBusy
+                ? t('auth.login.ssoBusy')
+                : t('auth.login.ssoButton', { provider: ssoConfig.provider_name })}
             </Button>
           </div>
         )}

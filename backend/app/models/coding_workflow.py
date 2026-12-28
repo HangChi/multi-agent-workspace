@@ -139,6 +139,9 @@ class RunCodeChange(Base):
         String(24), nullable=False, default="pending", server_default="pending"
     )
     review_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    inline_comments_json: Mapped[list[dict]] = mapped_column(
+        JSON, nullable=False, default=list
+    )
     reviewed_by: Mapped[str | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

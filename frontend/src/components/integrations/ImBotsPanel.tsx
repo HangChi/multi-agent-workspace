@@ -21,6 +21,13 @@ import { CardSkeleton } from '../ui/Skeleton'
 import { useConfirm } from '../ui/useConfirm'
 import { useToast } from '../ui/useToast'
 
+const PLATFORM_LABELS: Record<ImPlatform, string> = {
+  feishu: '飞书',
+  slack: 'Slack',
+  wecom: '企业微信',
+  dingtalk: '钉钉',
+}
+
 interface TargetOption {
   id: string
   name: string
@@ -82,7 +89,7 @@ export function ImBotsPanel({
       setBotToken('')
       setError(null)
       invalidate()
-      toast.success('已保存 IM 双向机器人集成，请将回调地址配置到飞书/Slack 开放平台')
+      toast.success('已保存 IM 双向机器人集成，请将回调地址配置到对应 IM 开放平台')
     },
     onError: (err) => setError(extractError(err)),
   })
@@ -119,10 +126,12 @@ export function ImBotsPanel({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-base font-semibold text-ink">IM 双向交互闭环（飞书 / Slack）</h2>
+          <h2 className="text-base font-semibold text-ink">
+            IM 双向交互闭环（飞书 / Slack / 企业微信 / 钉钉）
+          </h2>
           <p className="text-xs text-ink-muted">
-            接收飞书/Slack 审批卡片「批准/拒绝」按钮回调直接恢复 Run，以及群聊{' '}
-            <code className="font-mono">@机器人</code> 自动创建需求并派发执行。
+            接收审批卡片「批准/拒绝」按钮回调直接恢复 Run，支持群聊{' '}
+            <code className="font-mono">@机器人</code> 建单派发及同线程连续多轮追问。
           </p>
         </div>
         <Button variant="primary" size="sm" leftIcon="plus" onClick={() => setOpenCreate(true)}>
@@ -137,7 +146,7 @@ export function ImBotsPanel({
       ) : bots.length === 0 ? (
         <EmptyState
           icon="send"
-          title="尚未接入飞书 / Slack 双向机器人"
+          title="尚未接入 IM 双向机器人"
           description="配置机器人签名密钥并复制回调地址到开放平台后，即可在 IM 内直接点按钮审批高风险工具或 @机器人派单。"
           action={
             <Button variant="primary" size="sm" onClick={() => setOpenCreate(true)}>
@@ -155,7 +164,7 @@ export function ImBotsPanel({
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-ink">{item.name}</span>
-                      <Badge tone="brand">{item.platform === 'feishu' ? '飞书' : 'Slack'}</Badge>
+                      <Badge tone="brand">{PLATFORM_LABELS[item.platform] ?? item.platform}</Badge>
                       <Badge tone={item.enabled ? 'emerald' : 'amber'}>
                         {item.enabled ? '启用中' : '已停用'}
                       </Badge>
@@ -210,7 +219,7 @@ export function ImBotsPanel({
       <Modal
         open={openCreate}
         onClose={() => setOpenCreate(false)}
-        title="接入飞书 / Slack 双向机器人"
+        title="接入 IM 双向机器人"
         size="lg"
         footer={
           <div className="flex justify-end gap-2">
@@ -244,18 +253,24 @@ export function ImBotsPanel({
             >
               <option value="feishu">飞书（Feishu / Lark）</option>
               <option value="slack">Slack</option>
+              <option value="wecom">企业微信（WeCom）</option>
+              <option value="dingtalk">钉钉（DingTalk）</option>
             </Select>
           </div>
           <Input
-            label="Signing Secret / Encrypt Key（可选，Fernet 加密保存）"
+            label="Signing Secret / AppSecret（可选，Fernet 加密保存）"
             type="password"
             placeholder="用于校验平台回调签名"
             value={signingSecret}
             onChange={(e) => setSigningSecret(e.target.value)}
           />
-          {platform === 'feishu' && (
+          {(platform === 'feishu' || platform === 'wecom') && (
             <Input
-              label="Verification Token（飞书回调校验，可选）"
+              label={
+                platform === 'wecom'
+                  ? '回调校验 Token（企业微信 SHA-1 验签必填）'
+                  : 'Verification Token（飞书回调校验，可选）'
+              }
               type="password"
               value={verificationToken}
               onChange={(e) => setVerificationToken(e.target.value)}

@@ -45,7 +45,8 @@ export interface RunArtifact {
   created_at: string
 }
 
-export type ArtifactPreviewKind = 'markdown' | 'csv' | 'json' | 'text' | 'image' | 'unsupported'
+export type ArtifactPreviewKind =
+  'markdown' | 'csv' | 'json' | 'mermaid' | 'pdf' | 'text' | 'image' | 'unsupported'
 
 export interface ArtifactPreview {
   kind: ArtifactPreviewKind

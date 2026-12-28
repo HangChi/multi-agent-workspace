@@ -34,6 +34,12 @@
 | **RAG 知识库规模化与长期记忆治理（047）** | PostgreSQL 持久化分块与 `pgvector` HNSW 向量索引（无扩展自动降级 JSON 持久化，基于 `content_hash` 增量更新，项目文档上限扩至 200）；跨项目/团队级全局知识库（支持 PDF/Docx/XLSX/Markdown/CSV 上传解析、切片预览、BM25+向量+可选 Reranker 召回命中测试，并可挂载到多个项目或 Agent）；长期记忆写入自动去重合并与矛盾覆盖（`superseded`）、置信度/半衰期衰减治理及 Run 详情「记忆溯源」可视化面板 |
 | **BYOA Coding Agent 与 Git/PR 研发协同流（048）** | Agent 支持切换 BYOA 外部运行时（`claude_code` / `codex_cli` / `gemini_cli` / `openhands` / `custom_cli`），在受控隔离沙箱中运行并统一纳入配额、成本、状态机、WebSocket 日志与审计；项目支持绑定 Git 仓库（SSRF 校验 + Fernet 加密 PAT）与隔离 Worktree/分支，自动运行测试并采集 Unified Diff；Run 详情页内置彩色「代码 Diff」视图、审查结论与一键创建 GitHub / GitLab / Gitea PR/MR，并在 `graph` 编排下游 QA 审查节点自动透传上游 Diff 摘要 |
 | **安全硬化、LLM Guardrails、DSL 与运维打磨（049）** | `docker-compose.yml` 引入最小权限 `docker-socket-proxy`（`sandbox_ctrl` 内部隔离网）彻底消除 Worker 直挂 `/var/run/docker.sock` 提权面，并开放 Kata / Firecracker 微虚拟机运行时白名单；内置运行时 LLM Guardrails（出站手机号/身份证/API 密钥脱敏、外部网页反 Prompt Injection 隔离包裹、Shell 正则与 Python AST 工具参数级高危命令拦截）；工作流支持单份 YAML/JSON DSL 导入导出、`sub_group_id` 子组引用与画布单节点零成本 Dry-Run 试跑；提供 Kubernetes Helm Chart（含 HPA）、`AdminPage` 全面迁入 TanStack Query、轻量中/英 i18n 与移动端轻量化审批收件箱 `/approvals` |
+| **文档解析增强、全页国际化与 E2E 补齐（050）** | 升级零外部重依赖 Office/PDF 解析器（完整支持中文 PDF `ToUnicode CMap` 与 `.pptx` 幻灯片提取）；补齐 044–049 核心页面 Playwright E2E 与视觉回归基线；完成核心页面中/英双语 i18n 词条覆盖 |
+| **代码行级审查、并发分支冲突预警与富媒体预览（051）** | Run 详情「代码 Diff」面板支持逐行内联审查评论与一键汇总发回 Agent 二次修复（`apply-followup`）；同项目并发活跃工作分支自动检测重叠修改文件并预警；制品页内预览升级支持 HTML/SVG 零权限沙箱 iframe、离线 Mermaid SVG 图表、PDF 内嵌阅读与浏览器多步截图时间轴回放 |
+| **工作台反向 MCP、企微/钉钉双向与知识库源同步（052）** | 将工作台反向暴露为标准 Streamable HTTP JSON-RPC 2.0 MCP Server（`/api/v1/mcp`，8 个核心工作台工具，复用 API Key 作用域/配额/审计，前端提供一键复制客户端配置）；扩展企业微信（SHA-1 验签）与钉钉（HMAC-SHA256 验签）双向审批与 `@机器人` 建单，四平台统一支持 IM 线程内多轮追问/补充回复；全局知识库新增 URL 与已绑定 Git 仓库文档目录外部同步源（SSRF 防护、`content_hash` 增量更新与 Celery Beat 每小时定时扫描） |
+| **确定性图节点、批量跑数与周期巡检心跳（053）** | 有向图编排新增三类零 LLM 确定性节点（受 SSRF 护栏保护的 `http` 调用节点、支持模板/JSON 抽取/隔离 Docker 沙箱脚本的 `transform` 数据转换节点、复用 `needs_input` 与结构化决策路由的 `approval` 人工审批门禁节点）；新增批量任务运行器 `/settings/batches`（上传 `.csv`/`.xlsx`、模板预览、1–10 受控并发波次派发、配额熔断、失败重试、取消与防公式注入 CSV 导出）；定时调度新增「周期巡检心跳（Heartbeat）」模式（零成本探查阻塞需求/失败运行/超期审批/并发分支冲突，健康静默 `ok_silent` 零建单零消耗，异常自动建单派发并通知） |
+| **Prompt Caching、动态护栏、TOTP MFA 与数据保留治理（054）** | 自动为兼容模型长系统前缀注入提示词缓存断点（不兼容网关自动剥离降级），跨 OpenAI/Anthropic/DeepSeek/Gemini 精准核算 `cached_tokens` 折扣与节省费用并汇总至账单报表；升级动态安全护栏策略中心（按全局/部门/Agent 作用域配置关键词与防 ReDoS 正则，支持输入/输出防泄露/工具参数三方向分级告警/脱敏/拦截、实时试测与命中审计）；新增零外部依赖 RFC 6238 TOTP 两步验证（Fernet 加密密钥 + 8 个一次性备用恢复码）、可配置数据保留归档清理（试运行预览 + 每日定时裁剪，严守账单与合规审计链）及防公式注入审计/账单 CSV 一键导出 |
+| **Kubernetes 原生沙箱与生产 Helm 加固（055）** | 新增零 `docker.sock` 依赖的 Kubernetes 原生短命 Pod 沙箱执行器（`SBX_BACKEND=kubernetes`，强制 `runAsNonRoot`/`readOnlyRootFilesystem`/`automountServiceAccountToken=false`/`drop ALL` 与 `gVisor`/`Kata` `RuntimeClass` 白名单，支持 OOM/超时/取消精准分类与按托管标签定期回收孤儿 Pod/ConfigMap）；升级生产级 Helm Chart 至 `0.55.0`，补齐 `pre-install,pre-upgrade` 数据库迁移 Job、Worker 最小权限 RBAC、沙箱零信任 `NetworkPolicy`（严封私网与 `169.254.169.254` 云元数据）、`PodDisruptionBudget` 与 `ServiceMonitor` |
 | **ReAct 执行引擎** | 自研状态机 + 工具循环：LLM 推理 → 工具调用 → 结果回填 → 直到出最终答案；每步落库，可展开查看输入输出 |
 | **实时反馈** | WebSocket 推送状态流转、分步流式输出、评论讨论与成本累计；支持心跳保活与终态自动关闭 |
 | **人工介入** | Agent 需要补充信息或触发高风险工具门禁时进入 `needs_input`，用户回复或批准后继续执行 |
@@ -53,17 +59,18 @@
 | `/runs/:runId` | 运行详情 | 状态时间线（含 `waiting_approval` 待审批态）、分步日志、工作流共享黑板面板、成本、制品下载、取消/重试/回复/追问 |
 | `/settings` | 设置 | 低频配置的统一入口：通用（外观/账号/个人长期记忆管理/自助改密/系统）、通知渠道、定时调度、工具市场、邀请与准入、组织架构、安全与审计 |
 | `/settings/templates` | Agent 模板 | 内置（只读）+ 我的（可改）+ **团队共享**（可用不可改）；每张模板可「历史 / 共享」（版本列表 + 回滚 + 共享开关 + 导出 JSON），支持导入 JSON（023，已整合至 `/agents?tab=templates`） |
-| `/settings/schedules` | 定时调度 | cron 周期规则 + 目标（Agent/组）+ 建单模板；触发历史与错过记录（仅 member/admin） |
+| `/settings/schedules` | 定时调度 | cron 周期建单与长期岗周期巡检心跳（健康静默 / 异常建单派发），含触发历史与错过记录（004/053，仅 member/admin） |
+| `/settings/batches` | 批量任务 | 上传 CSV / Excel 表格按行并发派发 Agent 或组、实时进度追踪、失败重试与防公式注入 CSV 汇总导出（053，仅 member/admin） |
 | `/settings/marketplace` | 工具市场 | 外部 MCP 工具的发布列表与我的安装（003，仅 member/admin） |
-| `/settings/integrations` | 开放集成 | 开放 API Key、入站 Webhook 触发器、飞书/Slack 双向机器人与 OpenAI/A2A 服务发布及外部 A2A Agent 管理（044，仅 member/admin） |
+| `/settings/integrations` | 开放集成 | 开放 API Key、入站 Webhook 触发器、飞书/Slack/企业微信/钉钉双向机器人、工作台反向 MCP Server 接入卡片与 OpenAI/A2A 服务发布及外部 A2A Agent 管理（044/052，仅 member/admin） |
 | `/settings/evals` | 评测调优 | 回归评测数据集、确定性断言与 LLM 裁判批量实验、多模型/多提示词 A/B 对比矩阵（045，仅 member/admin） |
 | `/settings/skills` | 技能与扩展 | `SKILL.md` 渐进式技能包（含 `scripts/` 与 `references/`）管理与声明式 OpenAPI / Swagger 一键导工具（046，仅 member/admin） |
-| `/settings/knowledge` | 全局知识库 | 跨项目/团队级持久化分块知识库、PDF/Docx/MD/Excel 上传解析、切片预览、Hit Testing 召回测试与项目/Agent 挂载（047，仅 member/admin） |
+| `/settings/knowledge` | 全局知识库 | 跨项目/团队级持久化分块知识库、PDF/Docx/PPTX/MD/Excel 上传解析、外部 URL/Git 文档目录增量同步源、切片预览、Hit Testing 召回测试与项目/Agent 挂载（047/050/052，仅 member/admin） |
 | `/approvals` | 移动审批收件箱 | 移动端轻量化待审批 Run 收件箱，支持高危工具一键批准/拒绝与深链直达（049，仅 member/admin） |
 | `/settings/invite-requests` | 邀请与准入 | 成员提交邀请码申请并查看结果；admin 统一管理邀请码发放/吊销、部门名额统计与待审批队列（022/027） |
 | `/settings/notifications` | 通知渠道 | Webhook、飞书/企微/钉钉/Slack 卡片及邮件（SMTP）/ 短信（SMS）通道：事件订阅 / 启用停用 / 最近投递 / 发送测试 / 重置签名密钥（018/033/036） |
 | `/settings/organization` | 组织架构 | 部门树（负责人 + 治理模式 + 部门月预算）/ 跨部门派单审批队列 / 三档分派范围 / 人员归属（管理员与部门负责人自治，020/034/039） |
-| `/settings/admin` | 安全与审计 | 五大治理页签：操作审计日志 / 用户与配额（角色、停用踢下线、个人月配额覆盖、临时密码重置，035）/ 外部 MCP 管控 / 出站网络策略 / 多模型供应商（均仅 admin） |
+| `/settings/admin` | 安全与审计 | 七大治理页签：操作审计日志 / 用户与配额（角色、停用踢下线、个人月配额覆盖、临时密码重置，035）/ 外部 MCP 管控 / 出站网络策略 / 多模型供应商 / 动态安全护栏（054）/ 合规与数据保留导出（054）（均仅 admin） |
 
 > 2026-11-18 起导航收敛：顶栏横栏只放看板、仪表盘、Agent、Agent 组四个业务入口，
 > 模板/调度/工具市场/管理后台收进右上角「个人菜单」（头像下拉）里的设置分组。
@@ -588,6 +595,8 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
 | [047-rag-knowledge-base-and-memory-governance](specs/047-rag-knowledge-base-and-memory-governance/spec.md) | PostgreSQL 持久化分块与 `pgvector` HNSW 索引、跨项目/团队级全局知识库（文件上传/切片预览/Hit Testing/Reranker/挂载）及长期记忆冲突消解、衰减治理与 Run 记忆溯源 | ✅ 10/10 |
 | [048-byoa-coding-agent-and-git-pr-workflow](specs/048-byoa-coding-agent-and-git-pr-workflow/spec.md) | BYOA 外部 Coding Agent 运行时适配器（Claude Code / Codex / Gemini CLI / OpenHands / Custom CLI）、项目 Git 仓库绑定、隔离 Worktree、Code Diff 视图、QA 审查透传与一键提 PR/MR | ✅ 8/8 |
 | [049-security-hardening-guardrails-dsl-and-ops](specs/049-security-hardening-guardrails-dsl-and-ops/spec.md) | `docker-socket-proxy` 提权隔离、Kata/Firecracker 白名单、运行时 LLM Guardrails（脱敏/反注入/AST 参数护栏）、工作流 YAML/JSON DSL 与单节点 Dry-Run、Kubernetes Helm Chart、AdminPage TanStack Query 迁移、i18n 与移动审批收件箱 | ✅ 9/9 |
+| [050-doc-parser-i18n-e2e](specs/050-doc-parser-i18n-e2e/spec.md) | 质量闭环：企业办公文档解析增强（中文 PDF ToUnicode CMap、PPTX 幻灯片/表格/备注、加密与扫描件清晰提示）、044–049 常驻浏览器 E2E（扩展至 37 例）与视觉基线、全站壳层与核心页中/英双语一致性收口 | ✅ 15/15 |
+| [051-review-diff-conflict-and-preview](specs/051-review-diff-conflict-and-preview/spec.md) | 人机验收与交付体验深化：代码 Diff 行级内联批注与一键回喂 Agent 续修、同项目活跃分支文件冲突感知与预警、HTML/SVG 零权限隔离 iframe 预览、纯离线 Mermaid 渲染、PDF 页内预览与多截图回放时间轴 | ✅ 15/15 |
 
 分支约定：特性开发走 `feat/<name>`，每个 Phase 一次提交，完成后 fast-forward 合并回
 `master` 并删除特性分支。宪法见 [.specify/memory/constitution.md](.specify/memory/constitution.md)。
@@ -691,5 +700,5 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
 | [docs/llm-pricing.md](docs/llm-pricing.md) | LLM 单价表口径（成本核算与熔断的基准） |
 | [docs/load-test-2026-11-17.md](docs/load-test-2026-11-17.md) | 100/200 并发压测记录 |
 | [docs/code-audit-2026-11-17.md](docs/code-audit-2026-11-17.md) | 2026-11-17 全量代码审查报告（含修复进度） |
-| [specs/](specs/) | 001–043 四十三个特性的规格、任务清单与实测记录 |
+| [specs/](specs/) | 001–055 五十五个特性的规格、任务清单与实测记录 |
 | [.specify/memory/constitution.md](.specify/memory/constitution.md) | 项目宪法（SDD + TDD、质量门禁、安全边界） |

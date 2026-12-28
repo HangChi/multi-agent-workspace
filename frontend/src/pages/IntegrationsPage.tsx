@@ -11,22 +11,26 @@ import { dictKeys } from '../api/queryKeys'
 import { ApiKeysPanel } from '../components/integrations/ApiKeysPanel'
 import { ImBotsPanel } from '../components/integrations/ImBotsPanel'
 import { InboundWebhooksPanel } from '../components/integrations/InboundWebhooksPanel'
+import { McpServerPanel } from '../components/integrations/McpServerPanel'
 import { PublishedServicesPanel } from '../components/integrations/PublishedServicesPanel'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
 import { SegmentedControl } from '../components/ui/Segmented'
+import { useT } from '../i18n'
 
-type IntegrationTab = 'api-keys' | 'webhooks' | 'im-bots' | 'services'
-
-const TAB_OPTIONS: { value: IntegrationTab; label: string }[] = [
-  { value: 'api-keys', label: 'API Keys' },
-  { value: 'webhooks', label: '入站触发器' },
-  { value: 'im-bots', label: 'IM 双向机器人' },
-  { value: 'services', label: '服务发布与 A2A' },
-]
+type IntegrationTab = 'api-keys' | 'webhooks' | 'im-bots' | 'services' | 'mcp-server'
 
 export function IntegrationsPage() {
+  const t = useT()
   const [tab, setTab] = useState<IntegrationTab>('api-keys')
+
+  const tabOptions: { value: IntegrationTab; label: string }[] = [
+    { value: 'api-keys', label: 'API Keys' },
+    { value: 'webhooks', label: '入站触发器' },
+    { value: 'im-bots', label: 'IM 双向机器人' },
+    { value: 'services', label: '服务发布与 A2A' },
+    { value: 'mcp-server', label: t('integrations.tab.mcp') },
+  ]
 
   const { data: agentsData } = useQuery({
     queryKey: dictKeys.activeAgents,
@@ -51,15 +55,12 @@ export function IntegrationsPage() {
 
   return (
     <Page>
-      <PageHeader
-        title="开放生态与集成"
-        description="签发作用域 API Key、配置签名校验入站 Webhook、接入飞书/Slack 双向卡片审批，并将 Agent/组发布为 OpenAI / A2A 标准服务。"
-      />
+      <PageHeader title={t('page.integrations.title')} description={t('page.integrations.desc')} />
 
       <div className="mb-5">
         <SegmentedControl
           ariaLabel="开放集成模块切换"
-          options={TAB_OPTIONS}
+          options={tabOptions}
           value={tab}
           onChange={setTab}
         />
@@ -73,6 +74,7 @@ export function IntegrationsPage() {
       {tab === 'services' && (
         <PublishedServicesPanel agents={agents} groups={groups} projects={projects} />
       )}
+      {tab === 'mcp-server' && <McpServerPanel />}
     </Page>
   )
 }

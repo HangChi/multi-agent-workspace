@@ -8,6 +8,8 @@
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 
 import { useAuth } from '../../hooks/useAuth'
+import { useT } from '../../i18n'
+import { useLocaleStore } from '../../stores/localeStore'
 import { Icon } from '../ui/Icons'
 import { cn } from '../ui/cn'
 import {
@@ -24,17 +26,19 @@ export function SettingsLayout() {
   const { user } = useAuth()
   const role = user?.role
   const location = useLocation()
-  const groups = groupSettingsNav(role)
+  const t = useT()
+  const locale = useLocaleStore((s) => s.locale)
+  const groups = groupSettingsNav(role, locale)
   const flatItems = filterNav(SETTINGS_NAV, role)
   const current = activeSettingsItem(location.pathname)
-  const currentDesc = current ? navDescription(current, role) : undefined
+  const currentDesc = current ? navDescription(current, role, locale) : undefined
 
   return (
     <div className="flex flex-col gap-5 lg:flex-row lg:gap-8">
       <aside className="lg:w-56 lg:shrink-0">
         <div className="lg:sticky lg:top-[4.5rem]">
           {/* 桌面：按职能分组的竖向导航 */}
-          <nav aria-label="设置导航" className="hidden flex-col gap-4 lg:flex">
+          <nav aria-label={t('settings.navAria')} className="hidden flex-col gap-4 lg:flex">
             {groups.map((group) => (
               <div key={group.key}>
                 <p className="label-caps mb-1.5 px-2.5">{group.label}</p>
@@ -69,7 +73,7 @@ export function SettingsLayout() {
                             )}
                           />
                           <span className="min-w-0 truncate text-ui font-medium">
-                            {navLabel(item, role)}
+                            {navLabel(item, role, locale)}
                           </span>
                         </>
                       )}
@@ -83,7 +87,7 @@ export function SettingsLayout() {
           {/* 移动端：横向 chip 条，边缘渐隐提示可滑 */}
           <div className="relative lg:hidden">
             <nav
-              aria-label="设置导航（移动端）"
+              aria-label={t('settings.mobileNavAria')}
               className="scrollbar-none -mx-4 flex gap-1.5 overflow-x-auto px-4 py-1 sm:-mx-6 sm:px-6"
             >
               {flatItems.map((item) => (
@@ -101,7 +105,7 @@ export function SettingsLayout() {
                   }
                 >
                   <Icon name={item.icon} className="h-3.5 w-3.5" />
-                  {navShortLabel(item, role)}
+                  {navShortLabel(item, role, locale)}
                 </NavLink>
               ))}
             </nav>

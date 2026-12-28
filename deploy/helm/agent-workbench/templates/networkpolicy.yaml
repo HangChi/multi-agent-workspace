@@ -1,0 +1,66 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $sbxNs := default .Release.Namespace .Values.sandbox.namespace }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agent-workbench.fullname" . }}-sandbox-isolation
+  namespace: {{ $sbxNs }}
+  labels:
+    {{- include "agent-workbench.labels" . | nindent 4 }}
+    app.kubernetes.io/component: sandbox
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: agent-workbench-sandbox
+  policyTypes:
+    - Ingress
+    - Egress
+  # 沙箱 Pod 禁止一切入站连接
+  ingress: []
+  egress:
+    # 仅放行集群 DNS 解析
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- if .Values.networkPolicy.allowSandboxPublicEgress }}
+    # 允许公网出站，严格封禁全部私网 RFC1918 与云主机元数据服务（169.254.169.254）
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 169.254.169.254/32
+              - 127.0.0.0/8
+              - 100.64.0.0/10
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 80
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agent-workbench.fullname" . }}-api-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-workbench.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: api
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.api.port }}
+{{- end }}

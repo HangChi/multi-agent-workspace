@@ -26,6 +26,7 @@ from app.api.v1.agent_templates import router as agent_templates_router
 from app.api.v1.agents import router as agents_router
 from app.api.v1.api_keys import router as api_keys_router
 from app.api.v1.auth import router as auth_router
+from app.api.v1.batches import router as batches_router
 from app.api.v1.coding_workflow import router as coding_workflow_router
 from app.api.v1.departments import router as departments_router
 from app.api.v1.dependencies import router as dependencies_router
@@ -33,6 +34,7 @@ from app.api.v1.evals import router as evals_router
 from app.api.v1.external_observability import router as external_observability_router
 from app.api.v1.external_tool_grants import router as external_tool_grants_router
 from app.api.v1.external_tool_servers import router as external_tool_servers_router
+from app.api.v1.governance import router as governance_router
 from app.api.v1.groups import router as groups_router
 from app.api.v1.im_integrations import router as im_integrations_router
 from app.api.v1.inbound_webhooks import router as inbound_webhooks_router
@@ -56,6 +58,7 @@ from app.api.v1.skills import router as skills_router
 from app.api.v1.stats import router as stats_router
 from app.api.v1.tools import router as tools_router
 from app.api.v1.users import router as users_router
+from app.api.v1.workbench_mcp import router as workbench_mcp_router
 from app.api.v1.ws import router as ws_router
 from app.core import metrics
 from app.core.config import settings
@@ -127,6 +130,7 @@ def create_app() -> FastAPI:
     api_v1.include_router(requests_router)
     api_v1.include_router(dependencies_router)
     api_v1.include_router(schedules_router)
+    api_v1.include_router(batches_router)
     api_v1.include_router(runs_router)
     api_v1.include_router(memories_router)
     api_v1.include_router(stats_router)
@@ -140,6 +144,7 @@ def create_app() -> FastAPI:
     api_v1.include_router(invite_requests_router)
     api_v1.include_router(llm_providers_router)
     api_v1.include_router(admin_router)
+    api_v1.include_router(governance_router)
     api_v1.include_router(admin_egress_router)
     api_v1.include_router(admin_invite_codes_router)
     api_v1.include_router(admin_users_router)
@@ -152,6 +157,7 @@ def create_app() -> FastAPI:
     api_v1.include_router(openapi_tools_router)
     api_v1.include_router(knowledge_bases_router)
     api_v1.include_router(coding_workflow_router)
+    api_v1.include_router(workbench_mcp_router)
     app.include_router(api_v1)
     app.include_router(ws_router)
 

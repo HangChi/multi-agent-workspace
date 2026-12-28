@@ -30,6 +30,7 @@ import { Icon } from '../components/ui/Icons'
 import { Input } from '../components/ui/Field'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
+import { useT } from '../i18n'
 import { CardSkeleton } from '../components/ui/Skeleton'
 import { useToast } from '../components/ui/useToast'
 
@@ -45,6 +46,7 @@ const STATUS_META: Record<
 }
 
 export function MarketplacePage() {
+  const t = useT()
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
   const isViewer = user?.role === 'viewer'
@@ -102,8 +104,8 @@ export function MarketplacePage() {
   return (
     <Page>
       <PageHeader
-        title="工具市场"
-        description="浏览已审核、可安全安装的第三方 MCP 工具。"
+        title={t('page.marketplace.title')}
+        description={t('page.marketplace.desc')}
         icon={<Icon name="plug" />}
         actions={
           items.length > 0 && (

@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 GitProvider = Literal["github", "gitlab", "gitea", "generic"]
 ReviewDecision = Literal["approved", "changes_requested"]
+DiffLineSide = Literal["add", "del", "context"]
 
 
 class ByoaRuntimeInfo(BaseModel):
@@ -58,6 +59,79 @@ class ChangedFileStat(BaseModel):
     deletions: int = 0
 
 
+class DiffInlineComment(BaseModel):
+    id: str
+    file_path: str
+    line_number: int = Field(ge=1)
+    side: DiffLineSide = "context"
+    line_content: str = ""
+    body: str
+    resolved: bool = False
+    author_id: str | None = None
+    author_email: str | None = None
+    created_at: str
+
+
+class DiffInlineCommentCreate(BaseModel):
+    file_path: str = Field(min_length=1, max_length=300)
+    line_number: int = Field(ge=1, le=500_000)
+    side: DiffLineSide = "context"
+    line_content: str = Field(default="", max_length=500)
+    body: str = Field(min_length=1, max_length=2000)
+
+
+class DiffInlineCommentPatch(BaseModel):
+    resolved: bool
+
+
+class ApplyReviewFollowupIn(BaseModel):
+    extra_instruction: str = Field(default="", max_length=4000)
+
+
+class ApplyReviewFollowupOut(BaseModel):
+    run_id: str
+    status: str
+    turns: int
+    comment_count: int
+    prompt_preview: str
+
+
+class FileConflictPeer(BaseModel):
+    run_id: str
+    request_id: str | None = None
+    request_title: str = ""
+    head_branch: str = ""
+    review_status: str = "pending"
+    pr_status: str = "none"
+    pr_url: str | None = None
+    overlapping_files: list[str] = Field(default_factory=list)
+    updated_at: datetime
+
+
+class RunCodeConflictReport(BaseModel):
+    run_id: str
+    project_id: str | None = None
+    has_conflicts: bool = False
+    total_overlapping_files: int = 0
+    peers: list[FileConflictPeer] = Field(default_factory=list)
+
+
+class ProjectCodeConflictPair(BaseModel):
+    run_a_id: str
+    run_a_branch: str = ""
+    run_a_title: str = ""
+    run_b_id: str
+    run_b_branch: str = ""
+    run_b_title: str = ""
+    overlapping_files: list[str] = Field(default_factory=list)
+
+
+class ProjectCodeConflictsOut(BaseModel):
+    project_id: str
+    active_branch_count: int = 0
+    pairs: list[ProjectCodeConflictPair] = Field(default_factory=list)
+
+
 class RunCodeChangeOut(BaseModel):
     model_config = {"from_attributes": True}
 
@@ -82,6 +156,7 @@ class RunCodeChangeOut(BaseModel):
     pr_status: str = "none"
     review_status: str = "pending"
     review_comment: str | None = None
+    inline_comments_json: list[DiffInlineComment] = Field(default_factory=list)
     reviewed_by: str | None = None
     reviewed_at: datetime | None = None
     created_at: datetime

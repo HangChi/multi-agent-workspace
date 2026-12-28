@@ -1408,6 +1408,99 @@ async def _execute(
                 run.id,
                 f"Supervisor 模式启动：主控「{agent.name}」，可委派 {len(supervisor_specialists)} 名专家",
             )
+        elif (
+            run.strategy == "graph"
+            and run.parent_run_id is not None
+            and run.graph_node_id is not None
+        ):
+            # 053：零 LLM 确定性图节点（http / transform / approval）执行分流
+            from app.orchestrator.deterministic_nodes import (
+                _try_parse_json,
+                run_deterministic_graph_node,
+            )
+            from app.schemas.workflow_graph import WorkflowGraphSpec
+
+            parent_run = await db.get(Run, run.parent_run_id)
+            raw_gs = (
+                parent_run.result.get("graph_spec")
+                if parent_run is not None and isinstance(parent_run.result, dict)
+                else None
+            )
+            if not isinstance(raw_gs, dict):
+                transition(run, RunStatus.RUNNING)
+                await _fail_run(
+                    db, run, "缺少图拓扑定义，无法执行确定性节点", settle=False
+                )
+                await advance_graph(db, run, enqueue_fn=_enqueue)
+                return
+            gs = WorkflowGraphSpec.model_validate(raw_gs)
+            node_spec = next((n for n in gs.nodes if n.id == run.graph_node_id), None)
+            if node_spec is None:
+                transition(run, RunStatus.RUNNING)
+                await _fail_run(db, run, "图节点定义不存在", settle=False)
+                await advance_graph(db, run, enqueue_fn=_enqueue)
+                return
+            try:
+                upstream_ctx, _ = await build_graph_upstream_context(db, run)
+                upstream_text = upstream_ctx or ""
+                upstream_json: Any = _try_parse_json(upstream_text)
+                if upstream_json is None:
+                    # 尝试取最近已完成直接前驱的 structured_output
+                    pred_ids = {
+                        e.source for e in gs.edges if e.target == run.graph_node_id
+                    }
+                    if pred_ids:
+                        pred_run = (
+                            (
+                                await db.execute(
+                                    select(Run)
+                                    .where(
+                                        Run.parent_run_id == run.parent_run_id,
+                                        Run.graph_node_id.in_(pred_ids),
+                                        Run.status == "completed",
+                                    )
+                                    .order_by(Run.sequence.desc())
+                                    .limit(1)
+                                )
+                            )
+                            .scalars()
+                            .first()
+                        )
+                        if pred_run is not None and isinstance(pred_run.result, dict):
+                            upstream_json = pred_run.result.get("structured_output")
+                            if not upstream_text:
+                                upstream_text = str(pred_run.result.get("answer") or "")
+                await run_deterministic_graph_node(
+                    db,
+                    run=run,
+                    request=request,
+                    node_spec=node_spec,
+                    upstream_text=upstream_text,
+                    upstream_json=upstream_json,
+                    last_seq=last_seq_hint,
+                )
+            except Exception as exc:
+                logger.exception(
+                    "deterministic_node_failed",
+                    run_id=_run_id_for_log(run),
+                    node_id=node_spec.id,
+                )
+                await _fail_run(db, run, str(exc), settle=False)
+            finally:
+                try:
+                    await advance_graph(db, run, enqueue_fn=_enqueue)
+                except Exception:
+                    logger.exception(
+                        "graph_advance_failed", run_id=_run_id_for_log(run)
+                    )
+                try:
+                    if await settle_request_status(db, run.request_id):
+                        await db.commit()
+                except Exception:
+                    logger.exception(
+                        "request_settle_failed", run_id=_run_id_for_log(run)
+                    )
+            return
         elif run.strategy in ("pipeline", "map_reduce", "graph"):
             logger.warning(
                 "orchestrated_parent_should_not_be_queued",
@@ -1712,6 +1805,36 @@ async def _execute(
         on_external_started=publish_external_started,
         **runner_extra,
     )
+
+    # 054：加载对当前部门/Agent 生效的管理员动态 Guardrails 策略与命中事件审计回调
+    if has_real_db:
+        try:
+            from app.models.user import User as _UserModel
+            from app.services import guardrail_policy_service
+
+            owner_row = await db.get(_UserModel, run.owner_id)
+            owner_dept_id = (
+                getattr(owner_row, "department_id", None) if owner_row else None
+            )
+            runner.dynamic_guardrail_policies = (
+                await guardrail_policy_service.load_applicable_policies(
+                    db,
+                    department_id=owner_dept_id,
+                    agent_id=agent.id if agent is not None else None,
+                )
+            )
+
+            async def _record_guardrail_hits(hits: list[Any]) -> None:
+                await guardrail_policy_service.record_guardrail_events(
+                    db,
+                    run_id=run.id,
+                    user_id=run.owner_id,
+                    hits=hits,
+                )
+
+            runner.on_guardrail_hits = _record_guardrail_hits
+        except Exception as exc:  # noqa: BLE001 - 策略加载异常不阻断正常执行
+            logger.warning("load_dynamic_guardrails_failed: %s", exc)
 
     async def authorize_tool(name: str) -> bool:
         return await _authorize_tool_now(
@@ -2135,6 +2258,14 @@ async def _execute(
             await db.commit()
         # P2：项目内主运行完成后自动沉淀情景记忆（不阻塞主流程）
         if final_status == "completed" and run.parent_run_id is None:
+            # 053：若来源于周期巡检心跳且 Agent 明确标注 HEARTBEAT_OK，则标记无异常静默态
+            if (
+                getattr(request, "source_schedule_id", None)
+                and isinstance(run.result, dict)
+                and "HEARTBEAT_OK" in str(run.result.get("answer") or "")
+            ):
+                run.result = {**run.result, "heartbeat_status": "ok_silent"}
+                await db.commit()
             saved_mem = await memory_service.record_episodic_memory_for_run(
                 db, run=run, request=request
             )
@@ -2199,6 +2330,21 @@ async def _execute(
                 await db.commit()
         except Exception:
             logger.exception("request_settle_failed", run_id=_run_id_for_log(run))
+        # 053：批量任务行项终态联动（仅主 Run 终态时同步产出并补位派发下一批）
+        if run.parent_run_id is None and run.status in {
+            "completed",
+            "failed",
+            "cancelled",
+            "timeout",
+        }:
+            try:
+                from app.services.batch_runner_service import on_batch_run_terminal
+
+                await on_batch_run_terminal(db, run.id)
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "batch_run_terminal_hook_failed", run_id=_run_id_for_log(run)
+                )
         await _maybe_export_otel(db, run)
 
 

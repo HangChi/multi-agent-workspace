@@ -98,7 +98,21 @@ export interface InboundWebhookCreatePayload {
   enabled?: boolean
 }
 
-export type ImPlatform = 'feishu' | 'slack'
+export type ImPlatform = 'feishu' | 'slack' | 'wecom' | 'dingtalk'
+
+export interface WorkbenchMcpToolInfo {
+  name: string
+  description: string
+  required_scope: string
+  write: boolean
+}
+
+export interface WorkbenchMcpManifest {
+  protocol_version: string
+  endpoint_url: string
+  tools: WorkbenchMcpToolInfo[]
+  client_config: Record<string, unknown>
+}
 
 export interface ImBotIntegrationItem {
   id: string
@@ -358,4 +372,9 @@ export async function discoverExternalA2AAgent(id: string): Promise<ExternalA2AA
 
 export async function deleteExternalA2AAgent(id: string): Promise<void> {
   await apiClient.delete(`/external-a2a-agents/${id}`)
+}
+
+export async function fetchWorkbenchMcpManifest(): Promise<WorkbenchMcpManifest> {
+  const { data } = await apiClient.get<WorkbenchMcpManifest>('/mcp/manifest')
+  return data
 }

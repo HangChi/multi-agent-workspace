@@ -19,6 +19,8 @@ ConditionKind = Literal[
     "otherwise",
 ]
 
+GraphNodeType = Literal["agent", "http", "transform", "approval"]
+
 
 class GraphEdgeCondition(BaseModel):
     """有向边触发条件。"""
@@ -28,10 +30,11 @@ class GraphEdgeCondition(BaseModel):
 
 
 class GraphNodeSpec(BaseModel):
-    """图编排逻辑节点（映射到一个活跃单 Agent）。"""
+    """图编排逻辑节点（053：支持 agent 及零 LLM 确定性节点 http / transform / approval）。"""
 
     id: str = Field(min_length=1, max_length=64)
-    agent_id: str = Field(min_length=1, max_length=64)
+    node_type: GraphNodeType = "agent"
+    agent_id: str | None = Field(default=None, max_length=64)
     label: str | None = Field(default=None, max_length=100)
     join_mode: Literal["any", "all"] = "any"
     # P1：当 join_mode="all" 时可显式指定必须到齐的前驱子集（排除条件分支或循环回边，防止死锁）
@@ -41,6 +44,8 @@ class GraphNodeSpec(BaseModel):
     prompt_appendix: str | None = Field(default=None, max_length=2000)
     # 049：可选子工作流组引用（填写后该节点以子工作流 AgentGroup 身份委派执行）
     sub_group_id: str | None = Field(default=None, max_length=64)
+    # 053：确定性节点专属配置（http / transform / approval）
+    node_config: dict[str, Any] | None = None
 
     @field_validator("id")
     @classmethod

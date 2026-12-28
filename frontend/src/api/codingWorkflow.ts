@@ -4,6 +4,64 @@ import { apiClient } from './client'
 
 export type GitProvider = 'github' | 'gitlab' | 'gitea' | 'generic'
 export type CodeReviewDecision = 'approved' | 'changes_requested'
+export type DiffLineSide = 'add' | 'del' | 'context'
+
+export interface DiffInlineComment {
+  id: string
+  file_path: string
+  line_number: number
+  side: DiffLineSide
+  line_content: string
+  body: string
+  resolved: boolean
+  author_id?: string | null
+  author_email?: string | null
+  created_at: string
+}
+
+export interface FileConflictPeer {
+  run_id: string
+  request_id?: string | null
+  request_title: string
+  head_branch: string
+  review_status: string
+  pr_status: string
+  pr_url?: string | null
+  overlapping_files: string[]
+  updated_at: string
+}
+
+export interface RunCodeConflictReport {
+  run_id: string
+  project_id?: string | null
+  has_conflicts: boolean
+  total_overlapping_files: number
+  peers: FileConflictPeer[]
+}
+
+export interface ProjectCodeConflictPair {
+  run_a_id: string
+  run_a_branch: string
+  run_a_title: string
+  run_b_id: string
+  run_b_branch: string
+  run_b_title: string
+  overlapping_files: string[]
+}
+
+export interface ProjectCodeConflictsOut {
+  project_id: string
+  active_branch_count: number
+  pairs: ProjectCodeConflictPair[]
+}
+
+export interface ApplyReviewFollowupOut {
+  run_id: string
+  status: string
+  turns: number
+  comment_count: number
+  prompt_preview: string
+}
 
 export interface ByoaRuntimeInfo {
   id: string
@@ -68,6 +126,7 @@ export interface RunCodeChange {
   pr_status: 'none' | 'draft' | 'open' | 'merged' | 'closed' | string
   review_status: 'pending' | 'approved' | 'changes_requested' | string
   review_comment: string | null
+  inline_comments_json?: DiffInlineComment[]
   reviewed_by: string | null
   reviewed_at: string | null
   created_at: string
@@ -114,5 +173,66 @@ export async function reviewRunCodeDiff(
   payload: { decision: CodeReviewDecision; comment?: string }
 ): Promise<RunCodeChange> {
   const { data } = await apiClient.post<RunCodeChange>(`/runs/${runId}/code-diff/review`, payload)
+  return data
+}
+
+export async function addRunDiffComment(
+  runId: string,
+  payload: {
+    file_path: string
+    line_number: number
+    side: DiffLineSide
+    line_content?: string
+    body: string
+  }
+): Promise<RunCodeChange> {
+  const { data } = await apiClient.post<RunCodeChange>(`/runs/${runId}/code-diff/comments`, payload)
+  return data
+}
+
+export async function patchRunDiffComment(
+  runId: string,
+  commentId: string,
+  resolved: boolean
+): Promise<RunCodeChange> {
+  const { data } = await apiClient.patch<RunCodeChange>(
+    `/runs/${runId}/code-diff/comments/${commentId}`,
+    { resolved }
+  )
+  return data
+}
+
+export async function deleteRunDiffComment(
+  runId: string,
+  commentId: string
+): Promise<RunCodeChange> {
+  const { data } = await apiClient.delete<RunCodeChange>(
+    `/runs/${runId}/code-diff/comments/${commentId}`
+  )
+  return data
+}
+
+export async function applyDiffReviewFollowup(
+  runId: string,
+  extraInstruction = ''
+): Promise<ApplyReviewFollowupOut> {
+  const { data } = await apiClient.post<ApplyReviewFollowupOut>(
+    `/runs/${runId}/code-diff/apply-followup`,
+    { extra_instruction: extraInstruction }
+  )
+  return data
+}
+
+export async function fetchRunCodeConflicts(runId: string): Promise<RunCodeConflictReport> {
+  const { data } = await apiClient.get<RunCodeConflictReport>(`/runs/${runId}/code-diff/conflicts`)
+  return data
+}
+
+export async function fetchProjectCodeConflicts(
+  projectId: string
+): Promise<ProjectCodeConflictsOut> {
+  const { data } = await apiClient.get<ProjectCodeConflictsOut>(
+    `/projects/${projectId}/code-conflicts`
+  )
   return data
 }

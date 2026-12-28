@@ -4,6 +4,7 @@ from app.models.agent import Agent
 from app.models.agent_template import AgentTemplate, AgentTemplateVersion
 from app.models.artifact import Artifact
 from app.models.audit_log import AuditLog
+from app.models.batch_job import BatchJob, BatchJobItem
 from app.models.coding_workflow import ProjectGitRepo, RunCodeChange
 from app.models.department import Department, DepartmentDispatchApproval
 from app.models.egress import EgressAccess, EgressRule
@@ -26,6 +27,11 @@ from app.models.external_tool import (
     ToolInstallation,
 )
 from app.models.external_validation import ServerValidation
+from app.models.governance import (
+    DataRetentionPolicy,
+    GuardrailEvent,
+    GuardrailPolicy,
+)
 from app.models.group import AgentGroup
 from app.models.group_member import GroupMember
 from app.models.invite_code import InviteCode
@@ -35,6 +41,7 @@ from app.models.knowledge_base import (
     KnowledgeBaseMount,
     KnowledgeChunk,
     KnowledgeDocument,
+    KnowledgeSyncSource,
     RunMemoryHit,
 )
 from app.models.llm_provider import LlmProvider
@@ -45,6 +52,7 @@ from app.models.open_ecosystem import (
     ApiKey,
     ExternalA2AAgent,
     ImBotIntegration,
+    ImThreadBinding,
     InboundWebhook,
     InboundWebhookLog,
     PublishedEndpoint,
@@ -74,6 +82,9 @@ __all__ = [
     "ApiKey",
     "Artifact",
     "AuditLog",
+    "BatchJob",
+    "BatchJobItem",
+    "DataRetentionPolicy",
     "Department",
     "DepartmentDispatchApproval",
     "EgressAccess",
@@ -89,7 +100,10 @@ __all__ = [
     "ExternalToolServer",
     "ExternalToolVersion",
     "GroupMember",
+    "GuardrailEvent",
+    "GuardrailPolicy",
     "ImBotIntegration",
+    "ImThreadBinding",
     "InboundWebhook",
     "InboundWebhookLog",
     "InviteCode",
@@ -98,6 +112,7 @@ __all__ = [
     "KnowledgeBaseMount",
     "KnowledgeChunk",
     "KnowledgeDocument",
+    "KnowledgeSyncSource",
     "LlmProvider",
     "MarketplaceListing",
     "MemoryEntry",

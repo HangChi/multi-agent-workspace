@@ -28,7 +28,9 @@ from app.models.schedule import Schedule, ScheduleTrigger
 from app.models.user import User
 from app.orchestrator.request_state_machine import OPEN_STATUSES
 from app.schemas.schedule import (
+    HeartbeatConfig,
     ScheduleCreate,
+    ScheduleMode,
     ScheduleOut,
     ScheduleTargetOut,
     ScheduleTargetType,
@@ -36,7 +38,7 @@ from app.schemas.schedule import (
     ScheduleUpdate,
     TargetStatus,
 )
-from app.services import assignment_service
+from app.services import assignment_service, heartbeat_service, notification_service
 from app.services.dependency_service import DependencyBlockedError
 from app.services.quota_service import assert_user_quota
 from app.services.schedule_cron import (
@@ -330,6 +332,12 @@ def _to_out_fast(
             status=status,
         ),
         enabled=schedule.enabled,
+        mode=ScheduleMode(getattr(schedule, "mode", None) or "dispatch"),
+        heartbeat_config=(
+            HeartbeatConfig.model_validate(schedule.heartbeat_config)
+            if isinstance(getattr(schedule, "heartbeat_config", None), dict)
+            else None
+        ),
         next_run_at=schedule.next_run_at,
         last_run_at=schedule.last_run_at,
         last_result=schedule.last_result,
@@ -369,6 +377,12 @@ async def create_schedule(
         target_type=payload.target.type.value,
         target_id=payload.target.id,
         target_strategy=payload.target.strategy,
+        mode=payload.mode.value,
+        heartbeat_config=(
+            payload.heartbeat_config.model_dump()
+            if payload.heartbeat_config is not None
+            else None
+        ),
         enabled=payload.enabled,
         # 停用态不留 next_run_at：CHECK 约束允许，但留着一个"未来的时间"
         # 会让列表页显示"下次触发：明天 9 点"，而实际不会触发。
@@ -452,6 +466,15 @@ async def update_schedule(
                 schedule.auto_disabled_reason = None
             else:
                 time_semantics_changed = True
+
+    if "mode" in changes and payload.mode is not None:
+        schedule.mode = payload.mode.value
+    if "heartbeat_config" in changes:
+        schedule.heartbeat_config = (
+            payload.heartbeat_config.model_dump()
+            if payload.heartbeat_config is not None
+            else None
+        )
 
     # 重算：从现在算，**绝不从旧的 next_run_at 继续**。
     # 后者会让一个停了很久的规则在启用瞬间补跑一次。
@@ -787,6 +810,64 @@ async def fire_schedule(
     if unavailable is not None:
         return await _record_failure(db, schedule, planned, reason=unavailable, now=now)
 
+    # 第 5.5 步（053）：巡检心跳模式先跑零成本探针，健康且静默时零建单零模型消耗
+    description_override: str | None = None
+    project_id_override: str | None = None
+    heartbeat_alert_summary: str | None = None
+    if getattr(schedule, "mode", "dispatch") == "heartbeat":
+        hb_cfg = (
+            schedule.heartbeat_config
+            if isinstance(schedule.heartbeat_config, dict)
+            else {}
+        )
+        try:
+            report = await heartbeat_service.collect_heartbeat_report(
+                db,
+                owner_id=schedule.owner_id,
+                config=hb_cfg,
+                now=now,
+            )
+        except AppError as exc:
+            return await _record_failure(
+                db, schedule, planned, reason=exc.message, now=now
+            )
+
+        quiet = bool(hb_cfg.get("quiet_if_healthy", True))
+        always_invoke = bool(hb_cfg.get("always_invoke_agent", False))
+        if heartbeat_service.should_stay_silent(
+            report,
+            quiet_if_healthy=quiet,
+            always_invoke_agent=always_invoke,
+        ):
+            trigger = await _finish_trigger(
+                db,
+                schedule,
+                planned,
+                result="ok_silent",
+                reason="巡检正常，无异常项，静默结束",
+                fired_at=now,
+                next_run=next_after(cron, planned),
+            )
+            schedule.consecutive_failures = 0
+            schedule.auto_disabled_reason = None
+            await db.commit()
+            logger.info("schedule_heartbeat_silent", schedule_id=schedule.id)
+            return trigger
+
+        alert_md = heartbeat_service.format_heartbeat_alert_markdown(
+            report,
+            custom_checklist=hb_cfg.get("custom_checklist"),
+        )
+        base_desc = (schedule.template_description or "").strip()
+        description_override = (
+            f"{base_desc}\n\n{alert_md}".strip() if base_desc else alert_md
+        )
+        project_id_override = str(hb_cfg.get("project_id") or "").strip() or None
+        if bool(hb_cfg.get("notify_on_alert", True)) and report.has_anomalies:
+            heartbeat_alert_summary = (
+                f"巡检发现 {len(report.findings)} 项异常（{report.project_name}）"
+            )
+
     # 第 6 步：配额（交给 assign 内部判定，这里提前判是为了记成"配额原因"
     # 而不是笼统的失败；且配额失败不该计入自动停用阈值）
     try:
@@ -808,7 +889,15 @@ async def fire_schedule(
         return trigger
 
     # 第 7 步：建单 + 分配
-    return await _fire_and_assign(db, schedule, planned, now=now)
+    return await _fire_and_assign(
+        db,
+        schedule,
+        planned,
+        now=now,
+        description_override=description_override,
+        project_id_override=project_id_override,
+        heartbeat_alert_summary=heartbeat_alert_summary,
+    )
 
 
 async def _fire_and_assign(
@@ -817,6 +906,9 @@ async def _fire_and_assign(
     planned: datetime,
     *,
     now: datetime,
+    description_override: str | None = None,
+    project_id_override: str | None = None,
+    heartbeat_alert_summary: str | None = None,
 ) -> ScheduleTrigger:
     """建单并交给既有分配逻辑。
 
@@ -829,8 +921,13 @@ async def _fire_and_assign(
     """
     request = Request(
         owner_id=schedule.owner_id,
+        project_id=project_id_override,
         title=schedule.template_title,
-        description=schedule.template_description,
+        description=(
+            description_override
+            if description_override is not None
+            else schedule.template_description
+        ),
         expected_output=schedule.template_expected_output,
         priority=schedule.template_priority,
         status="created",
@@ -914,6 +1011,19 @@ async def _fire_and_assign(
     # 成功即清空连续失败计数：规则能跑通说明之前的问题已消失
     schedule.consecutive_failures = 0
     schedule.auto_disabled_reason = None
+    if heartbeat_alert_summary:
+        await notification_service.create_notification(
+            db,
+            user_id=schedule.owner_id,
+            type_="run_completed",
+            title=heartbeat_alert_summary,
+            request_id=request.id,
+            payload={
+                "kind": "heartbeat_alert",
+                "schedule_id": schedule.id,
+                "run_id": parent_run_id,
+            },
+        )
     await db.commit()
     await assignment_service.dispatch_assigned(runs, strategy=strategy)
     logger.info(
@@ -1146,5 +1256,6 @@ async def list_triggers(
         "missed": int(distribution.get("missed", 0)),
         "skipped_busy": int(distribution.get("skipped_busy", 0)),
         "failed": int(distribution.get("failed", 0)),
+        "ok_silent": int(distribution.get("ok_silent", 0)),
     }
     return list(rows), total, counts

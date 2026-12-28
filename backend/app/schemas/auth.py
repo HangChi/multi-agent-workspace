@@ -63,10 +63,11 @@ class SsoCallbackRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    """登录请求。"""
+    """登录请求（054：支持可选 TOTP 动态口令或一次性备用恢复码）。"""
 
     email: EmailStr
     password: str
+    totp_code: str | None = Field(default=None, max_length=32)
 
 
 class RefreshRequest(BaseModel):
@@ -89,6 +90,7 @@ class UserOut(BaseModel):
     email: EmailStr
     role: str
     status: str
+    mfa_enabled: bool = False
 
     model_config = {"from_attributes": True}
 

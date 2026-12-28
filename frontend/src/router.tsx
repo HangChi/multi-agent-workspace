@@ -43,6 +43,9 @@ const GroupPage = lazy(() => import('./pages/GroupPage').then((m) => ({ default:
 const SchedulesPage = lazy(() =>
   import('./pages/SchedulesPage').then((m) => ({ default: m.SchedulesPage }))
 )
+const BatchRunnerPage = lazy(() =>
+  import('./pages/BatchRunnerPage').then((m) => ({ default: m.BatchRunnerPage }))
+)
 const MarketplacePage = lazy(() =>
   import('./pages/MarketplacePage').then((m) => ({ default: m.MarketplacePage }))
 )
@@ -135,6 +138,7 @@ const ROUTE_TITLES: [RegExp, string][] = [
   [/^\/projects$/, '项目管理'],
   [/^\/settings\/general$/, '通用设置'],
   [/^\/settings\/schedules$/, '定时调度'],
+  [/^\/settings\/batches$/, '批量任务'],
   [/^\/settings\/notifications$/, '通知渠道'],
   [/^\/settings\/marketplace$/, '工具市场'],
   [/^\/settings\/integrations$/, '开放集成'],
@@ -290,6 +294,14 @@ export function AppRouter() {
             {/* Agent 模板已并入「Agent 管理 → 模板库」，旧设置路径平滑跳转 */}
             <Route path="templates" element={<Navigate to="/agents?tab=templates" replace />} />
             <Route path="schedules" element={<Suspended element={<SchedulesPage />} />} />
+            <Route
+              path="batches"
+              element={
+                <RequireMember>
+                  <Suspended element={<BatchRunnerPage />} />
+                </RequireMember>
+              }
+            />
             <Route path="marketplace" element={<Suspended element={<MarketplacePage />} />} />
             <Route
               path="integrations"

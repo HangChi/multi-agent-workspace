@@ -66,6 +66,10 @@ ERROR_MESSAGES: dict[str, str] = {
     "knowledge_mount": "知识库挂载记录不存在",
     "git_repo": "项目 Git 仓库配置不存在",
     "code_change": "代码变更记录不存在",
+    "diff_comment": "代码行级批注不存在",
+    "sync_source": "知识库同步源不存在",
+    "batch_job": "批量任务不存在",
+    "guardrail_policy": "安全护栏策略不存在",
 }
 
 #: 「前置」这类带修饰的 404——与主实体文案刻意区分。

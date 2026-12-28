@@ -154,7 +154,15 @@ def prune_schedule_history_task() -> int:
 
 @celery_app.task(name="app.tasks.maintenance.reap_orphan_sandbox_resources")
 def reap_orphan_sandbox_resources_task() -> dict[str, int]:
-    """周期回收 Worker 崩溃遗留的沙箱容器、僵尸 IPAM 锁、网络与卷。"""
+    """周期回收 Worker 崩溃遗留的沙箱容器/Pod、僵尸 IPAM 锁、网络与卷（055 支持 K8s 后端）。"""
+    if settings.sbx_backend.strip().lower() == "kubernetes":
+        from app.executors.k8s_sandbox_client import reap_orphan_k8s_sandbox_resources
+
+        summary = reap_orphan_k8s_sandbox_resources()
+        if any(summary.values()):
+            logger.info("reap_orphan_k8s_sandbox_resources_done", **summary)
+        return summary
+
     from app.executors.sandbox_client import reap_orphan_sandbox_resources
 
     summary = reap_orphan_sandbox_resources()
@@ -175,4 +183,30 @@ def probe_llm_providers_task() -> dict[str, int]:
     summary = asyncio.run(_run())
     if summary.get("unhealthy"):
         logger.warning("probe_llm_providers_unhealthy", **summary)
+    return summary
+
+
+@celery_app.task(name="app.tasks.maintenance.run_data_retention_cleanup")
+def run_data_retention_cleanup_task() -> dict[str, int]:
+    """054：每日按平台数据保留策略自动清理超期步骤载荷与制品（仅 auto_cleanup_enabled=True 时生效）。"""
+    from app.services.retention_service import (
+        get_retention_policy,
+        run_retention_cleanup,
+    )
+
+    async def _run() -> dict[str, int]:
+        async with SessionLocal() as db:
+            policy = await get_retention_policy(db)
+            if not policy.auto_cleanup_enabled:
+                return {"skipped": 1}
+            res = await run_retention_cleanup(db, admin=None, dry_run=False)
+            return {
+                "pruned_steps": res.pruned_steps,
+                "pruned_artifacts": res.pruned_artifacts,
+                "pruned_audit_logs": res.pruned_audit_logs,
+            }
+
+    summary = asyncio.run(_run())
+    if not summary.get("skipped"):
+        logger.info("data_retention_cleanup_done", **summary)
     return summary

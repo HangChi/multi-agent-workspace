@@ -14,7 +14,13 @@ import { useEffect, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { extractError } from '../api/client'
-import { createProject, deleteProject, fetchProjects, updateProject } from '../api/endpoints'
+import {
+  createProject,
+  deleteProject,
+  fetchProjectCodeConflicts,
+  fetchProjects,
+  updateProject,
+} from '../api/endpoints'
 import type { Project } from '../api/endpoints'
 import { MemberSection } from '../components/project/MemberSection'
 import { ProjectContextDialog } from '../components/project/ProjectContextDialog'
@@ -28,6 +34,7 @@ import { Icon } from '../components/ui/Icons'
 import { Input } from '../components/ui/Field'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
+import { useT } from '../i18n'
 import { Pagination } from '../components/ui/Pagination'
 import { CardSkeleton } from '../components/ui/Skeleton'
 import { useConfirm } from '../components/ui/useConfirm'
@@ -35,7 +42,41 @@ import { useToast } from '../components/ui/useToast'
 import { useAuth } from '../hooks/useAuth'
 import { hasFinePointer } from '../utils/platform'
 
+function ProjectConflictNotice({ projectId }: { projectId: string }) {
+  const t = useT()
+  const { data } = useQuery({
+    queryKey: ['projects', projectId, 'code-conflicts'],
+    queryFn: () => fetchProjectCodeConflicts(projectId),
+    staleTime: 60_000,
+    retry: false,
+  })
+  if (!data || data.pairs.length === 0) return null
+  const uniqueFiles = Array.from(new Set(data.pairs.flatMap((p) => p.overlapping_files)))
+  return (
+    <div
+      className="mt-1.5 flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-50/70 px-2.5 py-1.5 text-xs text-amber-900 dark:bg-amber-500/10 dark:text-amber-200"
+      data-testid={`project-conflict-banner-${projectId}`}
+    >
+      <Badge tone="amber" dot>
+        {t('diff.conflictBanner')}
+      </Badge>
+      <span>
+        {data.active_branch_count} 个活跃分支间存在 {data.pairs.length} 组文件冲突（涉及{' '}
+        {uniqueFiles.length} 个文件：{uniqueFiles.slice(0, 3).join(', ')}
+        {uniqueFiles.length > 3 ? '…' : ''}）
+      </span>
+      <a
+        href={`/runs/${data.pairs[0].run_a_id}`}
+        className="font-medium text-accent hover:underline"
+      >
+        查看冲突 Run →
+      </a>
+    </div>
+  )
+}
+
 export function ProjectsPage() {
+  const t = useT()
   const qc = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
@@ -139,9 +180,9 @@ export function ProjectsPage() {
   return (
     <Page>
       <PageHeader
-        eyebrow="工作台"
-        title="项目管理"
-        description="项目是需求的业务容器：建项目、给需求归类、按项目筛选看板。"
+        eyebrow={t('brand.eyebrow')}
+        title={t('page.projects.title')}
+        description={t('page.projects.desc')}
         icon={<Icon name="layers" />}
         actions={
           !isViewer ? (
@@ -298,6 +339,9 @@ export function ProjectsPage() {
                       <p className="mt-0.5 truncate text-ui text-ink-muted">
                         {project.description}
                       </p>
+                    )}
+                    {project.status === 'active' && (
+                      <ProjectConflictNotice projectId={project.id} />
                     )}
                   </div>
                   <span className="shrink-0 text-ui tabular-nums text-ink-muted">

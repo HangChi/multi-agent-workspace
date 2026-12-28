@@ -73,6 +73,21 @@ celery_app.conf.beat_schedule = {
         "task": "app.tasks.index_knowledge.sweep_expired_memories",
         "schedule": crontab(minute=15),
     },
+    # 052：知识库外部文档源增量定时同步（每小时扫描到期同步源）
+    "scan-due-kb-sync-sources": {
+        "task": "app.tasks.index_knowledge.scan_due_kb_sync_sources",
+        "schedule": crontab(minute=35),
+    },
+    # 053：批量任务运行器兜底推进（每分钟同步终态并补位派发）
+    "sweep-active-batch-jobs": {
+        "task": "app.tasks.batch_runner.sweep_active_batch_jobs",
+        "schedule": crontab(minute="*"),
+    },
+    # 054：数据保留归档策略每日清理（仅 auto_cleanup_enabled=True 时生效）
+    "run-data-retention-cleanup": {
+        "task": "app.tasks.maintenance.run_data_retention_cleanup",
+        "schedule": crontab(hour=4, minute=0),
+    },
 }
 
 
@@ -143,6 +158,7 @@ celery_app.autodiscover_tasks(["app.tasks"])
 # 显式导入任务模块，确保 Worker 注册（兜底 autodiscover 不递归的局限）
 from app.tasks import (  # noqa: F401  (must be after celery_app is defined)
     auto_start_request,
+    batch_runner,
     deliver_notification,
     execute_run,
     index_knowledge,

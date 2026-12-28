@@ -197,7 +197,7 @@ class InboundWebhookTriggerOut(BaseModel):
 
 # ======================== IM Bot Integrations ========================
 
-ImPlatform = Literal["feishu", "slack"]
+ImPlatform = Literal["feishu", "slack", "wecom", "dingtalk"]
 
 
 class ImBotIntegrationCreate(BaseModel):

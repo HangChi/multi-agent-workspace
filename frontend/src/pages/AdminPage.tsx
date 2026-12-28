@@ -23,7 +23,9 @@ import {
   fetchExternalObservability,
 } from '../api/endpoints'
 import { extractError } from '../api/client'
+import { AdminGuardrailsPanel } from '../components/admin/AdminGuardrailsPanel'
 import { AdminLlmProviders } from '../components/admin/AdminLlmProviders'
+import { AdminRetentionPanel } from '../components/admin/AdminRetentionPanel'
 import { AdminUsersSection } from '../components/admin/AdminUsersSection'
 import { ExternalToolServers } from '../components/admin/ExternalToolServers'
 import { Badge } from '../components/ui/Badge'
@@ -36,6 +38,7 @@ import { Icon } from '../components/ui/Icons'
 import type { IconName } from '../components/ui/Icons'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
+import { useT } from '../i18n'
 import { Pagination } from '../components/ui/Pagination'
 import { Skeleton } from '../components/ui/Skeleton'
 import { useToast } from '../components/ui/useToast'
@@ -44,7 +47,7 @@ import { formatBytes } from '../utils/formatBytes'
 
 const PAGE_SIZE = 20
 
-type SecurityTab = 'audit' | 'users' | 'mcp' | 'egress' | 'models'
+type SecurityTab = 'audit' | 'users' | 'mcp' | 'egress' | 'models' | 'guardrails' | 'retention'
 
 const TABS: {
   key: SecurityTab
@@ -82,10 +85,31 @@ const TABS: {
     icon: 'sparkles',
     description: '配置多模型供应商网关与加密密钥，执行连通性探针并按健康状态自动路由。',
   },
+  {
+    key: 'guardrails',
+    label: '安全护栏',
+    icon: 'lock',
+    description: '配置自定义关键词与正则脱敏/拦截策略（含输出侧防泄露扫描）、实时试测与命中审计。',
+  },
+  {
+    key: 'retention',
+    label: '合规与保留',
+    icon: 'archive',
+    description: '配置历史步骤载荷与制品保留归档策略（严守账单与审计底线）并导出合规 CSV 报表。',
+  },
 ]
 
 function parseTab(raw: string | null): SecurityTab {
-  if (raw === 'users' || raw === 'mcp' || raw === 'egress' || raw === 'models') return raw
+  if (
+    raw === 'users' ||
+    raw === 'mcp' ||
+    raw === 'egress' ||
+    raw === 'models' ||
+    raw === 'guardrails' ||
+    raw === 'retention'
+  ) {
+    return raw
+  }
   return 'audit'
 }
 
@@ -118,6 +142,7 @@ function actionTone(action: string): 'brand' | 'emerald' | 'amber' | 'rose' | 's
 }
 
 export function AdminPage() {
+  const t = useT()
   const qc = useQueryClient()
   const toast = useToast()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -313,7 +338,7 @@ export function AdminPage() {
   return (
     <Page>
       <PageHeader
-        title="安全与审计"
+        title={t('page.admin.title')}
         description={currentTabMeta.description}
         icon={<Icon name="shield" />}
         actions={
@@ -349,7 +374,11 @@ export function AdminPage() {
                 )}
               >
                 <Icon name={tab.icon} className="h-3.5 w-3.5" />
-                {tab.label}
+                {tab.key === 'guardrails'
+                  ? t('admin.tab.guardrails')
+                  : tab.key === 'retention'
+                    ? t('admin.tab.retention')
+                    : tab.label}
                 {tab.key === 'mcp' && alertCount > 0 && <Badge tone="rose">{alertCount}</Badge>}
               </button>
             )
@@ -908,6 +937,8 @@ export function AdminPage() {
 
       {activeTab === 'users' && <AdminUsersSection />}
       {activeTab === 'models' && <AdminLlmProviders />}
+      {activeTab === 'guardrails' && <AdminGuardrailsPanel />}
+      {activeTab === 'retention' && <AdminRetentionPanel />}
     </Page>
   )
 }

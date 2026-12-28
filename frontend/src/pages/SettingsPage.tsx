@@ -23,6 +23,7 @@ import type { IconName } from '../components/ui/Icons'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
 import { UserMemorySection } from '../components/settings/UserMemorySection'
+import { MfaSecurityCard } from '../components/settings/MfaSecurityCard'
 import { cn } from '../components/ui/cn'
 import { useToast } from '../components/ui/useToast'
 import { useThemeStore } from '../stores/themeStore'
@@ -32,22 +33,10 @@ import { useT } from '../i18n'
 
 const PASSWORD_RE = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/
 
-const ROLE_LABEL: Record<string, string> = {
-  admin: '管理员',
-  member: '成员',
-  viewer: '只读',
-}
-
 const ROLE_TONE: Record<string, BadgeTone> = {
   admin: 'brand',
   member: 'sky',
   viewer: 'slate',
-}
-
-const ROLE_HINT: Record<string, string> = {
-  admin: '可管理全部资源、查看审计日志、维护外部工具服务。',
-  member: '可创建与管理自己的 Agent、需求、组与定时规则。',
-  viewer: '只读账号：可浏览看板与运行结果，不能创建或修改。',
 }
 
 /** 主题预览：用纯 CSS 画一个小界面缩略图，比三个文字选项直观得多。 */
@@ -97,10 +86,30 @@ function ThemePreview({ mode }: { mode: ThemeMode }) {
   )
 }
 
-const THEME_OPTIONS: { value: ThemeMode; label: string; hint: string; icon: IconName }[] = [
-  { value: 'light', label: '浅色', hint: '雾面与墨色，日间默认', icon: 'sun' },
-  { value: 'dark', label: '深色', hint: '深墨调度台，夜间护眼', icon: 'moon' },
-  { value: 'system', label: '跟随系统', hint: '随系统外观自动切换', icon: 'monitor' },
+const THEME_OPTIONS: {
+  value: ThemeMode
+  labelKey: string
+  hintKey: string
+  icon: IconName
+}[] = [
+  {
+    value: 'light',
+    labelKey: 'settings.appearance.light',
+    hintKey: 'settings.appearance.lightHint',
+    icon: 'sun',
+  },
+  {
+    value: 'dark',
+    labelKey: 'settings.appearance.dark',
+    hintKey: 'settings.appearance.darkHint',
+    icon: 'moon',
+  },
+  {
+    value: 'system',
+    labelKey: 'settings.appearance.system',
+    hintKey: 'settings.appearance.systemHint',
+    icon: 'monitor',
+  },
 ]
 
 export function SettingsPage() {
@@ -159,8 +168,8 @@ export function SettingsPage() {
   return (
     <Page>
       <PageHeader
-        title="通用设置"
-        description="管理界面外观偏好、当前登录会话与工作台基础信息。"
+        title={t('settings.general.title')}
+        description={t('settings.general.desc')}
         icon={<Icon name="settings" />}
       />
 
@@ -171,15 +180,18 @@ export function SettingsPage() {
               <Icon name="palette" className="h-3.5 w-3.5" />
             </IconTile>
             <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-ink">外观</h2>
+              <h2 className="text-sm font-semibold text-ink">{t('settings.appearance.title')}</h2>
               <p className="mt-0.5 text-ui leading-relaxed text-ink-muted">
-                右上角的按钮只在浅色 / 深色之间快速切换；三个选项（含跟随系统）在这里选。
-                主题只影响界面呈现，不改动任何数据。
+                {t('settings.appearance.desc')}
               </p>
             </div>
           </div>
 
-          <div role="radiogroup" aria-label="主题" className="mt-4 grid gap-2.5 sm:grid-cols-3">
+          <div
+            role="radiogroup"
+            aria-label={t('settings.appearance.title')}
+            className="mt-4 grid gap-2.5 sm:grid-cols-3"
+          >
             {THEME_OPTIONS.map((opt) => {
               const active = mode === opt.value
               return (
@@ -206,11 +218,11 @@ export function SettingsPage() {
                     <span
                       className={cn('text-ui font-medium', active ? 'text-accent' : 'text-ink')}
                     >
-                      {opt.label}
+                      {t(opt.labelKey)}
                     </span>
                     {active && <Icon name="check" className="ml-auto h-3.5 w-3.5 text-brand-500" />}
                   </span>
-                  <span className="mt-0.5 block text-micro text-ink-faint">{opt.hint}</span>
+                  <span className="mt-0.5 block text-micro text-ink-faint">{t(opt.hintKey)}</span>
                 </button>
               )
             })}
@@ -247,8 +259,10 @@ export function SettingsPage() {
               <Icon name="user" className="h-3.5 w-3.5" />
             </IconTile>
             <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-ink">账号</h2>
-              <p className="mt-0.5 text-xs leading-relaxed text-ink-muted">当前会话与权限范围。</p>
+              <h2 className="text-sm font-semibold text-ink">{t('settings.account.title')}</h2>
+              <p className="mt-0.5 text-xs leading-relaxed text-ink-muted">
+                {t('settings.account.desc')}
+              </p>
             </div>
           </div>
 
@@ -260,26 +274,26 @@ export function SettingsPage() {
               <p className="truncate text-ui font-medium text-ink">{user?.email}</p>
               <div className="mt-1">
                 <Badge tone={ROLE_TONE[user?.role ?? 'member'] ?? 'slate'} dot>
-                  {ROLE_LABEL[user?.role ?? 'member'] ?? user?.role}
+                  {t(`role.${user?.role ?? 'member'}`, undefined, user?.role ?? 'member')}
                 </Badge>
               </div>
             </div>
           </div>
 
           <p className="mt-3 text-xs leading-relaxed text-ink-muted">
-            {ROLE_HINT[user?.role ?? 'member']}
+            {t(`role.hint.${user?.role ?? 'member'}`)}
           </p>
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-3.5">
             <div className="flex items-center gap-2">
               {user?.role !== 'viewer' && (
                 <Button as="link" to="/approvals" variant="ghost" size="sm">
-                  移动审批收件箱
+                  {t('approvals.title')}
                 </Button>
               )}
             </div>
             <Button variant="secondary" size="sm" leftIcon="log-out" onClick={logout}>
-              退出登录
+              {t('common.logout')}
             </Button>
           </div>
         </Card>
@@ -293,10 +307,9 @@ export function SettingsPage() {
             <Icon name="lock" className="h-3.5 w-3.5" />
           </IconTile>
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-ink">账号安全 · 修改密码</h2>
+            <h2 className="text-sm font-semibold text-ink">{t('settings.security.title')}</h2>
             <p className="mt-0.5 text-ui leading-relaxed text-ink-muted">
-              密码需至少 8
-              位且同时包含字母与数字。修改成功后其他设备上的旧凭证将立即吊销，当前会话自动续接。
+              {t('settings.security.desc')}
             </p>
           </div>
         </div>
@@ -305,29 +318,29 @@ export function SettingsPage() {
           <div className="grid gap-3 sm:grid-cols-3">
             <Input
               id="settings-current-pw"
-              label="当前密码"
+              label={t('settings.security.currentPassword')}
               type="password"
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
-              placeholder="输入当前登录密码"
+              placeholder={t('settings.security.currentPlaceholder')}
               autoComplete="current-password"
             />
             <Input
               id="settings-new-pw"
-              label="新密码"
+              label={t('settings.security.newPassword')}
               type="password"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="至少 8 位，含字母与数字"
+              placeholder={t('auth.register.passwordPlaceholder')}
               autoComplete="new-password"
             />
             <Input
               id="settings-confirm-pw"
-              label="确认新密码"
+              label={t('settings.security.confirmPassword')}
               type="password"
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="再次输入新密码"
+              placeholder={t('settings.security.confirmPlaceholder')}
               autoComplete="new-password"
             />
           </div>
@@ -336,11 +349,13 @@ export function SettingsPage() {
 
           <div className="flex justify-end">
             <Button type="submit" variant="primary" size="sm" loading={pwBusy}>
-              更新密码
+              {t('settings.security.submit')}
             </Button>
           </div>
         </form>
       </Card>
+
+      <MfaSecurityCard />
 
       <Card padding="lg" tone="slate">
         <div className="flex items-start gap-2.5">
@@ -348,10 +363,10 @@ export function SettingsPage() {
             <Icon name="info" className="h-3.5 w-3.5" />
           </IconTile>
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-ink">系统信息</h2>
+            <h2 className="text-sm font-semibold text-ink">{t('settings.system.title')}</h2>
             <p className="mt-0.5 text-ui leading-relaxed text-ink-muted">
-              Agent 工作台 · 内部协作平台 · 前端 <span className="font-mono">v0.2.0</span> · 时区{' '}
-              <span className="font-mono">Asia/Shanghai</span> · 构建产物经 Nginx 提供静态服务。
+              {t('brand.name')} · <span className="font-mono">v0.2.0</span> ·{' '}
+              <span className="font-mono">Asia/Shanghai</span>
             </p>
           </div>
         </div>

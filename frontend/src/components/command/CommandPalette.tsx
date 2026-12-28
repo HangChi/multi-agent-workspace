@@ -25,6 +25,8 @@ import type { IconName } from '../ui/Icons'
 import { Skeleton } from '../ui/Skeleton'
 import { cn } from '../ui/cn'
 import { useThemeStore } from '../../stores/themeStore'
+import { useLocaleStore } from '../../stores/localeStore'
+import { useT } from '../../i18n'
 import { useAuth } from '../../hooks/useAuth'
 import { useFocusTrap } from '../../hooks/useFocusTrap'
 import { modCombo } from '../../utils/platform'
@@ -51,6 +53,8 @@ export function CommandPalette({ open, onClose }: Props) {
   const { user } = useAuth()
   const role = user?.role
   const setMode = useThemeStore((s) => s.setMode)
+  const locale = useLocaleStore((s) => s.locale)
+  const t = useT()
   const [q, setQ] = useState('')
   const [cursor, setCursor] = useState(0)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -103,24 +107,35 @@ export function CommandPalette({ open, onClose }: Props) {
   const items = useMemo<Item[]>(() => {
     const visibleMain = filterNav(MAIN_NAV, role)
     const visibleSettings = filterNav(SETTINGS_NAV, role)
+    const pageGroup = t('command.group.pages')
     const navItems: Item[] = [...visibleMain, ...visibleSettings].map((n) => ({
       id: 'nav:' + n.to,
-      label: navLabel(n, role),
+      label: navLabel(n, role, locale),
       hint: n.to,
-      group: '页面',
+      group: pageGroup,
       icon: n.icon,
       run: () => go(n.to),
     }))
 
     if (role === 'admin' || role === 'member') {
-      navItems.push({
-        id: 'nav:/agents?tab=templates',
-        label: 'Agent 模板库',
-        hint: '/agents?tab=templates',
-        group: '页面',
-        icon: 'layers',
-        run: () => go('/agents?tab=templates'),
-      })
+      navItems.push(
+        {
+          id: 'nav:/agents?tab=templates',
+          label: t('command.templates'),
+          hint: '/agents?tab=templates',
+          group: pageGroup,
+          icon: 'layers',
+          run: () => go('/agents?tab=templates'),
+        },
+        {
+          id: 'nav:/approvals',
+          label: t('command.approvals'),
+          hint: '/approvals',
+          group: pageGroup,
+          icon: 'check-circle',
+          run: () => go('/approvals'),
+        }
+      )
     }
 
     const actionItems: Item[] = [
@@ -186,8 +201,8 @@ export function CommandPalette({ open, onClose }: Props) {
     }))
 
     return [...navItems, ...actionItems, ...agentItems, ...groupItems, ...requestItems]
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- go/setMode 已在上方用 useCallback 稳定
-  }, [role, agents, groups, requests, go, setMode])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- go/setMode/t 已由上方依赖稳定
+  }, [role, agents, groups, requests, go, setMode, locale])
 
   const filtered = useMemo(() => {
     const like = q.trim().toLowerCase()
@@ -262,8 +277,8 @@ export function CommandPalette({ open, onClose }: Props) {
             ref={inputRef}
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="搜索页面、Agent、组、需求，或输入动作…"
-            aria-label="搜索命令"
+            placeholder={t('command.placeholder')}
+            aria-label={t('topbar.openCommand')}
             // combobox 语义：读屏跟随 aria-activedescendant 播报当前高亮项
             role="combobox"
             aria-expanded="true"

@@ -22,6 +22,7 @@ import {
   deleteSchedule,
   fetchAgents,
   fetchGroups,
+  fetchProjects,
   fetchSchedules,
   updateSchedule,
 } from '../api/endpoints'
@@ -37,6 +38,7 @@ import { ErrorBanner } from '../components/ui/ErrorBanner'
 import { Icon } from '../components/ui/Icons'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
+import { useT } from '../i18n'
 import { Pagination } from '../components/ui/Pagination'
 import { SegmentedControl } from '../components/ui/Segmented'
 import { CardSkeleton } from '../components/ui/Skeleton'
@@ -66,6 +68,7 @@ function extractField(error: unknown): string | null {
 }
 
 export function SchedulesPage() {
+  const t = useT()
   const qc = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
@@ -104,6 +107,11 @@ export function SchedulesPage() {
   const { data: groups } = useQuery({
     queryKey: dictKeys.allGroups,
     queryFn: () => fetchGroups({ all: true }),
+    enabled: !isViewer,
+  })
+  const { data: projects } = useQuery({
+    queryKey: dictKeys.projectOptions,
+    queryFn: () => fetchProjects({ scope: 'relevant', page_size: 100 }),
     enabled: !isViewer,
   })
 
@@ -187,6 +195,8 @@ export function SchedulesPage() {
         template: values.template,
         target: values.target,
         enabled: values.enabled,
+        mode: values.mode,
+        heartbeat_config: values.heartbeat_config,
       })
     }
   }
@@ -235,8 +245,8 @@ export function SchedulesPage() {
   return (
     <Page>
       <PageHeader
-        title="定时调度"
-        description="按周期自动创建需求并分配执行。错过的时间点会记录为「已错过」，不会补跑。"
+        title={t('page.schedules.title')}
+        description={t('page.schedules.desc')}
         icon={<Icon name="clock" />}
         actions={
           <Button
@@ -283,6 +293,7 @@ export function SchedulesPage() {
               initial={editing}
               agents={agents?.items ?? []}
               groups={groups?.items ?? []}
+              projects={projects?.items ?? []}
               onSubmit={onSubmit}
               onCancel={closeForm}
               submitting={createMut.isPending || updateMut.isPending}

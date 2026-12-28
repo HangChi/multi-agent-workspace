@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 from PIL import Image, ImageChops
 from playwright.sync_api import Browser, BrowserContext, Page
+
 from support.api import PASSWORD, ApiClient
 
 SHOTS = Path(__file__).resolve().parent / "screenshots"
@@ -228,10 +229,11 @@ def _open_visual_page(
     *,
     allowed_agent_ids: set[str] | None = None,
     allowed_user_ids: set[str] | None = None,
+    viewport: dict[str, int] | None = None,
 ) -> tuple[BrowserContext, Page]:
     context = browser.new_context(
         storage_state=storage_state,
-        viewport=VIEWPORT,
+        viewport=viewport or VIEWPORT,
         locale="zh-CN",
         color_scheme="light",
         timezone_id="Asia/Shanghai",
@@ -409,5 +411,38 @@ def test_dashboard_populated_visual(
         page.goto(f"{base_url}/dashboard", wait_until="networkidle")
         page.get_by_text("近 7 日成本趋势").first.wait_for()
         _shot(page, "dashboard-populated.png")
+    finally:
+        context.close()
+
+
+# ---------------------------------------------------------------- 044–049 代表页基线（2 张，050 新增）
+
+
+def test_knowledge_base_empty_visual(
+    browser: Browser, base_url: str, visual_env: dict[str, Any]
+) -> None:
+    """047 全局知识库纯净空态基线：验证分栏布局与空态引导结构稳定。"""
+    context, page = _open_visual_page(browser, visual_env["empty_state"])
+    try:
+        page.goto(f"{base_url}/settings/knowledge", wait_until="networkidle")
+        page.get_by_role("heading", name="全局 RAG 知识库").wait_for()
+        _shot(page, "knowledge-base-empty.png")
+    finally:
+        context.close()
+
+
+def test_mobile_approvals_empty_visual(
+    browser: Browser, base_url: str, visual_env: dict[str, Any]
+) -> None:
+    """049 移动审批收件箱手机视口（390×844）空态基线：验证窄屏排版无溢出。"""
+    context, page = _open_visual_page(
+        browser,
+        visual_env["empty_state"],
+        viewport={"width": 390, "height": 844},
+    )
+    try:
+        page.goto(f"{base_url}/approvals", wait_until="networkidle")
+        page.get_by_role("heading", name="移动审批收件箱").wait_for()
+        _shot(page, "mobile-approvals-empty.png")
     finally:
         context.close()

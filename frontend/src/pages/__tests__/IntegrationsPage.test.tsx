@@ -93,7 +93,9 @@ describe('IntegrationsPage (044)', () => {
     expect(await screen.findByText('入站 Webhook 触发器')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('radio', { name: 'IM 双向机器人' }))
-    expect(await screen.findByText('IM 双向交互闭环（飞书 / Slack）')).toBeInTheDocument()
+    expect(
+      await screen.findByText('IM 双向交互闭环（飞书 / Slack / 企业微信 / 钉钉）')
+    ).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('radio', { name: '服务发布与 A2A' }))
     expect(await screen.findByText('对外发布服务（OpenAI 兼容 & A2A Server）')).toBeInTheDocument()

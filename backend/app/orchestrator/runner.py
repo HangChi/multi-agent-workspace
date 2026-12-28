@@ -398,6 +398,11 @@ class ReActRunner:
         # 033：需人工审批的工具集合与已批准集合（由调用方注入）
         self.approval_required: set[str] = set()
         self.approved_tools: set[str] = set()
+        # 054：动态安全护栏规则与命中事件回调（由 execute_run 注入）
+        self.dynamic_guardrail_policies: list[guardrails.DynamicPolicyRule] = []
+        self.on_guardrail_hits: (
+            Callable[[list[guardrails.GuardrailHit]], Awaitable[Any]] | None
+        ) = None
         self._supports_chunk_cb, self._supports_reasoning_cb = (
             _supports_stream_callbacks(llm)
         )
@@ -521,6 +526,10 @@ class ReActRunner:
         # 全局单调步骤序号（LLM/tool/final 共用，避免跨轮重复）；恢复执行时从历史最大值续写
         seq = max(0, int(initial_seq))
         denied_count = 0
+        # 054：整次 Run 累计提示词缓存统计
+        run_prompt_tokens = 0
+        run_cached_tokens = 0
+        run_cache_saved_micros = 0
         # FR-019/SC-006：成本上限是「本次 Run 的累计」，不是「本次 run() 调用的累计」。
         # 从已落库值续算，否则 needs_input 恢复执行会把历史成本清零（熔断可被反复
         # 绕过），router 在进入 runner 前写入的决策成本也会被下一轮覆盖丢失。
@@ -702,6 +711,40 @@ class ReActRunner:
                 outbound_messages, redacted_rules = (
                     guardrails.sanitize_outbound_messages(messages)
                 )
+                # 054：对发往 LLM 的消息执行动态护栏策略（outbound_input 方向）
+                if self.dynamic_guardrail_policies:
+                    input_hits: list[guardrails.GuardrailHit] = []
+                    guarded_msgs: list[dict[str, Any]] = []
+                    blocked_reason: str | None = None
+                    for msg in outbound_messages:
+                        m_content = msg.get("content")
+                        if isinstance(m_content, str) and m_content:
+                            ev = guardrails.evaluate_guardrail_policies(
+                                m_content,
+                                direction="outbound_input",
+                                custom_policies=self.dynamic_guardrail_policies,
+                                include_builtin=False,
+                            )
+                            input_hits.extend(ev.hits)
+                            if ev.blocked:
+                                blocked_reason = ev.block_reason
+                                break
+                            guarded_msgs.append({**msg, "content": ev.text})
+                        else:
+                            guarded_msgs.append(msg)
+                    if input_hits and self.on_guardrail_hits is not None:
+                        try:
+                            await self.on_guardrail_hits(input_hits)
+                        except Exception:  # noqa: BLE001, S110
+                            pass
+                    if blocked_reason is not None:
+                        await _settle(
+                            RunStatus.FAILED,
+                            event_type="run_failed",
+                            error=blocked_reason,
+                        )
+                        return run.status
+                    outbound_messages = guarded_msgs
                 if redacted_rules:
                     await publish_event(
                         {
@@ -813,12 +856,22 @@ class ReActRunner:
                 prompt_toks = int(getattr(resp, "prompt_tokens", 0) or 0)
                 completion_toks = int(getattr(resp, "completion_tokens", 0) or 0)
                 total_toks = int(getattr(resp, "total_tokens", 0) or 0)
+                cached_toks = int(getattr(resp, "cached_tokens", 0) or 0)
+                cache_saved_micros = int(getattr(resp, "cache_saved_micros", 0) or 0)
+                run_prompt_tokens += prompt_toks
+                run_cached_tokens += cached_toks
+                run_cache_saved_micros += cache_saved_micros
                 if prompt_toks or completion_toks or total_toks:
-                    llm_output["usage"] = {
+                    usage_payload: dict[str, Any] = {
                         "prompt_tokens": prompt_toks,
                         "completion_tokens": completion_toks,
                         "total_tokens": total_toks or (prompt_toks + completion_toks),
                     }
+                    if cached_toks:
+                        usage_payload["cached_tokens"] = cached_toks
+                    if cache_saved_micros:
+                        usage_payload["cache_saved_micros"] = cache_saved_micros
+                    llm_output["usage"] = usage_payload
                 telemetry: dict[str, Any] = {
                     "model": getattr(self.llm, "model", None)
                     or getattr(run, "model", None),
@@ -833,6 +886,10 @@ class ReActRunner:
                     telemetry["total_tokens"] = total_toks or (
                         prompt_toks + completion_toks
                     )
+                    if cached_toks:
+                        telemetry["cached_tokens"] = cached_toks
+                    if cache_saved_micros:
+                        telemetry["cache_saved_micros"] = cache_saved_micros
                 llm_output["telemetry"] = telemetry
 
                 llm_step: dict[str, Any] = {
@@ -936,6 +993,34 @@ class ReActRunner:
                         "_last_resume_kind",
                     }
                 }
+                # 054：最终答案输出侧防泄露扫描（内置脱敏 + 管理员动态策略）
+                final_answer_text = resp.content
+                if final_answer_text:
+                    out_guard = guardrails.scan_llm_output(
+                        final_answer_text,
+                        custom_policies=self.dynamic_guardrail_policies,
+                    )
+                    final_answer_text = out_guard.text
+                    if out_guard.hits and self.on_guardrail_hits is not None:
+                        try:
+                            await self.on_guardrail_hits(out_guard.hits)
+                        except Exception:  # noqa: BLE001, S110 - 审计落库失败不阻断结果
+                            pass
+
+                cache_stats_block: dict[str, Any] | None = None
+                if run_prompt_tokens > 0 or run_cached_tokens > 0:
+                    cache_stats_block = {
+                        "prompt_tokens": run_prompt_tokens,
+                        "cached_tokens": run_cached_tokens,
+                        "cache_hit_rate": (
+                            round(run_cached_tokens / run_prompt_tokens, 4)
+                            if run_prompt_tokens > 0
+                            else 0.0
+                        ),
+                        "cache_saved_micros": run_cache_saved_micros,
+                        "cache_saved_cents": round(run_cache_saved_micros / 1_000_000),
+                    }
+
                 if prior_turns:
                     now_iso = datetime.now(UTC).isoformat()
                     merged_turns: list[dict[str, Any]] = list(prior_turns)
@@ -946,15 +1031,21 @@ class ReActRunner:
                                     {"role": "user", "content": reply, "at": now_iso}
                                 )
                     merged_turns.append(
-                        {"role": "assistant", "content": resp.content, "at": now_iso}
+                        {
+                            "role": "assistant",
+                            "content": final_answer_text,
+                            "at": now_iso,
+                        }
                     )
                     run.result = {
                         **existing_result,
-                        "answer": resp.content,
+                        "answer": final_answer_text,
                         "turns": merged_turns,
                     }
                 else:
-                    run.result = {**existing_result, "answer": resp.content}
+                    run.result = {**existing_result, "answer": final_answer_text}
+                if cache_stats_block is not None:
+                    run.result["cache_stats"] = cache_stats_block
                 await _settle(
                     RunStatus.COMPLETED,
                     event_type="run_completed",
@@ -1310,6 +1401,33 @@ class ReActRunner:
                 if executor is not None
                 else None
             )
+            # 054：同时评估管理员动态 tool_args 护栏策略并记录命中事件
+            if (
+                executor is not None
+                and guard_violation is None
+                and self.dynamic_guardrail_policies
+            ):
+                args_str = json.dumps(tc.arguments, ensure_ascii=False, default=str)
+                tool_ev = guardrails.evaluate_guardrail_policies(
+                    f"{tc.name} {args_str}",
+                    direction="tool_args",
+                    custom_policies=self.dynamic_guardrail_policies,
+                    include_builtin=False,
+                )
+                if tool_ev.hits and self.on_guardrail_hits is not None:
+                    try:
+                        await self.on_guardrail_hits(tool_ev.hits)
+                    except Exception:  # noqa: BLE001, S110
+                        pass
+                if tool_ev.blocked:
+                    guard_violation = guardrails.GuardrailViolation(
+                        rule=tool_ev.hits[-1].rule_name
+                        if tool_ev.hits
+                        else "dynamic_tool_policy",
+                        category="tool_args",
+                        message=tool_ev.block_reason or "工具参数命中安全护栏拦截策略",
+                        severity="block",
+                    )
             output: Any
             if guard_violation is not None:
                 output = {

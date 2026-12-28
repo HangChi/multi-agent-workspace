@@ -48,6 +48,7 @@ import { useToast } from '../components/ui/useToast'
 import { cn } from '../components/ui/cn'
 import { useWorkflowGraphMutations } from '../hooks/useWorkflowGraphMutations'
 import { useAcceptRequest, useAssignRequest, useRejectRequest } from '../hooks/useRequests'
+import { useT } from '../i18n'
 import { useAuthStore } from '../stores/authStore'
 import { useBoardStore } from '../stores/boardStore'
 import { formatCostYuan } from '../utils/formatCost'
@@ -76,6 +77,7 @@ const PRIORITY_TONE = {
 } as const
 
 export function BoardPage() {
+  const t = useT()
   const qc = useQueryClient()
   const toast = useToast()
   const currentUser = useAuthStore((s) => s.user)
@@ -518,7 +520,7 @@ export function BoardPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
           <h1 className="font-display text-page-title-sm font-semibold text-ink sm:text-page-title">
-            需求看板
+            {t('nav.board')}
           </h1>
           <span
             tabIndex={0}

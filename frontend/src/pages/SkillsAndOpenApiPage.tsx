@@ -29,6 +29,7 @@ import { Input, Select, Textarea } from '../components/ui/Field'
 import { Modal } from '../components/ui/Modal'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
+import { useT } from '../i18n'
 import { SegmentedControl } from '../components/ui/Segmented'
 import { CardSkeleton } from '../components/ui/Skeleton'
 import { useConfirm } from '../components/ui/useConfirm'
@@ -66,6 +67,7 @@ const SAMPLE_OPENAPI = `{
 }`
 
 export function SkillsAndOpenApiPage() {
+  const t = useT()
   const { user } = useAuth()
   const qc = useQueryClient()
   const toast = useToast()
@@ -215,10 +217,7 @@ export function SkillsAndOpenApiPage() {
 
   return (
     <Page>
-      <PageHeader
-        title="技能包与 OpenAPI 扩展"
-        description="上传符合 SKILL.md 标准的渐进式 SOP 技能包，或粘贴 OpenAPI 3.x / Swagger 文档一键将内部 REST API 转为 Agent 工具。"
-      />
+      <PageHeader title={t('page.skills.title')} description={t('page.skills.desc')} />
 
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <SegmentedControl<TabKey>

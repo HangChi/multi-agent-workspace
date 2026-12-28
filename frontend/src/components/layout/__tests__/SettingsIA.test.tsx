@@ -80,6 +80,7 @@ describe('Settings IA & deduplication', () => {
       '/settings/general',
       '/settings/notifications',
       '/settings/schedules',
+      '/settings/batches',
       '/settings/marketplace',
       '/settings/integrations',
       '/settings/evals',

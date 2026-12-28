@@ -41,6 +41,13 @@ from app.schemas.auth import (
     TokenPair,
     UserOut,
 )
+from app.schemas.governance import (
+    MfaDisableIn,
+    MfaEnableIn,
+    MfaEnableOut,
+    MfaSetupOut,
+    MfaStatusOut,
+)
 from app.services import auth_service, oidc_service
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -122,10 +129,13 @@ async def login(payload: LoginRequest, request: Request, response: Response, db:
     await login_limiter.check_login_allowed(email=email, ip=ip)
     try:
         user, tokens = await auth_service.login(
-            db, email=email, password=payload.password
+            db,
+            email=email,
+            password=payload.password,
+            totp_code=payload.totp_code,
         )
     except AppError as exc:
-        # 仅「凭证错误/账号禁用」计入爆破计数；参数校验类错误不算（打错格式不等于猜密码）
+        # 仅「凭证错误/账号禁用」计入爆破计数；MFA_REQUIRED 与参数校验类错误不算
         if exc.code == "FORBIDDEN":
             await login_limiter.record_login_failure(email=email, ip=ip)
         raise
@@ -250,3 +260,66 @@ async def sso_callback(
     await db.commit()
     _set_refresh_cookie(response, tokens["refresh"])
     return {"user": UserOut.model_validate(user), "tokens": TokenPair(**tokens)}
+
+
+# =====================================================================
+# 054：TOTP 两步验证（MFA）自助管理端点
+# =====================================================================
+
+
+@router.get("/mfa/status", response_model=MfaStatusOut)
+async def mfa_status(user: CurrentUser):
+    backup_hashes = getattr(user, "mfa_backup_codes_hash", None)
+    remaining = len(backup_hashes) if isinstance(backup_hashes, list) else 0
+    required = bool(settings.mfa_required_for_admins and user.role == "admin")
+    return MfaStatusOut(
+        enabled=bool(getattr(user, "mfa_enabled", False)),
+        backup_codes_remaining=remaining,
+        required_by_policy=required,
+    )
+
+
+@router.post("/mfa/setup", response_model=MfaSetupOut)
+async def mfa_setup(user: CurrentUser):
+    payload = auth_service.mfa_setup_payload(user)
+    return MfaSetupOut(**payload)
+
+
+@router.post("/mfa/enable", response_model=MfaEnableOut)
+async def mfa_enable(payload: MfaEnableIn, user: CurrentUser, db: DB):
+    backup_codes = await auth_service.enable_user_mfa(
+        db, user=user, secret=payload.secret, totp_code=payload.totp_code
+    )
+    await write_audit(
+        db,
+        user_id=user.id,
+        action="user_mfa_enable",
+        target_type="user",
+        target_id=user.id,
+        strict=True,
+    )
+    await db.commit()
+    return MfaEnableOut(enabled=True, backup_codes=backup_codes)
+
+
+@router.post("/mfa/disable", response_model=MfaStatusOut)
+async def mfa_disable(payload: MfaDisableIn, user: CurrentUser, db: DB):
+    await auth_service.disable_user_mfa(
+        db, user=user, password=payload.password, code=payload.code
+    )
+    await write_audit(
+        db,
+        user_id=user.id,
+        action="user_mfa_disable",
+        target_type="user",
+        target_id=user.id,
+        strict=True,
+    )
+    await db.commit()
+    return MfaStatusOut(
+        enabled=False,
+        backup_codes_remaining=0,
+        required_by_policy=bool(
+            settings.mfa_required_for_admins and user.role == "admin"
+        ),
+    )

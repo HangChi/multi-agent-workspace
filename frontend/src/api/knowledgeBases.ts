@@ -200,3 +200,90 @@ export async function mountKnowledgeBase(
 export async function unmountKnowledgeBase(kbId: string, mountId: string): Promise<void> {
   await apiClient.delete(`/knowledge-bases/${kbId}/mounts/${mountId}`)
 }
+
+export type SyncSourceType = 'url' | 'git_repo'
+export type SyncInterval = 'manual' | 'hourly' | 'daily'
+
+export interface KnowledgeSyncSourceItem {
+  id: string
+  knowledge_base_id: string
+  name: string
+  source_type: SyncSourceType | string
+  url: string | null
+  project_id: string | null
+  path_prefix: string | null
+  sync_interval: SyncInterval | string
+  auth_header_name: string | null
+  has_auth_token: boolean
+  enabled: boolean
+  last_synced_at: string | null
+  last_status: 'idle' | 'ok' | 'failed' | string
+  last_error: string | null
+  last_stats_json: { created?: number; updated?: number; skipped?: number } | null
+  created_at: string
+  updated_at: string
+}
+
+export interface KnowledgeSyncRunResult {
+  source_id: string
+  status: string
+  created: number
+  updated: number
+  skipped: number
+  error: string | null
+  synced_at: string
+}
+
+export async function fetchKbSyncSources(kbId: string): Promise<KnowledgeSyncSourceItem[]> {
+  const { data } = await apiClient.get<{ items: KnowledgeSyncSourceItem[] }>(
+    `/knowledge-bases/${kbId}/sync-sources`
+  )
+  return data.items
+}
+
+export async function createKbSyncSource(
+  kbId: string,
+  payload: {
+    name: string
+    source_type: SyncSourceType
+    url?: string | null
+    project_id?: string | null
+    path_prefix?: string | null
+    sync_interval?: SyncInterval
+    auth_header_name?: string | null
+    auth_token?: string | null
+    enabled?: boolean
+  }
+): Promise<KnowledgeSyncSourceItem> {
+  const { data } = await apiClient.post<KnowledgeSyncSourceItem>(
+    `/knowledge-bases/${kbId}/sync-sources`,
+    payload
+  )
+  return data
+}
+
+export async function updateKbSyncSource(
+  kbId: string,
+  sourceId: string,
+  payload: { enabled?: boolean; sync_interval?: SyncInterval }
+): Promise<KnowledgeSyncSourceItem> {
+  const { data } = await apiClient.patch<KnowledgeSyncSourceItem>(
+    `/knowledge-bases/${kbId}/sync-sources/${sourceId}`,
+    payload
+  )
+  return data
+}
+
+export async function deleteKbSyncSource(kbId: string, sourceId: string): Promise<void> {
+  await apiClient.delete(`/knowledge-bases/${kbId}/sync-sources/${sourceId}`)
+}
+
+export async function triggerKbSyncSource(
+  kbId: string,
+  sourceId: string
+): Promise<KnowledgeSyncRunResult> {
+  const { data } = await apiClient.post<KnowledgeSyncRunResult>(
+    `/knowledge-bases/${kbId}/sync-sources/${sourceId}/sync`
+  )
+  return data
+}

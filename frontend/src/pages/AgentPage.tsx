@@ -27,6 +27,7 @@ import { ErrorBanner } from '../components/ui/ErrorBanner'
 import { Icon } from '../components/ui/Icons'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
+import { useT } from '../i18n'
 import { Modal } from '../components/ui/Modal'
 import { Input } from '../components/ui/Field'
 import { Pagination } from '../components/ui/Pagination'
@@ -52,6 +53,7 @@ const FILTER_OPTIONS: { value: Filter; label: string }[] = [
 const PAGE_SIZE = 12
 
 export function AgentPage() {
+  const t = useT()
   const qc = useQueryClient()
   const confirm = useConfirm()
   const toast = useToast()
@@ -307,11 +309,9 @@ export function AgentPage() {
   return (
     <Page>
       <PageHeader
-        title="Agent 管理"
+        title={t('page.agents.title')}
         description={
-          activeTab === 'templates'
-            ? '把调好的提示词、模型与工具配置沉淀成模板，支持一键创建、团队共享与 JSON 导入导出。'
-            : '创建可执行的 Agent：提示词、模型、工具集与成本上限。'
+          activeTab === 'templates' ? t('page.agents.templatesDesc') : t('page.agents.desc')
         }
         icon={<Icon name="bot" />}
         actions={

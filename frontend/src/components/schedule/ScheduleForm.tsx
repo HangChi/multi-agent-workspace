@@ -15,7 +15,14 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { previewCron, Schedule } from '../../api/endpoints'
-import type { RoutingStrategy, ScheduleTargetType, ScheduleTemplate } from '../../api/endpoints'
+import type {
+  HeartbeatConfig,
+  HeartbeatSignal,
+  RoutingStrategy,
+  ScheduleMode,
+  ScheduleTargetType,
+  ScheduleTemplate,
+} from '../../api/endpoints'
 import { Button } from '../ui/Button'
 import { ErrorBanner } from '../ui/ErrorBanner'
 import { Icon } from '../ui/Icons'
@@ -42,6 +49,8 @@ export interface ScheduleFormValues {
     strategy: RoutingStrategy | null
   }
   enabled: boolean
+  mode: ScheduleMode
+  heartbeat_config: HeartbeatConfig | null
 }
 
 interface Props {
@@ -49,6 +58,7 @@ interface Props {
   initial?: Schedule | null
   agents: TargetOption[]
   groups: TargetOption[]
+  projects?: TargetOption[]
   onSubmit: (values: ScheduleFormValues) => void
   onCancel: () => void
   submitting?: boolean
@@ -114,10 +124,18 @@ const CRON_SEMANTICS_HINT =
   '「日期」与「星期」同时限定时按交集求值——两者都满足才触发。' +
   '例如 0 9 1 * 1 只在「既是 1 号又是周一」的那天 09:00 触发，不是「1 号或周一」。'
 
+const HEARTBEAT_SIGNAL_OPTIONS: { value: HeartbeatSignal; label: string }[] = [
+  { value: 'blocked_requests', label: '阻塞未推进需求' },
+  { value: 'failed_runs', label: '近 24h 失败运行' },
+  { value: 'stale_approvals', label: '超期未批审批' },
+  { value: 'branch_conflicts', label: '并发分支冲突' },
+]
+
 export function ScheduleForm({
   initial,
   agents,
   groups,
+  projects = [],
   onSubmit,
   onCancel,
   submitting,
@@ -142,6 +160,16 @@ export function ScheduleForm({
       strategy: initial?.target.strategy ?? null,
     },
     enabled: initial?.enabled ?? true,
+    mode: initial?.mode ?? 'dispatch',
+    heartbeat_config: initial?.heartbeat_config ?? {
+      project_id: null,
+      check_signals: ['blocked_requests', 'failed_runs', 'stale_approvals', 'branch_conflicts'],
+      quiet_if_healthy: true,
+      always_invoke_agent: false,
+      notify_on_alert: true,
+      stale_approval_minutes: 60,
+      custom_checklist: '',
+    },
   }))
   const [touched, setTouched] = useState(false)
   const [preview, setPreview] = useState<{ runs: string[]; error: string | null } | null>(null)
@@ -239,6 +267,8 @@ export function ScheduleForm({
           : null,
         priority: values.template.priority,
       },
+      mode: values.mode,
+      heartbeat_config: values.mode === 'heartbeat' ? values.heartbeat_config : null,
     })
   }
 
@@ -350,6 +380,128 @@ export function ScheduleForm({
           <Icon name="info" className="h-3 w-3" />
           触发时间预览请求失败，不影响保存；可过一会再试。
         </p>
+      )}
+
+      {/* ---------------- 调度模式（053 巡检心跳） ---------------- */}
+      <OptionCards
+        name="调度模式"
+        value={values.mode}
+        onChange={(v) => set('mode', v as ScheduleMode)}
+        options={[
+          {
+            value: 'dispatch',
+            label: '定时建单（常规）',
+            description: '每个计划时刻固定建单并派发执行',
+          },
+          {
+            value: 'heartbeat',
+            label: '周期巡检心跳（零成本自检）',
+            description: '先零成本探查异常；健康时静默不建单，有事才出动',
+          },
+        ]}
+        columns={2}
+      />
+
+      {values.mode === 'heartbeat' && (
+        <div className="space-y-3 rounded-xl border border-brand-200/70 bg-brand-50/30 p-4">
+          <p className="text-ui font-semibold text-ink">巡检心跳配置</p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Select
+              label="巡检目标项目"
+              value={values.heartbeat_config?.project_id ?? ''}
+              onChange={(e) =>
+                set('heartbeat_config', {
+                  ...(values.heartbeat_config ?? {}),
+                  project_id: e.target.value || null,
+                })
+              }
+            >
+              <option value="">全部关注工作区</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </Select>
+            <Input
+              label="审批超期阈值（分钟）"
+              type="number"
+              min={5}
+              max={1440}
+              value={String(values.heartbeat_config?.stale_approval_minutes ?? 60)}
+              onChange={(e) =>
+                set('heartbeat_config', {
+                  ...(values.heartbeat_config ?? {}),
+                  stale_approval_minutes: Math.max(5, Math.min(1440, Number(e.target.value) || 60)),
+                })
+              }
+            />
+          </div>
+          <div className="flex flex-wrap gap-3 text-xs text-ink-soft">
+            {HEARTBEAT_SIGNAL_OPTIONS.map((sig) => {
+              const current = values.heartbeat_config?.check_signals ?? []
+              const checked = current.includes(sig.value)
+              return (
+                <label key={sig.value} className="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => {
+                      const next = checked
+                        ? current.filter((s) => s !== sig.value)
+                        : [...current, sig.value]
+                      set('heartbeat_config', {
+                        ...(values.heartbeat_config ?? {}),
+                        check_signals: next,
+                      })
+                    }}
+                  />
+                  <span>{sig.label}</span>
+                </label>
+              )
+            })}
+          </div>
+          <div className="flex flex-wrap gap-4 text-xs text-ink-soft">
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={values.heartbeat_config?.quiet_if_healthy ?? true}
+                onChange={(e) =>
+                  set('heartbeat_config', {
+                    ...(values.heartbeat_config ?? {}),
+                    quiet_if_healthy: e.target.checked,
+                  })
+                }
+              />
+              <span>健康时零成本静默结束（不建单）</span>
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={values.heartbeat_config?.notify_on_alert ?? true}
+                onChange={(e) =>
+                  set('heartbeat_config', {
+                    ...(values.heartbeat_config ?? {}),
+                    notify_on_alert: e.target.checked,
+                  })
+                }
+              />
+              <span>发现异常时发送站内通知</span>
+            </label>
+          </div>
+          <Textarea
+            label="自定义巡检清单（可选）"
+            rows={2}
+            value={values.heartbeat_config?.custom_checklist ?? ''}
+            onChange={(e) =>
+              set('heartbeat_config', {
+                ...(values.heartbeat_config ?? {}),
+                custom_checklist: e.target.value || null,
+              })
+            }
+            placeholder="例如：优先核查发布窗口前的高优缺陷与待审 PR 评论"
+          />
+        </div>
       )}
 
       {/* ---------------- 建单模板 ---------------- */}

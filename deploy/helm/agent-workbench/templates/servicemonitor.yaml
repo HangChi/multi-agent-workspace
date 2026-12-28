@@ -1,0 +1,28 @@
+{{- if .Values.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "agent-workbench.fullname" . }}-api
+  labels:
+    {{- include "agent-workbench.labels" . | nindent 4 }}
+    {{- with .Values.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: api
+  endpoints:
+    - port: http
+      path: {{ default "/metrics" .Values.serviceMonitor.path | quote }}
+      interval: {{ .Values.serviceMonitor.interval }}
+      scrapeTimeout: {{ .Values.serviceMonitor.scrapeTimeout }}
+      {{- if and .Values.serviceMonitor.metricsTokenSecret .Values.serviceMonitor.metricsTokenSecret.name }}
+      authorization:
+        type: Bearer
+        credentials:
+          name: {{ .Values.serviceMonitor.metricsTokenSecret.name | quote }}
+          key: {{ default "METRICS_TOKEN" .Values.serviceMonitor.metricsTokenSecret.key | quote }}
+      {{- end }}
+{{- end }}

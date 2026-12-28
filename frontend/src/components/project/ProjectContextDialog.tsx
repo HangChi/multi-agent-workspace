@@ -524,10 +524,10 @@ export function ProjectContextDialog({
                 <p className="text-ui font-medium text-ink-soft">知识库（{docs.length}/200）</p>
                 {canEdit && (
                   <label className="cursor-pointer text-xs font-medium text-accent hover:underline">
-                    {uploadDoc.isPending ? '正在解析文件…' : '上传 PDF / Docx / MD / Excel'}
+                    {uploadDoc.isPending ? '正在解析文件…' : '上传 PDF / Docx / PPTX / Excel / MD'}
                     <input
                       type="file"
-                      accept=".pdf,.docx,.xlsx,.md,.markdown,.txt,.csv,.json,.yaml,.yml"
+                      accept=".pdf,.docx,.xlsx,.pptx,.md,.markdown,.txt,.csv,.json,.yaml,.yml"
                       className="sr-only"
                       disabled={uploadDoc.isPending}
                       onChange={handleUploadDoc}

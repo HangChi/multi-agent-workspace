@@ -34,11 +34,13 @@ const RESULT_META: Record<ScheduleTriggerResult, { label: string; tone: BadgeTon
   missed: { label: '已错过', tone: 'amber' },
   skipped_busy: { label: '已跳过', tone: 'sky' },
   failed: { label: '执行失败', tone: 'rose' },
+  ok_silent: { label: '健康静默', tone: 'slate' },
 }
 
 const FILTERS: { value: ScheduleTriggerResult | 'all'; label: string }[] = [
   { value: 'all', label: '全部' },
   { value: 'fired', label: '已触发' },
+  { value: 'ok_silent', label: '健康静默' },
   { value: 'missed', label: '已错过' },
   { value: 'skipped_busy', label: '已跳过' },
   { value: 'failed', label: '执行失败' },
@@ -87,8 +89,11 @@ export function TriggerHistory({ open, onClose, scheduleId, scheduleName }: Prop
     missed: 0,
     skipped_busy: 0,
     failed: 0,
+    ok_silent: 0,
   }
-  const totalAll = counts.fired + counts.missed + counts.skipped_busy + counts.failed
+  const okSilentCount = counts.ok_silent ?? 0
+  const totalAll =
+    counts.fired + counts.missed + counts.skipped_busy + counts.failed + okSilentCount
 
   const changeFilter = (next: ScheduleTriggerResult | 'all') => {
     setResult(next)
@@ -110,6 +115,7 @@ export function TriggerHistory({ open, onClose, scheduleId, scheduleName }: Prop
             </span>
             <span className="text-ink-faint">·</span>
             <span className="text-emerald-600 dark:text-emerald-400">{counts.fired} 成功</span>
+            {okSilentCount > 0 && <span className="text-ink-muted">{okSilentCount} 静默</span>}
             <span className="text-signal-ink">{counts.missed} 错过</span>
             <span className="text-accent">{counts.skipped_busy} 跳过</span>
             <span className="text-rose-600 dark:text-rose-400">{counts.failed} 失败</span>

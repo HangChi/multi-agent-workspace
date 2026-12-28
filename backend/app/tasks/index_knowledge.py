@@ -12,6 +12,7 @@ from app.models.knowledge_base import KnowledgeBase, KnowledgeDocument
 from app.models.project_knowledge import ProjectKnowledgeDoc
 from app.services import (
     knowledge_base_service,
+    knowledge_sync_service,
     memory_service,
     project_context_service,
 )
@@ -105,4 +106,20 @@ def sweep_expired_memories_task() -> dict[str, int]:
     stats = asyncio.run(_sweep_expired_memories_async())
     if stats["user_expired"] or stats["project_expired"]:
         logger.info("expired_memories_swept", **stats)
+    return stats
+
+
+async def _scan_due_kb_sync_sources_async() -> dict[str, int]:
+    async with SessionLocal() as db:
+        stats = await knowledge_sync_service.scan_due_sync_sources(db)
+        await db.commit()
+        return stats
+
+
+@celery_app.task(name="app.tasks.index_knowledge.scan_due_kb_sync_sources")
+def scan_due_kb_sync_sources_task() -> dict[str, int]:
+    """Beat 周期任务（052）：每小时扫描到期的知识库外部同步源执行增量同步。"""
+    stats = asyncio.run(_scan_due_kb_sync_sources_async())
+    if stats["scanned"]:
+        logger.info("kb_sync_sources_scanned", **stats)
     return stats

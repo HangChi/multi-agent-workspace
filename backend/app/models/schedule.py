@@ -17,6 +17,7 @@
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -87,6 +88,12 @@ class Schedule(Base):
     target_id: Mapped[str] = mapped_column(Uuid(as_uuid=False), nullable=False)
     target_strategy: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
+    # ===== 模式与巡检心跳配置（053）=====
+    mode: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="dispatch", server_default="dispatch"
+    )
+    heartbeat_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
     # ===== 状态 =====
     enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="true"
@@ -104,6 +111,7 @@ class Schedule(Base):
             "missed",
             "skipped_busy",
             "failed",
+            "ok_silent",
             name="schedule_trigger_result",
         ),
         nullable=True,
@@ -151,6 +159,7 @@ class Schedule(Base):
         CheckConstraint(
             "target_type in ('agent', 'group')", name="ck_schedules_target_type"
         ),
+        CheckConstraint("mode in ('dispatch', 'heartbeat')", name="ck_schedules_mode"),
         # 扫描主查询路径：只扫启用中的到期规则（部分索引，避免全表扫）
         Index(
             "idx_schedules_due",
@@ -188,6 +197,7 @@ class ScheduleTrigger(Base):
             "missed",
             "skipped_busy",
             "failed",
+            "ok_silent",
             name="schedule_trigger_result",
         ),
         nullable=False,

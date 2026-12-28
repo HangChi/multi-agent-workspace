@@ -140,9 +140,13 @@ async def register(
 
 
 async def login(
-    db: AsyncSession, *, email: str, password: str
+    db: AsyncSession,
+    *,
+    email: str,
+    password: str,
+    totp_code: str | None = None,
 ) -> tuple[User, dict[str, str]]:
-    """登录：校验邮箱 + 密码 + 账号状态。
+    """登录：校验邮箱 + 密码 + 账号状态 +（可选）TOTP MFA。
 
     bcrypt 走线程池（`verify_password_async`），否则单次 ~174ms 的 CPU 活会把
     整个事件循环钉住，并发登录直接拖垮全站。
@@ -160,8 +164,119 @@ async def login(
         raise AppError("FORBIDDEN", "邮箱或密码错误")
     if user.status != "active":
         raise AppError("FORBIDDEN", "账号已被禁用")
+
+    # 054：已启用 TOTP MFA 的账号校验 6 位动态口令或一次性备用恢复码
+    if getattr(user, "mfa_enabled", False):
+        raw_code = (totp_code or "").strip()
+        if not raw_code:
+            raise AppError(
+                "MFA_REQUIRED",
+                "该账号已启用两步验证，请输入 6 位动态口令或备用恢复码",
+                status_code=403,
+            )
+        verified = verify_user_mfa_code(user, raw_code)
+        if not verified:
+            raise AppError("FORBIDDEN", "两步验证码或备用恢复码无效")
+        await db.flush()
+
     tokens = await _issue_tokens(user)
     return user, tokens
+
+
+def _build_mfa_cipher():
+    from app.core.config import settings
+    from app.core.secrets import CredentialCipher
+
+    return CredentialCipher.from_settings(
+        settings.mcp_credential_key or settings.jwt_secret,
+        settings.mcp_credential_keyring,
+    )
+
+
+def verify_user_mfa_code(user: User, code: str) -> bool:
+    """校验用户的 TOTP 6 位口令或消费一个一次性备用恢复码。"""
+    from app.core.secrets import EncryptedCredential
+    from app.core.totp import consume_backup_code, verify_totp_code
+
+    encrypted_raw = getattr(user, "mfa_secret_encrypted", None)
+    if encrypted_raw:
+        try:
+            cipher = _build_mfa_cipher()
+            if ":" in encrypted_raw:
+                ver, _, ct = encrypted_raw.partition(":")
+            else:
+                ver, ct = "v1", encrypted_raw
+            secret = cipher.decrypt(EncryptedCredential(ciphertext=ct, key_version=ver))
+            if verify_totp_code(secret, code):
+                return True
+        except Exception:  # noqa: BLE001, S110
+            pass
+
+    stored_hashes = getattr(user, "mfa_backup_codes_hash", None)
+    matched, remaining = consume_backup_code(code, stored_hashes)
+    if matched:
+        user.mfa_backup_codes_hash = remaining
+        return True
+    return False
+
+
+def mfa_setup_payload(user: User) -> dict[str, str]:
+    from app.core.totp import build_otpauth_uri, generate_totp_secret
+
+    secret = generate_totp_secret()
+    issuer = "Agent Workbench"
+    return {
+        "secret": secret,
+        "otpauth_uri": build_otpauth_uri(
+            secret=secret, email=user.email, issuer=issuer
+        ),
+        "issuer": issuer,
+    }
+
+
+async def enable_user_mfa(
+    db: AsyncSession, *, user: User, secret: str, totp_code: str
+) -> list[str]:
+    """校验动态口令后加密落库 TOTP 密钥、开启 MFA 并返回 8 个一次性备用恢复码。"""
+    from app.core.totp import (
+        generate_backup_codes,
+        hash_backup_codes,
+        verify_totp_code,
+    )
+
+    if getattr(user, "mfa_enabled", False):
+        raise AppError("CONFLICT", "当前账号已启用两步验证，请先关闭后再重新绑定")
+
+    cleaned_secret = secret.strip().upper()
+    if not verify_totp_code(cleaned_secret, totp_code):
+        raise AppError("INVALID_INPUT", "动态口令校验失败，请检查认证器时间并重试")
+
+    cipher = _build_mfa_cipher()
+    enc = cipher.encrypt(cleaned_secret)
+    encrypted = f"{enc.key_version}:{enc.ciphertext}"
+    backup_codes = generate_backup_codes(8)
+
+    user.mfa_secret_encrypted = encrypted
+    user.mfa_backup_codes_hash = hash_backup_codes(backup_codes)
+    user.mfa_enabled = True
+    await db.flush()
+    return backup_codes
+
+
+async def disable_user_mfa(
+    db: AsyncSession, *, user: User, password: str, code: str
+) -> None:
+    """关闭 MFA 必须同时核验登录密码与有效的 TOTP 口令或备用恢复码。"""
+    if not user.mfa_enabled:
+        raise AppError("INVALID_INPUT", "当前账号尚未启用两步验证")
+    if not await verify_password_async(password, user.password_hash):
+        raise AppError("FORBIDDEN", "当前密码错误")
+    if not verify_user_mfa_code(user, code):
+        raise AppError("FORBIDDEN", "动态口令或备用恢复码无效")
+    user.mfa_enabled = False
+    user.mfa_secret_encrypted = None
+    user.mfa_backup_codes_hash = None
+    await db.flush()
 
 
 async def revoke(refresh_token: str) -> None:

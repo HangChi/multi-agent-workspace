@@ -45,11 +45,13 @@ import { Modal } from '../components/ui/Modal'
 import { Input } from '../components/ui/Field'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
+import { useT } from '../i18n'
 import { CardSkeleton } from '../components/ui/Skeleton'
 import { useToast } from '../components/ui/useToast'
 import { useAuth } from '../hooks/useAuth'
 
 export function AgentTemplatesPage({ embedded = false }: { embedded?: boolean } = {}) {
+  const t = useT()
   const qc = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
@@ -197,8 +199,8 @@ export function AgentTemplatesPage({ embedded = false }: { embedded?: boolean } 
     <>
       {!embedded && (
         <PageHeader
-          title="Agent 模板"
-          description="把调好的配置沉淀成模板，创建 Agent 时一键复用。模板是快照——改模板不会改动已创建的 Agent。"
+          title={t('page.templates.title')}
+          description={t('page.templates.desc')}
           icon={<Icon name="layers" />}
         />
       )}

@@ -21,8 +21,13 @@ from app.schemas.knowledge_base import (
     KnowledgeDocumentCreate,
     KnowledgeDocumentList,
     KnowledgeDocumentOut,
+    KnowledgeSyncRunOut,
+    KnowledgeSyncSourceCreate,
+    KnowledgeSyncSourceList,
+    KnowledgeSyncSourceOut,
+    KnowledgeSyncSourceUpdate,
 )
-from app.services import knowledge_base_service
+from app.services import knowledge_base_service, knowledge_sync_service
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/knowledge-bases", tags=["knowledge-bases"])
@@ -292,3 +297,123 @@ async def delete_kb_mount(
         detail={"mount_id": mount_id},
     )
     await db.commit()
+
+
+# ======================== 052 知识库外部同步源端点 ========================
+
+
+@router.get("/{kb_id}/sync-sources", response_model=KnowledgeSyncSourceList)
+async def list_kb_sync_sources(kb_id: ResourceId, user: CurrentUser, db: DB):
+    items = await knowledge_sync_service.list_sync_sources(db, kb_id, user.id)
+    return KnowledgeSyncSourceList(items=items, total=len(items))
+
+
+@router.post(
+    "/{kb_id}/sync-sources",
+    response_model=KnowledgeSyncSourceOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_kb_sync_source(
+    kb_id: ResourceId,
+    payload: KnowledgeSyncSourceCreate,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+):
+    out = await knowledge_sync_service.create_sync_source(db, kb_id, user.id, payload)
+    await write_audit(
+        db,
+        user_id=user.id,
+        action="knowledge_base_sync_source_create",
+        target_type="knowledge_base",
+        target_id=kb_id,
+        detail={"source_id": out.id, "source_type": out.source_type},
+    )
+    await db.commit()
+    return out
+
+
+@router.patch(
+    "/{kb_id}/sync-sources/{source_id}",
+    response_model=KnowledgeSyncSourceOut,
+)
+async def update_kb_sync_source(
+    kb_id: ResourceId,
+    source_id: ResourceId,
+    payload: KnowledgeSyncSourceUpdate,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+):
+    out = await knowledge_sync_service.update_sync_source(
+        db, kb_id, source_id, user.id, payload
+    )
+    await write_audit(
+        db,
+        user_id=user.id,
+        action="knowledge_base_sync_source_update",
+        target_type="knowledge_base",
+        target_id=kb_id,
+        detail={
+            "source_id": out.id,
+            "enabled": out.enabled,
+            "rotated_token": payload.auth_token is not None,
+        },
+    )
+    await db.commit()
+    return out
+
+
+@router.delete(
+    "/{kb_id}/sync-sources/{source_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_kb_sync_source(
+    kb_id: ResourceId,
+    source_id: ResourceId,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+):
+    await knowledge_sync_service.delete_sync_source(db, kb_id, source_id, user.id)
+    await write_audit(
+        db,
+        user_id=user.id,
+        action="knowledge_base_sync_source_delete",
+        target_type="knowledge_base",
+        target_id=kb_id,
+        detail={"source_id": source_id},
+    )
+    await db.commit()
+
+
+@router.post(
+    "/{kb_id}/sync-sources/{source_id}/sync",
+    response_model=KnowledgeSyncRunOut,
+)
+async def trigger_kb_sync_source(
+    kb_id: ResourceId,
+    source_id: ResourceId,
+    _m: MemberUser,
+    user: CurrentUser,
+    db: DB,
+):
+    res = await knowledge_sync_service.trigger_sync_source_now(
+        db, kb_id, source_id, user.id
+    )
+    await write_audit(
+        db,
+        user_id=user.id,
+        action="knowledge_base_sync_run",
+        target_type="knowledge_base",
+        target_id=kb_id,
+        detail={
+            "source_id": source_id,
+            "status": res.status,
+            "created": res.created,
+            "updated": res.updated,
+            "skipped": res.skipped,
+        },
+    )
+    await db.commit()
+    return res

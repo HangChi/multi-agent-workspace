@@ -32,6 +32,7 @@ import { Input, Select, Textarea } from '../components/ui/Field'
 import { Modal } from '../components/ui/Modal'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
+import { useT } from '../i18n'
 import { CardSkeleton } from '../components/ui/Skeleton'
 import { useConfirm } from '../components/ui/useConfirm'
 import { useToast } from '../components/ui/useToast'
@@ -46,6 +47,7 @@ const ASSERTION_OPTIONS: { value: AssertionKind; label: string }[] = [
 ]
 
 export function EvalsPage() {
+  const t = useT()
   const qc = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
@@ -234,8 +236,8 @@ export function EvalsPage() {
   return (
     <Page>
       <PageHeader
-        title="评测与调优（Evals）"
-        description="管理回归测试集与确定性断言，批量对比不同提示词/模型的通过率、评分、耗时与成本。"
+        title={t('page.evals.title')}
+        description={t('page.evals.desc')}
         actions={
           <Button variant="primary" size="sm" leftIcon="plus" onClick={() => setOpenCreateDs(true)}>
             新建数据集

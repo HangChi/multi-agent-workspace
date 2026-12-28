@@ -33,6 +33,7 @@ import { Icon } from '../components/ui/Icons'
 import type { IconName } from '../components/ui/Icons'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
+import { useT } from '../i18n'
 import { Pagination } from '../components/ui/Pagination'
 import { OptionCards } from '../components/ui/Segmented'
 import { CardSkeleton } from '../components/ui/Skeleton'
@@ -232,6 +233,7 @@ interface GroupPayload {
 const PAGE_SIZE = 8
 
 export function GroupPage() {
+  const t = useT()
   const qc = useQueryClient()
   const confirm = useConfirm()
   const toast = useToast()
@@ -455,8 +457,8 @@ export function GroupPage() {
   return (
     <Page>
       <PageHeader
-        title="Agent 组管理"
-        description="把多个 Agent 编成一组，按路由策略协调执行。"
+        title={t('page.groups.title')}
+        description={t('page.groups.desc')}
         icon={<Icon name="users" />}
         actions={
           <div className="flex items-center gap-2">

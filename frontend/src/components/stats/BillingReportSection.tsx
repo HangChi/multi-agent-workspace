@@ -101,7 +101,11 @@ export function BillingReportSection() {
         title="月度成本配额与多维账单报表"
         description={
           data
-            ? `${data.scope === 'global' ? '全组织汇总口径' : '个人账单口径'} · 共 ${data.total_runs} 次计费运行 · 合计 ¥${formatCostYuan(data.total_cost_cents, data.total_cost_micros)}`
+            ? `${data.scope === 'global' ? '全组织汇总口径' : '个人账单口径'} · 共 ${data.total_runs} 次计费运行 · 合计 ¥${formatCostYuan(data.total_cost_cents, data.total_cost_micros)}${
+                data.cache_stats && data.cache_stats.prompt_tokens > 0
+                  ? ` · 缓存命中 ${(data.cache_stats.cache_hit_rate * 100).toFixed(1)}%（省 ¥${formatCostYuan(data.cache_stats.cache_saved_cents, data.cache_stats.cache_saved_micros)}）`
+                  : ''
+              }`
             : '按项目、部门与模型三维核算成本消耗与月度配额水位'
         }
         icon={

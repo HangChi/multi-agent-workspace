@@ -8,6 +8,8 @@ export type RoutingStrategy =
 export type GraphConditionKind =
   'always' | 'contains' | 'not_contains' | 'regex' | 'llm_judge' | 'json_path' | 'otherwise'
 
+export type GraphNodeType = 'agent' | 'http' | 'transform' | 'approval'
+
 export interface GraphEdgeCondition {
   kind: GraphConditionKind
   value?: string | null
@@ -15,13 +17,15 @@ export interface GraphEdgeCondition {
 
 export interface GraphNodeSpec {
   id: string
-  agent_id: string
+  node_type?: GraphNodeType
+  agent_id?: string | null
   label?: string | null
   join_mode?: 'any' | 'all'
   join_sources?: string[] | null
   max_visits?: number
   prompt_appendix?: string | null
   sub_group_id?: string | null
+  node_config?: Record<string, unknown> | null
 }
 
 export interface GraphEdgeDef {

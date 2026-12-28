@@ -338,6 +338,37 @@ class SandboxExecutor(ToolExecutor):
         }
         return result
 
+    def _create_sandbox_run(
+        self, *, code: str, timeout_s: int | None
+    ) -> SandboxRun | Any:
+        """按 `settings.sbx_backend` 构造 Docker 或 Kubernetes 原生隔离沙箱执行器（055）。"""
+        if settings.sbx_backend.strip().lower() == "kubernetes":
+            from app.executors.k8s_sandbox_client import KubernetesSandboxRun
+
+            return KubernetesSandboxRun(
+                execution_id=self.execution_id,
+                language=self.language,  # type: ignore[arg-type]
+                code=code,
+                timeout_s=timeout_s,
+                abort_check=self.abort_check,
+                input_files=self.input_files,
+                upstream_files=self.upstream_files,
+                image=self.image_override,
+            )
+        return SandboxRun(
+            execution_id=self.execution_id,
+            language=self.language,  # type: ignore[arg-type]
+            code=code,
+            timeout_s=timeout_s,
+            abort_check=self.abort_check,
+            client=self.client,
+            egress_snapshot=self.egress_snapshot,
+            output_callback=self.output_callback,
+            input_files=self.input_files,
+            upstream_files=self.upstream_files,
+            image=self.image_override,
+        )
+
     def _execute_sync(self, code: str, timeout_s: int | None) -> dict[str, Any]:
         if len(code.encode("utf-8")) > settings.sbx_code_max_bytes:
             return {
@@ -389,19 +420,7 @@ class SandboxExecutor(ToolExecutor):
                     "stderr": "",
                     "message": f"{_ERROR_MESSAGES['infra']}（{exc}）",
                 }
-        run = SandboxRun(
-            execution_id=self.execution_id,
-            language=self.language,  # type: ignore[arg-type]
-            code=code,
-            timeout_s=timeout_s,
-            abort_check=self.abort_check,
-            client=self.client,
-            egress_snapshot=self.egress_snapshot,
-            output_callback=self.output_callback,
-            input_files=self.input_files,
-            upstream_files=self.upstream_files,
-            image=self.image_override,
-        )
+        run = self._create_sandbox_run(code=code, timeout_s=timeout_s)
         try:
             with run:
                 outcome = run.execute()

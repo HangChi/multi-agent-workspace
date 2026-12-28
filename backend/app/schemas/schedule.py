@@ -17,10 +17,49 @@ PATCH 时「没传这个字段」与「传了 null」在 Pydantic 里无法区�
 
 from datetime import datetime
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.request import Priority
+
+
+class ScheduleMode(str, Enum):
+    """调度模式（053）：普通定时建单（dispatch）或长期岗巡检心跳（heartbeat）。"""
+
+    dispatch = "dispatch"
+    heartbeat = "heartbeat"
+
+
+HeartbeatSignal = Literal[
+    "blocked_requests",
+    "failed_runs",
+    "stale_approvals",
+    "branch_conflicts",
+]
+
+
+def _default_heartbeat_signals() -> list[HeartbeatSignal]:
+    return [
+        "blocked_requests",
+        "failed_runs",
+        "stale_approvals",
+        "branch_conflicts",
+    ]
+
+
+class HeartbeatConfig(BaseModel):
+    """周期巡检心跳配置（053）。"""
+
+    project_id: str | None = None
+    check_signals: list[HeartbeatSignal] = Field(
+        default_factory=_default_heartbeat_signals
+    )
+    quiet_if_healthy: bool = True
+    always_invoke_agent: bool = False
+    notify_on_alert: bool = True
+    stale_approval_minutes: int = Field(default=60, ge=5, le=1440)
+    custom_checklist: str | None = Field(default=None, max_length=2000)
 
 
 class ScheduleTargetType(str, Enum):
@@ -42,6 +81,7 @@ class ScheduleTriggerResult(str, Enum):
     missed = "missed"
     skipped_busy = "skipped_busy"
     failed = "failed"
+    ok_silent = "ok_silent"
 
 
 class TargetStatus(str, Enum):
@@ -107,6 +147,8 @@ class ScheduleCreate(BaseModel):
     template: ScheduleTemplate
     target: ScheduleTarget
     enabled: bool = True
+    mode: ScheduleMode = ScheduleMode.dispatch
+    heartbeat_config: HeartbeatConfig | None = None
 
     @field_validator("name")
     @classmethod
@@ -169,6 +211,8 @@ class ScheduleUpdate(BaseModel):
     template: ScheduleTemplatePatch | None = None
     target: ScheduleTarget | None = None
     enabled: bool | None = None
+    mode: ScheduleMode | None = None
+    heartbeat_config: HeartbeatConfig | None = None
 
     @field_validator("name")
     @classmethod
@@ -227,6 +271,8 @@ class ScheduleOut(BaseModel):
     template: ScheduleTemplate
     target: ScheduleTargetOut
     enabled: bool
+    mode: ScheduleMode = ScheduleMode.dispatch
+    heartbeat_config: HeartbeatConfig | None = None
     next_run_at: datetime | None = None
     last_run_at: datetime | None = None
     last_result: ScheduleTriggerResult | None = None
@@ -276,6 +322,7 @@ class TriggerCounts(BaseModel):
     missed: int = 0
     skipped_busy: int = 0
     failed: int = 0
+    ok_silent: int = 0
 
 
 class TriggerListOut(BaseModel):

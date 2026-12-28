@@ -36,6 +36,7 @@ import { Input, Select } from '../components/ui/Field'
 import { Modal } from '../components/ui/Modal'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
+import { useT } from '../i18n'
 import { CardSkeleton } from '../components/ui/Skeleton'
 import { useConfirm } from '../components/ui/useConfirm'
 import { useToast } from '../components/ui/useToast'
@@ -53,6 +54,7 @@ const STATUS_LABEL = {
 } as const
 
 export function NotificationChannelsPage() {
+  const t = useT()
   const qc = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
@@ -131,8 +133,8 @@ export function NotificationChannelsPage() {
   return (
     <Page>
       <PageHeader
-        title="通知渠道"
-        description="把站内通知接到企业 IM 机器人、邮件（SMTP）、短信（SMS）或内部 Webhook 网关。"
+        title={t('page.notifications.title')}
+        description={t('page.notifications.desc')}
         actions={
           <Button leftIcon="plus" onClick={() => setShowCreate(true)}>
             新建通道

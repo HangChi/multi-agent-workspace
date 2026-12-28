@@ -24,6 +24,7 @@ from app.executors.llm import LiteLLMClient, LLMClientError
 from app.models.agent import Agent
 from app.models.request import Request
 from app.models.run import Run
+from app.orchestrator.deterministic_nodes import validate_deterministic_node_config
 from app.orchestrator.state_machine import RunStatus, transition
 from app.schemas.workflow_graph import (
     GraphEdgeCondition,
@@ -64,6 +65,7 @@ def validate_graph_spec(
     for node in spec.nodes:
         if node.id in nodes_by_id:
             raise AppError("INVALID_INPUT", f"图节点 ID 重复：{node.id}")
+        validate_deterministic_node_config(node)
         nodes_by_id[node.id] = node
 
     in_degree: dict[str, int] = {nid: 0 for nid in nodes_by_id}
@@ -178,8 +180,8 @@ def validate_graph_spec(
 
 
 def ordered_unique_agent_ids(spec: WorkflowGraphSpec) -> list[str]:
-    """提取图节点引用的去重有序 Agent ID 列表，用于与 group_members 保持一致。"""
-    return list(dict.fromkeys(node.agent_id for node in spec.nodes))
+    """提取图节点引用的去重有序 Agent ID 列表（忽略零 LLM 确定性节点）。"""
+    return list(dict.fromkeys(node.agent_id for node in spec.nodes if node.agent_id))
 
 
 def resolve_group_graph_spec(group: Any) -> WorkflowGraphSpec:
@@ -193,7 +195,9 @@ def resolve_group_graph_spec(group: Any) -> WorkflowGraphSpec:
     if isinstance(raw_graph, dict) and raw_graph.get("nodes"):
         spec = validate_graph_spec(raw_graph)
         inactive_or_missing = [
-            n.id for n in spec.nodes if n.agent_id not in active_agent_ids
+            n.id
+            for n in spec.nodes
+            if n.node_type == "agent" and n.agent_id not in active_agent_ids
         ]
         if inactive_or_missing:
             raise ValueError(
@@ -772,17 +776,50 @@ async def advance_graph(
         enabled_tools = [
             spec_item.name for spec_item in await enabled_tool_specs(db, lock=True)
         ]
-        target_agent_ids = list({tn.agent_id for tn in dedup_spawn})
-        agents_by_id = {
-            a.id: a
-            for a in (
-                await db.execute(select(Agent).where(Agent.id.in_(target_agent_ids)))
-            )
-            .scalars()
-            .all()
-        }
+        target_agent_ids = list(
+            {
+                tn.agent_id
+                for tn in dedup_spawn
+                if tn.node_type == "agent" and tn.agent_id
+            }
+        )
+        agents_by_id = (
+            {
+                a.id: a
+                for a in (
+                    await db.execute(
+                        select(Agent).where(Agent.id.in_(target_agent_ids))
+                    )
+                )
+                .scalars()
+                .all()
+            }
+            if target_agent_ids
+            else {}
+        )
         for tnode in dedup_spawn:
-            ag = agents_by_id.get(tnode.agent_id)
+            next_seq += 1
+            if tnode.node_type != "agent":
+                child = Run(
+                    request_id=parent.request_id,
+                    parent_run_id=parent.id,
+                    owner_id=parent.owner_id,
+                    assignee_type="group",
+                    assignee_id=parent.assignee_id,
+                    strategy="graph",
+                    sequence=next_seq,
+                    graph_node_id=tnode.id,
+                    status="queued",
+                    model=f"deterministic:{tnode.node_type}",
+                    tool_grants_snapshot=[],
+                )
+                db.add(child)
+                await db.flush()
+                siblings.append(child)
+                new_run_ids.append(child.id)
+                continue
+
+            ag = agents_by_id.get(tnode.agent_id or "")
             if ag is None or ag.status != "active":
                 await _fail_graph_parent(
                     db,
@@ -794,7 +831,6 @@ async def advance_graph(
                     pending_joins=pending_joins,
                 )
                 return
-            next_seq += 1
             child = Run(
                 request_id=parent.request_id,
                 parent_run_id=parent.id,

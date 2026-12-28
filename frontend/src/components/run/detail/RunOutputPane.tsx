@@ -52,6 +52,7 @@ interface Props {
   codeDiffLoading?: boolean
   onRefreshCodeDiff?: () => void
   onCodeDiffUpdated?: (updated: api.RunCodeChange) => void
+  onCodeDiffFollowupStarted?: () => void
   runTrace?: api.RunTrace | null
   runTraceLoading?: boolean
   onRefreshTrace?: () => void
@@ -90,6 +91,7 @@ export function RunOutputPane({
   codeDiffLoading = false,
   onRefreshCodeDiff,
   onCodeDiffUpdated,
+  onCodeDiffFollowupStarted,
   runTrace = null,
   runTraceLoading = false,
   onRefreshTrace,
@@ -133,6 +135,7 @@ export function RunOutputPane({
           readOnly={readOnly}
           onRefresh={() => onRefreshCodeDiff?.()}
           onUpdated={onCodeDiffUpdated}
+          onFollowupStarted={onCodeDiffFollowupStarted}
         />
       ) : activeTab === 'blackboard' && !inspectedStep ? (
         <RunBlackboardPanel

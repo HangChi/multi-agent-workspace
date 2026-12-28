@@ -437,3 +437,18 @@ NODE_PATH=$HOME/.workbuddy/binaries/node/workspace/node_modules \
 
 `mock-llm/` 是 S5 验证用的 OpenAI 兼容网关（关键词路由：`FAIL` / `补充信息` / 正常两轮 ReAct），
 不参与生产镜像构建（后端镜像构建上下文是 `backend/`）。
+
+## Kubernetes 集群化部署（055）
+
+`deploy/helm/agent-workbench`（Chart `0.55.0`）支持无 `docker.sock` 的 Kubernetes 原生隔离沙箱与完整生产护栏：
+
+```bash
+helm upgrade --install agent-workbench deploy/helm/agent-workbench \
+  --namespace agent-workbench --create-namespace \
+  --set sandbox.backend=kubernetes \
+  --set sandbox.runtimeClassName=gvisor \
+  --set serviceMonitor.enabled=true
+```
+
+- **原生 Pod 沙箱（`SBX_BACKEND=kubernetes`）**：Worker 通过最小权限 `ServiceAccount` / `Role`（`rbac-sandbox.yaml`）直接调用集群 API 启动短命非特权沙箱 Pod（`automountServiceAccountToken=false`、`runAsNonRoot`、`readOnlyRootFilesystem`、`capabilities.drop=[ALL]`），摆脱对宿主机 Docker Daemon 的依赖。
+- **变更安全与高可用**：内置 `pre-install,pre-upgrade` 自动 `alembic upgrade head` 迁移钩子（`migration-job.yaml`）、沙箱零信任 `NetworkPolicy`（严封私网 RFC1918 与 `169.254.169.254` 云元数据，`networkpolicy.yaml`）、核心组件 `PodDisruptionBudget`（`pdb.yaml`）及可选 Prometheus `ServiceMonitor`（`servicemonitor.yaml`）。

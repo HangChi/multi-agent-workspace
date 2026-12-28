@@ -5,8 +5,21 @@ import type { RequestPriority } from './requests'
 // ---------- 定时调度（004，T050）----------
 
 export type ScheduleTargetType = 'agent' | 'group'
-export type ScheduleTriggerResult = 'fired' | 'missed' | 'skipped_busy' | 'failed'
+export type ScheduleMode = 'dispatch' | 'heartbeat'
+export type HeartbeatSignal =
+  'blocked_requests' | 'failed_runs' | 'stale_approvals' | 'branch_conflicts'
+export type ScheduleTriggerResult = 'fired' | 'missed' | 'skipped_busy' | 'failed' | 'ok_silent'
 export type TargetStatus = 'active' | 'archived' | 'missing'
+
+export interface HeartbeatConfig {
+  project_id?: string | null
+  check_signals?: HeartbeatSignal[]
+  quiet_if_healthy?: boolean
+  always_invoke_agent?: boolean
+  notify_on_alert?: boolean
+  stale_approval_minutes?: number
+  custom_checklist?: string | null
+}
 
 export interface ScheduleTemplate {
   title: string
@@ -39,6 +52,8 @@ export interface Schedule {
   template: ScheduleTemplate
   target: ScheduleTargetOut
   enabled: boolean
+  mode?: ScheduleMode
+  heartbeat_config?: HeartbeatConfig | null
   next_run_at: string | null
   last_run_at: string | null
   last_result: ScheduleTriggerResult | null
@@ -56,6 +71,8 @@ export interface ScheduleCreateRequest {
   template: ScheduleTemplate
   target: ScheduleTarget
   enabled?: boolean
+  mode?: ScheduleMode
+  heartbeat_config?: HeartbeatConfig | null
 }
 
 /**
@@ -74,6 +91,8 @@ export interface ScheduleUpdateRequest {
   template?: Partial<ScheduleTemplate>
   target?: ScheduleTarget
   enabled?: boolean
+  mode?: ScheduleMode
+  heartbeat_config?: HeartbeatConfig | null
 }
 
 export interface ScheduleList {
@@ -101,6 +120,7 @@ export interface TriggerCounts {
   missed: number
   skipped_busy: number
   failed: number
+  ok_silent?: number
 }
 
 export interface TriggerList {

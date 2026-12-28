@@ -165,6 +165,179 @@ class GuardrailViolation:
     severity: str = "block"
 
 
+@dataclass(frozen=True)
+class DynamicPolicyRule:
+    """054：可配置动态护栏规则的内存投影（解耦 ORM 以便纯函数单测与热执行）。"""
+
+    id: str
+    name: str
+    direction: str  # outbound_input | outbound_output | tool_args
+    pattern_type: str  # keyword | regex
+    pattern: str
+    action: str  # warn | redact | block
+    replacement: str = "[REDACTED_POLICY]"
+
+
+@dataclass(frozen=True)
+class GuardrailHit:
+    policy_id: str | None
+    rule_name: str
+    direction: str
+    action: str
+    sample_preview: str
+
+
+@dataclass(frozen=True)
+class GuardrailEvaluationResult:
+    text: str
+    blocked: bool
+    block_reason: str | None
+    hits: list[GuardrailHit]
+
+
+_REDOS_NESTED_QUANTIFIER_RE = re.compile(
+    r"\([^()]*[+*][^()]*\)[+*?]|\([^()]*\{[0-9,]+\}[^()]*\)[+*?]"
+)
+
+
+def validate_safe_regex(pattern: str) -> re.Pattern[str]:
+    """校验管理员配置的自定义正则：长度 ≤ 300、合法语法、拦截典型 ReDoS 嵌套量词。"""
+    from app.api.errors import AppError
+
+    raw = (pattern or "").strip()
+    if not raw:
+        raise AppError("INVALID_INPUT", "护栏匹配式不能为空")
+    if len(raw) > 300:
+        raise AppError("INVALID_INPUT", "正则表达式长度不得超过 300 字符")
+    if _REDOS_NESTED_QUANTIFIER_RE.search(raw):
+        raise AppError(
+            "INVALID_INPUT",
+            "正则表达式包含高危嵌套量词（存在 ReDoS 回溯风险），请改写为非回溯表达式",
+        )
+    try:
+        return re.compile(raw, re.IGNORECASE)
+    except re.error as exc:
+        raise AppError("INVALID_INPUT", f"正则表达式语法非法：{exc}") from exc
+
+
+def evaluate_guardrail_policies(
+    text: str,
+    *,
+    direction: str,
+    custom_policies: tuple[DynamicPolicyRule, ...] | list[DynamicPolicyRule] = (),
+    include_builtin: bool = True,
+) -> GuardrailEvaluationResult:
+    """按指定方向评估内置脱敏规则 + 管理员动态护栏策略，返回最终文本与命中列表。"""
+    if not text:
+        return GuardrailEvaluationResult(
+            text=text, blocked=False, block_reason=None, hits=[]
+        )
+
+    current = text
+    hits: list[GuardrailHit] = []
+    blocked = False
+    block_reason: str | None = None
+
+    # 1. 内置 PII / 密钥脱敏（输入出站与输出防泄露均适用）
+    if include_builtin and direction in {"outbound_input", "outbound_output"}:
+        cleaned, builtin_hits = redact_sensitive_text(current)
+        if builtin_hits:
+            current = cleaned
+            for rule_name in builtin_hits:
+                hits.append(
+                    GuardrailHit(
+                        policy_id=None,
+                        rule_name=f"builtin:{rule_name}",
+                        direction=direction,
+                        action="redact",
+                        sample_preview=current[:180],
+                    )
+                )
+
+    # 2. 自定义策略（按顺序执行，命中 block 立即截断）
+    for policy in custom_policies:
+        if policy.direction != direction:
+            continue
+        matched = False
+        if policy.pattern_type == "keyword":
+            kw = policy.pattern.strip()
+            if kw and kw.lower() in current.lower():
+                matched = True
+                if policy.action == "redact":
+                    current = re.sub(
+                        re.escape(kw),
+                        policy.replacement or "[REDACTED_POLICY]",
+                        current,
+                        flags=re.IGNORECASE,
+                    )
+        elif policy.pattern_type == "regex":
+            try:
+                compiled = validate_safe_regex(policy.pattern)
+            except Exception:  # noqa: BLE001, S112
+                continue
+            if compiled.search(current):
+                matched = True
+                if policy.action == "redact":
+                    current = compiled.sub(
+                        policy.replacement or "[REDACTED_POLICY]",
+                        current,
+                    )
+
+        if matched:
+            if policy.action == "block":
+                blocked = True
+                block_reason = f"内容命中安全护栏拦截策略「{policy.name}」"
+                hits.append(
+                    GuardrailHit(
+                        policy_id=policy.id,
+                        rule_name=policy.name,
+                        direction=direction,
+                        action="block",
+                        sample_preview=f"[BLOCKED by {policy.name}]",
+                    )
+                )
+                return GuardrailEvaluationResult(
+                    text=f"[安全护栏拦截] {block_reason}，原始输出已阻断展示。",
+                    blocked=True,
+                    block_reason=block_reason,
+                    hits=hits,
+                )
+            hits.append(
+                GuardrailHit(
+                    policy_id=policy.id,
+                    rule_name=policy.name,
+                    direction=direction,
+                    action=policy.action,
+                    sample_preview=current[:180],
+                )
+            )
+
+    return GuardrailEvaluationResult(
+        text=current,
+        blocked=blocked,
+        block_reason=block_reason,
+        hits=hits,
+    )
+
+
+def scan_llm_output(
+    text: str,
+    *,
+    custom_policies: tuple[DynamicPolicyRule, ...] | list[DynamicPolicyRule] = (),
+) -> GuardrailEvaluationResult:
+    """054：模型最终输出防泄露扫描快捷入口。"""
+    if not settings.guardrails_enabled or not settings.guardrails_scan_output:
+        return GuardrailEvaluationResult(
+            text=text, blocked=False, block_reason=None, hits=[]
+        )
+    return evaluate_guardrail_policies(
+        text,
+        direction="outbound_output",
+        custom_policies=custom_policies,
+        include_builtin=settings.guardrails_redact_pii,
+    )
+
+
 def redact_sensitive_text(text: str) -> tuple[str, list[str]]:
     """对出站文本执行敏感信息脱敏，返回 `(脱敏后文本, 命中规则名列表)`。"""
     if not text:
