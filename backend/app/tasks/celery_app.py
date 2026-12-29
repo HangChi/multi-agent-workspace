@@ -88,6 +88,11 @@ celery_app.conf.beat_schedule = {
         "task": "app.tasks.maintenance.run_data_retention_cleanup",
         "schedule": crontab(hour=4, minute=0),
     },
+    # 高并发优化：将 Redis 缓冲的 API Key 使用计数批量刷回数据库，消除认证路径热行写锁
+    "flush-api-key-usage": {
+        "task": "app.tasks.maintenance.flush_api_key_usage",
+        "schedule": crontab(minute="*"),
+    },
 }
 
 

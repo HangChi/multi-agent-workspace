@@ -210,3 +210,21 @@ def run_data_retention_cleanup_task() -> dict[str, int]:
     if not summary.get("skipped"):
         logger.info("data_retention_cleanup_done", **summary)
     return summary
+
+
+@celery_app.task(name="app.tasks.maintenance.flush_api_key_usage")
+def flush_api_key_usage_task() -> int:
+    """将 Redis 中缓冲的 API Key 使用计数与最近活跃时间批量刷回 PostgreSQL。"""
+    from app.services.api_key_service import flush_api_key_usage
+
+    async def _run() -> int:
+        async with SessionLocal() as db:
+            updated = await flush_api_key_usage(db)
+            if updated:
+                await db.commit()
+            return updated
+
+    updated = asyncio.run(_run())
+    if updated:
+        logger.info("flush_api_key_usage_done", keys=updated)
+    return updated

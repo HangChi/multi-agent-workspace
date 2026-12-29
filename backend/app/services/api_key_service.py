@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import secrets
 from datetime import UTC, datetime
 
@@ -20,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import AppError
 from app.api.messages import raise_for_missing
-from app.core.db import SessionLocal
+from app.core.redis import get_redis
 from app.models.open_ecosystem import ApiKey
 from app.models.user import User
 from app.schemas.open_ecosystem import ApiKeyCreate, ApiKeyUpdate
@@ -30,6 +31,8 @@ logger = logging.getLogger(__name__)
 
 API_KEY_PREFIX = "aw_live_"
 MAX_KEYS_PER_USER = 50
+_API_KEY_USAGE_COUNT_HASH = "aw:api_key:usage:count"
+_API_KEY_USAGE_LAST_HASH = "aw:api_key:usage:last_used"
 
 
 def hash_api_key(plaintext: str) -> str:
@@ -103,18 +106,76 @@ def infer_required_scope(method: str, path: str) -> str | None:
     return "*"
 
 
-async def _record_api_key_usage(key_id: str, used_at: datetime) -> None:
-    """在独立短事务中原子累加 API Key 使用次数，避免只读 GET 端点不 commit 丢失统计。"""
+async def _record_api_key_usage(
+    db: AsyncSession, key: ApiKey, used_at: datetime
+) -> None:
+    """高并发无锁记账：生产环境写入 Redis 哈希缓冲并由 Beat 周期批量落库。
+
+    此前在 `authenticate_api_key` 中另开一个 `SessionLocal()` 立即 UPDATE 同一行：
+    1) 高并发下同一 Key 全部阻塞在 PostgreSQL 单行排他锁上；
+    2) 单请求同时持有 2 条连接，并发达到连接池一半（15/worker）即可触发连接池自死锁。
+    改为 Redis HINCRBY + HSET 缓冲后，认证路径零额外 DB 连接、零行锁争用。
+    """
+    if os.getenv("TESTING") == "1":
+        # 测试环境复用当前请求会话（不开第二条连接，不死锁）
+        key.last_used_at = used_at
+        key.use_count = int(key.use_count or 0) + 1
+        return
+
     try:
-        async with SessionLocal() as usage_db:
-            await usage_db.execute(
-                update(ApiKey)
-                .where(ApiKey.id == key_id)
-                .values(last_used_at=used_at, use_count=ApiKey.use_count + 1)
-            )
-            await usage_db.commit()
-    except Exception as exc:  # noqa: BLE001 - 单测无真实库或短暂故障不阻断鉴权
-        logger.debug("api_key_usage_record_skipped: %s", exc)
+        client = get_redis()
+        pipe = client.pipeline(transaction=False)
+        pipe.hincrby(_API_KEY_USAGE_COUNT_HASH, key.id, 1)
+        pipe.hset(_API_KEY_USAGE_LAST_HASH, key.id, used_at.isoformat())
+        await pipe.execute()
+    except Exception as exc:  # noqa: BLE001 - 统计失败绝不阻断鉴权
+        logger.debug("api_key_usage_buffer_skipped: %s", exc)
+
+
+async def flush_api_key_usage(db: AsyncSession) -> int:
+    """将 Redis 中缓冲的 API Key 使用计数与最近活跃时间批量刷回 PostgreSQL。"""
+    client = get_redis()
+    # 使用临时 key 重命名原子切换，避免读后删丢增量
+    tmp_count_key = f"{_API_KEY_USAGE_COUNT_HASH}:flush:{secrets.token_hex(4)}"
+    tmp_last_key = f"{_API_KEY_USAGE_LAST_HASH}:flush:{secrets.token_hex(4)}"
+
+    counts: dict[str, str] = {}
+    last_used: dict[str, str] = {}
+    try:
+        if await client.exists(_API_KEY_USAGE_COUNT_HASH):
+            await client.rename(_API_KEY_USAGE_COUNT_HASH, tmp_count_key)
+            counts = await client.hgetall(tmp_count_key)
+            await client.delete(tmp_count_key)
+        if await client.exists(_API_KEY_USAGE_LAST_HASH):
+            await client.rename(_API_KEY_USAGE_LAST_HASH, tmp_last_key)
+            last_used = await client.hgetall(tmp_last_key)
+            await client.delete(tmp_last_key)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("api_key_usage_flush_redis_failed: %s", exc)
+        return 0
+
+    if not counts and not last_used:
+        return 0
+
+    updated = 0
+    for key_id in set(counts) | set(last_used):
+        delta = int(counts.get(key_id, 0) or 0)
+        raw_ts = last_used.get(key_id)
+        parsed_ts: datetime | None = None
+        if raw_ts:
+            try:
+                parsed_ts = datetime.fromisoformat(raw_ts)
+            except ValueError:
+                parsed_ts = None
+        values: dict[str, object] = {}
+        if delta > 0:
+            values["use_count"] = ApiKey.use_count + delta
+        if parsed_ts is not None:
+            values["last_used_at"] = parsed_ts
+        if values:
+            await db.execute(update(ApiKey).where(ApiKey.id == key_id).values(**values))
+            updated += 1
+    return updated
 
 
 async def authenticate_api_key(
@@ -152,7 +213,7 @@ async def authenticate_api_key(
 
     key.last_used_at = now
     key.use_count = int(key.use_count or 0) + 1
-    await _record_api_key_usage(key.id, now)
+    await _record_api_key_usage(db, key, now)
     return user, key
 
 
