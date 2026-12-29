@@ -919,9 +919,14 @@ class ReActRunner:
                         usage_payload["cache_saved_micros"] = cache_saved_micros
                     llm_output["usage"] = usage_payload
                 telemetry: dict[str, Any] = {
-                    "model": getattr(self.llm, "model", None)
+                    "model": getattr(resp, "resolved_model", None)
+                    or getattr(self.llm, "model", None)
                     or getattr(run, "model", None),
                 }
+                if getattr(resp, "fallback_used", False):
+                    telemetry["fallback_used"] = True
+                    if getattr(resp, "fallback_from_model", None):
+                        telemetry["fallback_from_model"] = resp.fallback_from_model
                 if first_token_at is not None:
                     telemetry["ttft_ms"] = max(
                         0, int((first_token_at - started) * 1000)

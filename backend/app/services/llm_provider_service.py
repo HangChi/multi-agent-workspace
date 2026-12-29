@@ -150,41 +150,131 @@ def _provider_custom_price(provider: LlmProvider) -> tuple[float, float] | None:
     return None
 
 
-async def resolve_llm_candidates(
-    db: AsyncSession | Any, model: str
-) -> list[dict[str, Any]]:
-    """返回有序多模型供应商候选列表（供运行时自动 Failover 与自定义单价计费）。"""
-    execute_fn = getattr(db, "execute", None)
-    if not callable(execute_fn):
+def parse_fallback_models_spec(spec: str, primary_model: str) -> list[str]:
+    """解析跨模型降级配置，返回按优先级排序且去重的降级模型列表（自动剔除主模型自身）。
+
+    支持三种格式：
+    1. JSON 对象：`{"DeepSeek-V4-Pro": ["Deepseek-V4.1-Flash", "qwen-flash"], "*": ["qwen-flash"]}`
+    2. 映射短语法：`DeepSeek-V4-Pro:Deepseek-V4.1-Flash|qwen-flash, *:qwen-flash`
+    3. 全局降级列表：`Deepseek-V4.1-Flash,qwen-flash`
+    """
+    raw = (spec or "").strip()
+    if not raw:
         return []
-    try:
-        res = await execute_fn(
-            select(LlmProvider)
-            .where(LlmProvider.enabled.is_(True))
-            .order_by(LlmProvider.priority.asc(), LlmProvider.created_at.asc())
+    primary_clean = (primary_model or "").strip()
+    primary_low = primary_clean.lower()
+    primary_short = primary_low.split("/", 1)[-1]
+
+    candidates: list[str] = []
+    if raw.startswith("{"):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            normalized_map = {
+                str(k).strip().lower(): v for k, v in parsed.items() if str(k).strip()
+            }
+            matched = (
+                normalized_map.get(primary_low)
+                or normalized_map.get(primary_short)
+                or normalized_map.get("*")
+            )
+            if isinstance(matched, str):
+                candidates.extend(
+                    part.strip() for part in matched.replace("|", ",").split(",")
+                )
+            elif isinstance(matched, list):
+                candidates.extend(str(item).strip() for item in matched)
+    elif ":" in raw:
+        mapping: dict[str, list[str]] = {}
+        for entry in raw.split(","):
+            item = entry.strip()
+            if not item or ":" not in item:
+                continue
+            src, _, targets = item.partition(":")
+            src_key = src.strip().lower()
+            target_list = [t.strip() for t in targets.split("|") if t.strip()]
+            if src_key and target_list:
+                mapping[src_key] = target_list
+        candidates.extend(
+            mapping.get(primary_low)
+            or mapping.get(primary_short)
+            or mapping.get("*")
+            or []
         )
-        scalars_fn = getattr(res, "scalars", None)
-        if not callable(scalars_fn):
-            return []
-        rows = list(scalars_fn().all())
-    except Exception:  # noqa: BLE001 - 轻量单测假 DB 不含 llm_providers 时平滑回退全局配置
+    else:
+        candidates.extend(part.strip() for part in raw.split(",") if part.strip())
+
+    seen: set[str] = {primary_low, primary_short}
+    result: list[str] = []
+    for name in candidates:
+        if not name:
+            continue
+        low = name.lower()
+        short = low.split("/", 1)[-1]
+        if low in seen or short in seen:
+            continue
+        seen.add(low)
+        seen.add(short)
+        result.append(name)
+    return result
+
+
+async def resolve_llm_candidates(
+    db: AsyncSession | Any,
+    model: str,
+    *,
+    fallback_models_spec: str | None = None,
+) -> list[dict[str, Any]]:
+    """返回有序多模型供应商候选列表（含同模型多供应商 Failover + 跨模型自动降级）。"""
+    spec = (
+        settings.llm_fallback_models
+        if fallback_models_spec is None
+        else fallback_models_spec
+    )
+    fallback_models = parse_fallback_models_spec(spec, model)
+
+    execute_fn = getattr(db, "execute", None)
+    rows: list[LlmProvider] = []
+    if callable(execute_fn):
+        try:
+            res = await execute_fn(
+                select(LlmProvider)
+                .where(LlmProvider.enabled.is_(True))
+                .order_by(LlmProvider.priority.asc(), LlmProvider.created_at.asc())
+            )
+            scalars_fn = getattr(res, "scalars", None)
+            if callable(scalars_fn):
+                rows = list(scalars_fn().all())
+        except Exception:  # noqa: BLE001 - 轻量单测假 DB 不含 llm_providers 时平滑回退全局配置
+            rows = []
+
+    if not rows:
         return []
 
-    ordered = select_providers_from_list(rows, model)
     candidates: list[dict[str, Any]] = []
-    for chosen in ordered:
-        try:
-            api_key = decrypt_api_key(chosen.api_key_ciphertext, chosen.key_version)
-        except ValueError:
-            continue
-        candidates.append(
-            {
-                "provider_id": chosen.id,
-                "base_url": chosen.base_url,
-                "api_key": api_key,
-                "custom_price_usd_per_1k": _provider_custom_price(chosen),
-            }
-        )
+    seen_pairs: set[tuple[str, str]] = set()
+    for target_model in [model, *fallback_models]:
+        ordered = select_providers_from_list(rows, target_model)
+        for chosen in ordered:
+            pair_key = (chosen.id, target_model.strip().lower())
+            if pair_key in seen_pairs:
+                continue
+            try:
+                api_key = decrypt_api_key(chosen.api_key_ciphertext, chosen.key_version)
+            except ValueError:
+                continue
+            seen_pairs.add(pair_key)
+            candidates.append(
+                {
+                    "provider_id": chosen.id,
+                    "base_url": chosen.base_url,
+                    "api_key": api_key,
+                    "model": target_model,
+                    "custom_price_usd_per_1k": _provider_custom_price(chosen),
+                }
+            )
     return candidates
 
 

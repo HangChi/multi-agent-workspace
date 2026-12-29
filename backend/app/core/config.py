@@ -195,6 +195,13 @@ class Settings(BaseSettings):
 
     # 054：Prompt Caching、输出侧防泄露扫描与高敏 MFA 治理
     llm_prompt_caching_enabled: bool = True
+    # 运行期 LLM 滑动窗口熔断器与跨模型自动降级链
+    llm_cb_enabled: bool = True
+    llm_cb_failure_threshold: int = 3
+    llm_cb_window_seconds: float = 60.0
+    llm_cb_cooldown_seconds: float = 45.0
+    # 支持映射格式 `modelA:fallback1|fallback2,modelB:fallback3`、JSON 或全局降级列表 `fallback1,fallback2`
+    llm_fallback_models: str = ""
     guardrails_scan_output: bool = True
     mfa_required_for_admins: bool = False
 

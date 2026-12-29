@@ -1783,6 +1783,21 @@ async def _execute(
                     )
 
             runner_extra["on_llm_endpoint_result"] = _record_health
+        else:
+            env_fallbacks = llm_provider_service.parse_fallback_models_spec(
+                settings.llm_fallback_models, agent.model
+            )
+            if env_fallbacks:
+                runner_extra["llm_fallback_endpoints"] = [
+                    {
+                        "provider_id": None,
+                        "base_url": settings.llm_base_url,
+                        "api_key": settings.llm_api_key,
+                        "model": fb_model,
+                        "custom_price_usd_per_1k": None,
+                    }
+                    for fb_model in env_fallbacks
+                ]
 
     runtime_extra_executors: dict[str, Any] = dict(external_executors)
     has_real_db = callable(getattr(db, "execute", None))

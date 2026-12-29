@@ -20,6 +20,11 @@ import structlog
 
 from app.core import metrics
 from app.core.config import settings
+from app.executors.llm_circuit_breaker import (
+    LLMCircuitBreaker,
+    endpoint_circuit_key,
+    get_default_circuit_breaker,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -103,6 +108,10 @@ class LLMResponse:
     needs_input: bool = False
     needs_input_message: str = ""
     multimodal_fallback: bool = False
+    # 实际响应的模型名与运行期熔断/跨模型降级标记
+    resolved_model: str = ""
+    fallback_used: bool = False
+    fallback_from_model: str | None = None
 
 
 _NON_VISION_ERROR_MARKERS = (
@@ -669,6 +678,8 @@ class LiteLLMClient:
         custom_price_usd_per_1k: tuple[float, float] | None = None,
         fallback_endpoints: list[dict[str, Any]] | None = None,
         on_endpoint_result: Callable[[str | None, bool, str | None], Any] | None = None,
+        circuit_breaker: LLMCircuitBreaker | None = None,
+        use_circuit_breaker: bool = True,
     ) -> None:
         self.api_key = api_key or settings.llm_api_key
         self.base_url = base_url or settings.llm_base_url
@@ -678,9 +689,24 @@ class LiteLLMClient:
         self.custom_price_usd_per_1k = custom_price_usd_per_1k
         self.fallback_endpoints = list(fallback_endpoints or [])
         self.on_endpoint_result = on_endpoint_result
+        self._explicit_circuit_breaker = circuit_breaker
+        self._use_circuit_breaker = use_circuit_breaker
         # 测试环境不配 key 时用假 key，避免 LiteLLM 启动报错
         if not self.api_key:
             self.api_key = "sk-test-placeholder"
+
+    def _active_circuit_breaker(self) -> LLMCircuitBreaker | None:
+        if not self._use_circuit_breaker:
+            return None
+        if self._explicit_circuit_breaker is not None:
+            return self._explicit_circuit_breaker
+        if not settings.llm_cb_enabled:
+            return None
+        return get_default_circuit_breaker(
+            failure_threshold=settings.llm_cb_failure_threshold,
+            window_seconds=settings.llm_cb_window_seconds,
+            cooldown_seconds=settings.llm_cb_cooldown_seconds,
+        )
 
     async def _notify_endpoint_result(
         self, provider_id: str | None, healthy: bool, error: str | None
@@ -714,19 +740,38 @@ class LiteLLMClient:
                 "provider_id": self.provider_id,
                 "base_url": self.base_url,
                 "api_key": self.api_key,
+                "model": self.model,
                 "custom_price_usd_per_1k": self.custom_price_usd_per_1k,
             },
             *self.fallback_endpoints,
         ]
+        breaker = self._active_circuit_breaker()
+        if breaker is not None and len(endpoints) > 1:
+            selected, skipped = breaker.select_endpoints(
+                endpoints, default_model=self.model
+            )
+            if skipped:
+                logger.info(
+                    "llm_circuit_breaker_skipped_open_endpoints",
+                    primary_model=self.model,
+                    skipped=skipped,
+                    remaining=len(selected),
+                )
+        else:
+            selected = list(enumerate(endpoints))
+
         last_error: LLMClientError | None = None
-        for idx, ep in enumerate(endpoints):
+        for pos, (orig_idx, ep) in enumerate(selected):
             ep_base_url = ep.get("base_url") or ""
             ep_api_key = ep.get("api_key") or "sk-test-placeholder"
             ep_provider_id = ep.get("provider_id")
+            ep_model = str(ep.get("model") or self.model)
             ep_price = ep.get("custom_price_usd_per_1k")
+            ep_cb_key = endpoint_circuit_key(ep)
             try:
                 resp = await self._chat_single_endpoint(
                     messages,
+                    model=ep_model,
                     base_url=ep_base_url,
                     api_key=ep_api_key,
                     custom_price_usd_per_1k=ep_price,
@@ -736,21 +781,39 @@ class LiteLLMClient:
                     on_chunk=on_chunk,
                     on_reasoning_chunk=on_reasoning_chunk,
                 )
+                if breaker is not None:
+                    breaker.record_success(ep_cb_key, ep_model)
                 await self._notify_endpoint_result(ep_provider_id, True, None)
+                resp.resolved_model = ep_model
+                resp.fallback_used = orig_idx > 0 or ep_model != self.model
+                if ep_model != self.model:
+                    resp.fallback_from_model = self.model
                 return resp
             except LLMClientError as exc:
                 last_error = exc
                 if exc.transient:
+                    if breaker is not None:
+                        cb_state = breaker.record_failure(
+                            ep_cb_key, ep_model, error=str(exc)
+                        )
+                        if cb_state == "open":
+                            logger.warning(
+                                "llm_circuit_breaker_opened",
+                                endpoint=ep_cb_key,
+                                model=ep_model,
+                                error=str(exc)[:200],
+                            )
                     await self._notify_endpoint_result(
                         ep_provider_id, False, str(exc)[:300]
                     )
-                    if idx + 1 < len(endpoints):
+                    if pos + 1 < len(selected):
+                        _, next_ep = selected[pos + 1]
                         logger.warning(
                             "llm_provider_failover",
-                            model=self.model,
+                            model=ep_model,
+                            next_model=next_ep.get("model") or self.model,
                             from_provider=ep_provider_id or "default",
-                            next_provider=endpoints[idx + 1].get("provider_id")
-                            or "fallback",
+                            next_provider=next_ep.get("provider_id") or "fallback",
                             error=str(exc)[:200],
                         )
                         continue
@@ -762,6 +825,7 @@ class LiteLLMClient:
         self,
         messages: list[dict[str, Any]],
         *,
+        model: str | None = None,
         base_url: str,
         api_key: str,
         custom_price_usd_per_1k: tuple[float, float] | None,
@@ -771,9 +835,10 @@ class LiteLLMClient:
         on_chunk: ChunkCallback | None = None,
         on_reasoning_chunk: ChunkCallback | None = None,
     ) -> LLMResponse:
+        effective_model = model or self.model
         want_stream = on_chunk is not None or on_reasoning_chunk is not None
         kwargs: dict[str, Any] = {
-            "model": litellm_model_name(self.model, base_url),
+            "model": litellm_model_name(effective_model, base_url),
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
@@ -788,7 +853,7 @@ class LiteLLMClient:
             kwargs["api_base"] = base_url
         effective_tools, tool_cache_injected = apply_tool_cache_breakpoint(
             tools,
-            model=self.model,
+            model=effective_model,
             enabled=settings.llm_prompt_caching_enabled,
         )
         if effective_tools:
@@ -799,7 +864,7 @@ class LiteLLMClient:
         has_images = _has_multimodal_images(messages)
         effective_messages, msg_cache_injected = apply_prompt_cache_breakpoints(
             messages,
-            model=self.model,
+            model=effective_model,
             enabled=settings.llm_prompt_caching_enabled,
         )
         cache_injected = msg_cache_injected or tool_cache_injected
@@ -934,12 +999,12 @@ class LiteLLMClient:
                 if content and on_chunk is not None:
                     await on_chunk(content)
         except TimeoutError as exc:
-            metrics.LLM_CALLS.inc(model=self.model, outcome="timeout")
+            metrics.LLM_CALLS.inc(model=effective_model, outcome="timeout")
             raise LLMClientError(
                 f"LLM 调用超时（{self.timeout_seconds:.0f}s）", transient=True
             ) from exc
         except Exception as exc:  # 网络/鉴权/限流统一转可读错误
-            metrics.LLM_CALLS.inc(model=self.model, outcome="error")
+            metrics.LLM_CALLS.inc(model=effective_model, outcome="error")
             # 瞬时判定（006 / spec FR-003）：
             # - 连接类底层异常（ConnectionError/TimeoutError/OSError）
             # - litellm 的网关侧错误：5xx、连接、超时、限流（退避正好治它）
@@ -951,17 +1016,19 @@ class LiteLLMClient:
             )
             raise LLMClientError(f"LLM 调用失败: {exc}", transient=transient) from exc
 
-        metrics.LLM_CALLS.inc(model=self.model, outcome="ok")
-        metrics.LLM_DURATION.observe(time.perf_counter() - started, model=self.model)
+        metrics.LLM_CALLS.inc(model=effective_model, outcome="ok")
+        metrics.LLM_DURATION.observe(
+            time.perf_counter() - started, model=effective_model
+        )
         (
             cost_micros,
             cache_saved_micros,
             cached_tokens,
             cache_creation_tokens,
         ) = usage_to_cost_breakdown(
-            self.model, usage, custom_price_usd_per_1k=custom_price_usd_per_1k
+            effective_model, usage, custom_price_usd_per_1k=custom_price_usd_per_1k
         )
-        metrics.LLM_COST.inc(cost_micros / 1_000_000, model=self.model)
+        metrics.LLM_COST.inc(cost_micros / 1_000_000, model=effective_model)
 
         prompt_tokens = int(_field(usage, "prompt_tokens") or 0) if usage else 0
         completion_tokens = int(_field(usage, "completion_tokens") or 0) if usage else 0
