@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 from collections import Counter
 from collections.abc import Sequence
@@ -10,6 +11,7 @@ from typing import Any
 
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.api.errors import AppError
 from app.api.messages import raise_for_missing
@@ -44,6 +46,8 @@ from app.services.project_context_service import (
 
 MAX_DOCS_PER_KB = 500
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+# 高并发保护：单次 BM25 检索扫描切片上限，避免超大知识库拖垮 API/Worker 内存与延迟
+_MAX_BM25_SCAN_CHUNKS = 4_000
 
 
 # ---------- 权限校验 ----------
@@ -719,7 +723,8 @@ async def hit_test_chunks(
             matches=[],
         )
 
-    bm25_scores = _score_chunks_bm25(chunks, clean_query)
+    # 高并发优化：CPU 密集型纯 Python BM25 分词计分下沉至线程池，避免阻塞 asyncio 事件循环
+    bm25_scores = await asyncio.to_thread(_score_chunks_bm25, chunks, clean_query)
     bm25_ranked = [
         idx for idx, _ in sorted(bm25_scores.items(), key=lambda p: (-p[1], p[0]))
     ]
@@ -748,12 +753,20 @@ async def hit_test_chunks(
                         if idx_opt is not None and sim > 0.0:
                             vector_scores[idx_opt] = sim
             if not pgvector_used:
-                for idx, chunk in enumerate(chunks):
-                    c_vec = getattr(chunk, "embedding_json", None)
-                    if isinstance(c_vec, list) and c_vec:
-                        sim = embedding_service.cosine_similarity(q_vec, c_vec)
-                        if sim > 0.0:
-                            vector_scores[idx] = sim
+                def _score_vectors() -> dict[int, float]:
+                    local_scores: dict[int, float] = {}
+                    for idx, chunk in enumerate(chunks):
+                        sa_state = getattr(chunk, "_sa_instance_state", None)
+                        if sa_state is not None and "embedding_json" in sa_state.unloaded:
+                            continue
+                        c_vec = getattr(chunk, "embedding_json", None)
+                        if isinstance(c_vec, list) and c_vec:
+                            sim = embedding_service.cosine_similarity(q_vec, c_vec)
+                            if sim > 0.0:
+                                local_scores[idx] = sim
+                    return local_scores
+
+                vector_scores = await asyncio.to_thread(_score_vectors)
 
     vector_ranked = [
         idx for idx, _ in sorted(vector_scores.items(), key=lambda p: (-p[1], p[0]))
@@ -845,6 +858,13 @@ async def hit_test_chunks(
     )
 
 
+def _chunk_query_options() -> tuple[Any, ...]:
+    """未开启向量检索时延迟加载笨重的 1536 维 `embedding_json` 列，降低网络与内存开销。"""
+    if not embedding_service.is_embedding_enabled():
+        return (defer(KnowledgeChunk.embedding_json),)
+    return ()
+
+
 async def hit_test_knowledge_base(
     db: AsyncSession,
     kb_id: str,
@@ -855,17 +875,16 @@ async def hit_test_knowledge_base(
     use_reranker: bool = True,
 ) -> HitTestResponse:
     kb = await _get_visible_kb(db, kb_id, user_id)
-    chunks = list(
-        (
-            await db.execute(
-                select(KnowledgeChunk)
-                .where(KnowledgeChunk.knowledge_base_id == kb_id)
-                .order_by(KnowledgeChunk.chunk_index.asc())
-            )
-        )
-        .scalars()
-        .all()
+    stmt = (
+        select(KnowledgeChunk)
+        .where(KnowledgeChunk.knowledge_base_id == kb_id)
+        .order_by(KnowledgeChunk.chunk_index.asc())
+        .limit(_MAX_BM25_SCAN_CHUNKS)
     )
+    opts = _chunk_query_options()
+    if opts:
+        stmt = stmt.options(*opts)
+    chunks = list((await db.execute(stmt)).scalars().all())
     return await hit_test_chunks(
         chunks,
         query,
@@ -906,15 +925,15 @@ async def hit_test_project_knowledge(
         .scalars()
         .all()
     )
-    chunks = list(
-        (
-            await db.execute(
-                select(KnowledgeChunk).where(KnowledgeChunk.project_id == project_id)
-            )
-        )
-        .scalars()
-        .all()
+    proj_chunk_stmt = (
+        select(KnowledgeChunk)
+        .where(KnowledgeChunk.project_id == project_id)
+        .limit(_MAX_BM25_SCAN_CHUNKS)
     )
+    opts = _chunk_query_options()
+    if opts:
+        proj_chunk_stmt = proj_chunk_stmt.options(*opts)
+    chunks = list((await db.execute(proj_chunk_stmt)).scalars().all())
     indexed_doc_ids = {c.project_doc_id for c in chunks}
     for doc in docs:
         if doc.id not in indexed_doc_ids and (doc.content or "").strip():
@@ -933,17 +952,14 @@ async def hit_test_project_knowledge(
             )
         ).all()
         source_map = {str(r[0]): str(r[1]) for r in kb_rows}
-        kb_chunks = list(
-            (
-                await db.execute(
-                    select(KnowledgeChunk).where(
-                        KnowledgeChunk.knowledge_base_id.in_(mounted_kb_ids)
-                    )
-                )
-            )
-            .scalars()
-            .all()
+        kb_chunk_stmt = (
+            select(KnowledgeChunk)
+            .where(KnowledgeChunk.knowledge_base_id.in_(mounted_kb_ids))
+            .limit(max(1, _MAX_BM25_SCAN_CHUNKS - len(chunks)))
         )
+        if opts:
+            kb_chunk_stmt = kb_chunk_stmt.options(*opts)
+        kb_chunks = list((await db.execute(kb_chunk_stmt)).scalars().all())
         chunks.extend(kb_chunks)
 
     return await hit_test_chunks(
