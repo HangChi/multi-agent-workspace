@@ -173,8 +173,9 @@ CATALOG: dict[str, ToolSpec] = {
         display_name="浏览器交互",
         description=(
             "在隔离 Playwright 浏览器沙箱中打开网页、提取渲染后正文/链接、点击元素、"
-            "填写表单或截取页面截图（截图自动保存至 /workspace/output/ 作为制品交付）。"
-            "仅支持公网 http/https 页面，遵守当前 Agent 的出网策略。"
+            "填写表单、按键、等待元素或截取页面截图（截图自动保存至 /workspace/output/）。"
+            "支持通过 `steps` 在同一浏览器会话内连续执行多步交互（保持 Cookie 与登录态），"
+            "并支持通过 `cookies` 注入会话凭证。仅支持公网 http/https 页面，遵守出网策略。"
         ),
         kind="sandbox",
         param_schema={
@@ -182,20 +183,27 @@ CATALOG: dict[str, ToolSpec] = {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["goto", "extract", "click", "fill", "screenshot"],
-                    "description": "浏览器动作：goto / extract / click / fill / screenshot",
+                    "enum": [
+                        "goto",
+                        "extract",
+                        "click",
+                        "fill",
+                        "screenshot",
+                        "sequence",
+                    ],
+                    "description": "单步动作或 sequence（配合 steps 连续执行多步交互）",
                 },
                 "url": {
                     "type": "string",
-                    "description": "目标网页完整 URL（http/https）",
+                    "description": "起始目标网页完整 URL（http/https）",
                 },
                 "selector": {
                     "type": "string",
-                    "description": "CSS 选择器（extract/click/fill 动作使用）",
+                    "description": "CSS 选择器（单步 extract/click/fill 使用）",
                 },
                 "text": {
                     "type": "string",
-                    "description": "填写的文本内容（fill 动作使用）",
+                    "description": "填写的文本内容（单步 fill 使用）",
                 },
                 "wait_ms": {
                     "type": "integer",
@@ -204,6 +212,16 @@ CATALOG: dict[str, ToolSpec] = {
                 "full_page": {
                     "type": "boolean",
                     "description": "screenshot 动作是否截取完整长页",
+                },
+                "steps": {
+                    "type": "array",
+                    "description": "多步连续动作序列（最多 20 步，同会话保活）：每步含 action(goto/click/fill/press/wait_for_selector/extract/screenshot)、selector、text、key、wait_ms 等",
+                    "items": {"type": "object"},
+                },
+                "cookies": {
+                    "type": "array",
+                    "description": "可选会话 Cookie 列表（最多 20 条，含 name/value/domain/path），在访问起始 URL 前注入浏览器上下文",
+                    "items": {"type": "object"},
                 },
                 "timeout_s": {
                     "type": "integer",
