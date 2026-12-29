@@ -6,10 +6,8 @@ from collections.abc import Sequence
 from typing import Any
 
 import structlog
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.knowledge_base import KnowledgeChunk
 from app.services import knowledge_base_service
 from app.services.project_context_service import search_project_docs_hybrid
 
@@ -81,41 +79,15 @@ class ProjectKnowledgeSearchExecutor:
             and (self._project_id or self._kb_ids)
         ):
             try:
-                chunks: list[KnowledgeChunk] = []
-                if self._project_id:
-                    chunks.extend(
-                        (
-                            await self._db.execute(
-                                select(KnowledgeChunk).where(
-                                    KnowledgeChunk.project_id == self._project_id
-                                )
-                            )
-                        )
-                        .scalars()
-                        .all()
-                    )
-                if self._kb_ids:
-                    chunks.extend(
-                        (
-                            await self._db.execute(
-                                select(KnowledgeChunk).where(
-                                    KnowledgeChunk.knowledge_base_id.in_(self._kb_ids)
-                                )
-                            )
-                        )
-                        .scalars()
-                        .all()
-                    )
-                if chunks:
-                    hit_res = await knowledge_base_service.hit_test_chunks(
-                        chunks,
-                        query,
-                        top_k=top_k,
-                        use_reranker=True,
-                        db=self._db,
-                        kb_ids=self._kb_ids or None,
-                        project_id=self._project_id,
-                    )
+                hit_res = await knowledge_base_service.search_persisted_chunks(
+                    self._db,
+                    query,
+                    kb_ids=self._kb_ids or None,
+                    project_id=self._project_id,
+                    top_k=top_k,
+                    use_reranker=True,
+                )
+                if hit_res.matches or hit_res.total_chunks_scanned > 0:
                     return {
                         "query": query,
                         "mode": hit_res.mode,

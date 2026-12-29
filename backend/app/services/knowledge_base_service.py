@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -700,6 +701,242 @@ def _score_chunks_bm25(chunks: Sequence[Any], query: str) -> dict[int, float]:
     return scores
 
 
+_PG_ALNUM_TOKEN_RE = re.compile(r"[a-zA-Z0-9_]{2,48}")
+_PG_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]{2,24}")
+
+
+def build_pg_tsquery_and_like_terms(
+    query: str, *, max_terms: int = 12
+) -> tuple[str, list[str]]:
+    """从自然语言查询安全提取 PostgreSQL `to_tsquery('simple', ...)` 表达式与中文/子串 ILIKE 词项。
+
+    - 英文/数字/标识符进入 `tsquery`（用 `|` 连接做宽召回，配合 `ts_rank_cd` 词频与覆盖度打分）；
+    - 中文词段（及双字切分）进入 `ILIKE` 列表（由 `pg_trgm` GIN 索引加速），避免 `'simple'` 分词器
+      无法切分无空格中文短语的短板；
+    - 全程做字符白名单/通配符转义，杜绝 tsquery 语法错误或 LIKE 注入。
+    """
+    clean = (query or "").strip()
+    if not clean:
+        return "", []
+
+    alnum_tokens: list[str] = []
+    seen_alnum: set[str] = set()
+    for match in _PG_ALNUM_TOKEN_RE.finditer(clean.lower()):
+        tok = match.group(0)
+        if tok not in seen_alnum:
+            seen_alnum.add(tok)
+            alnum_tokens.append(tok)
+            if len(alnum_tokens) >= max_terms:
+                break
+
+    tsquery_expr = " | ".join(f"{tok}:*" for tok in alnum_tokens)
+
+    like_terms: list[str] = []
+    seen_like: set[str] = set()
+
+    def _add_like(raw_term: str) -> None:
+        if len(like_terms) >= max_terms or not raw_term or raw_term in seen_like:
+            return
+        seen_like.add(raw_term)
+        escaped = (
+            raw_term.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        like_terms.append(f"%{escaped}%")
+
+    for run_match in _PG_CJK_RUN_RE.finditer(clean):
+        run = run_match.group(0)
+        _add_like(run)
+        if len(run) > 2:
+            # 补充关键 2 字滑窗，确保如「退款流程」能命中「订单退款审批流程」
+            for i in range(min(len(run) - 1, 6)):
+                _add_like(run[i : i + 2])
+
+    return tsquery_expr, like_terms
+
+
+async def pg_fulltext_search_chunks(
+    db: AsyncSession | Any,
+    query: str,
+    *,
+    kb_ids: Sequence[str] | None = None,
+    project_id: str | None = None,
+    top_k: int = 40,
+) -> list[tuple[str, float]] | None:
+    """利用 PostgreSQL `search_tsv` GIN 索引与 `pg_trgm` 索引执行全库无截断词法召回。
+
+    在非 PostgreSQL、未跑 0049 迁移或单测轻量假 DB 上返回 None，调用方自动平滑降级为内存 BM25。
+    """
+    if not callable(getattr(db, "begin_nested", None)) or not (kb_ids or project_id):
+        return None
+    tsquery_expr, like_terms = build_pg_tsquery_and_like_terms(query)
+    if not tsquery_expr and not like_terms:
+        return None
+
+    params: dict[str, Any] = {"lim": max(1, min(150, int(top_k)))}
+    scope_clauses: list[str] = []
+    if kb_ids:
+        placeholders = ", ".join(f":kb_{i}" for i in range(len(kb_ids)))
+        for i, kb_id in enumerate(kb_ids):
+            params[f"kb_{i}"] = kb_id
+        scope_clauses.append(f"knowledge_base_id IN ({placeholders})")
+    if project_id:
+        params["pid"] = project_id
+        scope_clauses.append("project_id = :pid")
+
+    match_clauses: list[str] = []
+    score_parts: list[str] = []
+    if tsquery_expr:
+        params["tsq"] = tsquery_expr
+        match_clauses.append("search_tsv @@ to_tsquery('simple', :tsq)")
+        score_parts.append("ts_rank_cd(search_tsv, to_tsquery('simple', :tsq))")
+    for idx, pattern in enumerate(like_terms):
+        pname = f"lk_{idx}"
+        params[pname] = pattern
+        match_clauses.append(f"(title ILIKE :{pname} OR content ILIKE :{pname})")
+        score_parts.append(
+            f"(CASE WHEN title ILIKE :{pname} THEN 0.35 ELSE 0.0 END + "
+            f"CASE WHEN content ILIKE :{pname} THEN 0.15 ELSE 0.0 END)"
+        )
+
+    score_expr = " + ".join(score_parts)
+    where_sql = (
+        f"({' OR '.join(scope_clauses)}) AND ({' OR '.join(match_clauses)})"
+    )
+    sql = (
+        f"SELECT id::text, ({score_expr}) AS fts_score "
+        "FROM knowledge_chunks "
+        f"WHERE {where_sql} "
+        "ORDER BY fts_score DESC, chunk_index ASC "
+        "LIMIT :lim"
+    )
+    try:
+        async with db.begin_nested():
+            rows = (await db.execute(text(sql), params)).all()
+        return [(str(r[0]), max(0.0, float(r[1]))) for r in rows]
+    except Exception:  # noqa: BLE001 - 非 PG / 未建 search_tsv 时自动回退内存 BM25
+        return None
+
+
+async def search_persisted_chunks(
+    db: AsyncSession | Any,
+    query: str,
+    *,
+    kb_ids: Sequence[str] | None = None,
+    project_id: str | None = None,
+    top_k: int = 5,
+    use_reranker: bool = True,
+    source_name_map: dict[str, str] | None = None,
+) -> HitTestResponse:
+    """持久化知识切片统一检索入口：优先库内 GIN 全文 + pgvector 无截断候选召回，失败平滑回退受界 BM25。"""
+    clean_query = query.strip()
+    if not clean_query or not (kb_ids or project_id):
+        return HitTestResponse(
+            query=clean_query,
+            mode="bm25",
+            reranker_used=False,
+            pgvector_used=False,
+            total_chunks_scanned=0,
+            matches=[],
+        )
+
+    cand_limit = max(40, top_k * 6)
+    fts_hits = await pg_fulltext_search_chunks(
+        db,
+        clean_query,
+        kb_ids=kb_ids,
+        project_id=project_id,
+        top_k=cand_limit,
+    )
+
+    pg_vec_hits: list[tuple[str, float]] | None = None
+    if embedding_service.is_embedding_enabled():
+        q_vecs = await embedding_service.embed_texts([clean_query])
+        if q_vecs:
+            pg_vec_hits = await embedding_service.pgvector_search_chunks(
+                db,
+                q_vecs[0],
+                kb_ids=kb_ids,
+                project_id=project_id,
+                top_k=cand_limit,
+            )
+
+    # 当库内 FTS 索引可用（fts_hits is not None）且无需全表扫 JSON 向量时，仅按候选 ID 精准拉回切片
+    if fts_hits is not None and (
+        not embedding_service.is_embedding_enabled() or pg_vec_hits is not None
+    ):
+        cand_ids = list(
+            dict.fromkeys(
+                [cid for cid, _ in fts_hits]
+                + [cid for cid, _ in (pg_vec_hits or ())]
+            )
+        )
+        if not cand_ids:
+            return HitTestResponse(
+                query=clean_query,
+                mode="hybrid_pgvector" if pg_vec_hits is not None else "pg_fts",
+                reranker_used=False,
+                pgvector_used=pg_vec_hits is not None,
+                total_chunks_scanned=0,
+                matches=[],
+            )
+        stmt = (
+            select(KnowledgeChunk)
+            .where(KnowledgeChunk.id.in_(cand_ids))
+            .options(defer(KnowledgeChunk.embedding_json))
+        )
+        cand_rows = list((await db.execute(stmt)).scalars().all())
+        return await hit_test_chunks(
+            cand_rows,
+            clean_query,
+            top_k=top_k,
+            use_reranker=use_reranker,
+            db=db,
+            kb_ids=kb_ids,
+            project_id=project_id,
+            source_name_map=source_name_map,
+            precomputed_fts_hits=fts_hits,
+            precomputed_pgvector_hits=pg_vec_hits,
+        )
+
+    # 平滑回退：受界拉取切片走原有内存 BM25 + 向量检索
+    opts = _chunk_query_options()
+    chunks: list[KnowledgeChunk] = []
+    if project_id:
+        proj_stmt = (
+            select(KnowledgeChunk)
+            .where(KnowledgeChunk.project_id == project_id)
+            .order_by(KnowledgeChunk.chunk_index.asc())
+            .limit(_MAX_BM25_SCAN_CHUNKS)
+        )
+        if opts:
+            proj_stmt = proj_stmt.options(*opts)
+        chunks.extend((await db.execute(proj_stmt)).scalars().all())
+    if kb_ids and len(chunks) < _MAX_BM25_SCAN_CHUNKS:
+        kb_stmt = (
+            select(KnowledgeChunk)
+            .where(KnowledgeChunk.knowledge_base_id.in_(list(kb_ids)))
+            .order_by(KnowledgeChunk.chunk_index.asc())
+            .limit(max(1, _MAX_BM25_SCAN_CHUNKS - len(chunks)))
+        )
+        if opts:
+            kb_stmt = kb_stmt.options(*opts)
+        chunks.extend((await db.execute(kb_stmt)).scalars().all())
+    return await hit_test_chunks(
+        chunks,
+        clean_query,
+        top_k=top_k,
+        use_reranker=use_reranker,
+        db=db,
+        kb_ids=kb_ids,
+        project_id=project_id,
+        source_name_map=source_name_map,
+        precomputed_fts_hits=fts_hits,
+        precomputed_pgvector_hits=pg_vec_hits,
+    )
+
+
 async def hit_test_chunks(
     chunks: Sequence[Any],
     query: str,
@@ -710,8 +947,10 @@ async def hit_test_chunks(
     kb_ids: Sequence[str] | None = None,
     project_id: str | None = None,
     source_name_map: dict[str, str] | None = None,
+    precomputed_fts_hits: Sequence[tuple[str, float]] | None = None,
+    precomputed_pgvector_hits: Sequence[tuple[str, float]] | None = None,
 ) -> HitTestResponse:
-    """对持久化切片执行 BM25 + 持久化向量（pgvector / JSON）RRF + 可选 Reranker 召回测试。"""
+    """对持久化切片执行 BM25 / PostgreSQL GIN FTS + 持久化向量（pgvector / JSON）RRF + 可选 Reranker 召回测试。"""
     clean_query = query.strip()
     if not clean_query or not chunks:
         return HitTestResponse(
@@ -723,15 +962,35 @@ async def hit_test_chunks(
             matches=[],
         )
 
-    # 高并发优化：CPU 密集型纯 Python BM25 分词计分下沉至线程池，避免阻塞 asyncio 事件循环
-    bm25_scores = await asyncio.to_thread(_score_chunks_bm25, chunks, clean_query)
+    id_to_idx = {str(getattr(c, "id", "")): i for i, c in enumerate(chunks)}
+    pg_fts_used = False
+    if precomputed_fts_hits is not None:
+        pg_fts_used = True
+        bm25_scores: dict[int, float] = {}
+        for cid, fts_score in precomputed_fts_hits:
+            idx_opt = id_to_idx.get(cid)
+            if idx_opt is not None and fts_score > 0.0:
+                bm25_scores[idx_opt] = fts_score
+        # 在精准候选中补算本地 BM25 分数，确保双语混合词频区分度不丢失
+        local_bm25 = await asyncio.to_thread(_score_chunks_bm25, chunks, clean_query)
+        for idx_opt, score in local_bm25.items():
+            bm25_scores[idx_opt] = max(bm25_scores.get(idx_opt, 0.0), score)
+    else:
+        # 高并发优化：CPU 密集型纯 Python BM25 分词计分下沉至线程池，避免阻塞 asyncio 事件循环
+        bm25_scores = await asyncio.to_thread(_score_chunks_bm25, chunks, clean_query)
     bm25_ranked = [
         idx for idx, _ in sorted(bm25_scores.items(), key=lambda p: (-p[1], p[0]))
     ]
 
     vector_scores: dict[int, float] = {}
     pgvector_used = False
-    if embedding_service.is_embedding_enabled():
+    if precomputed_pgvector_hits is not None:
+        pgvector_used = True
+        for cid, sim in precomputed_pgvector_hits:
+            idx_opt = id_to_idx.get(cid)
+            if idx_opt is not None and sim > 0.0:
+                vector_scores[idx_opt] = sim
+    elif embedding_service.is_embedding_enabled():
         q_vecs = await embedding_service.embed_texts([clean_query])
         if q_vecs:
             q_vec = q_vecs[0]
@@ -745,9 +1004,6 @@ async def hit_test_chunks(
                 )
                 if pg_hits is not None:
                     pgvector_used = True
-                    id_to_idx = {
-                        str(getattr(c, "id", "")): i for i, c in enumerate(chunks)
-                    }
                     for cid, sim in pg_hits:
                         idx_opt = id_to_idx.get(cid)
                         if idx_opt is not None and sim > 0.0:
@@ -780,7 +1036,7 @@ async def hit_test_chunks(
         candidate_pairs = [
             (idx, bm25_scores[idx]) for idx in bm25_ranked[: max(top_k * 3, 15)]
         ]
-        mode = "bm25"
+        mode = "pg_fts" if pg_fts_used else "bm25"
 
     if not candidate_pairs:
         return HitTestResponse(
@@ -875,23 +1131,12 @@ async def hit_test_knowledge_base(
     use_reranker: bool = True,
 ) -> HitTestResponse:
     kb = await _get_visible_kb(db, kb_id, user_id)
-    stmt = (
-        select(KnowledgeChunk)
-        .where(KnowledgeChunk.knowledge_base_id == kb_id)
-        .order_by(KnowledgeChunk.chunk_index.asc())
-        .limit(_MAX_BM25_SCAN_CHUNKS)
-    )
-    opts = _chunk_query_options()
-    if opts:
-        stmt = stmt.options(*opts)
-    chunks = list((await db.execute(stmt)).scalars().all())
-    return await hit_test_chunks(
-        chunks,
+    return await search_persisted_chunks(
+        db,
         query,
+        kb_ids=[kb_id],
         top_k=top_k,
         use_reranker=use_reranker,
-        db=db,
-        kb_ids=[kb_id],
         source_name_map={kb_id: kb.name},
     )
 
@@ -913,7 +1158,7 @@ async def hit_test_project_knowledge(
     ):
         raise_for_missing("project")
 
-    # 若历史项目文档尚未落切片，先懒同步一次
+    # 若历史项目文档尚未落切片，先懒同步一次（仅查 doc_id 避免全表加载内容）
     docs = list(
         (
             await db.execute(
@@ -925,22 +1170,23 @@ async def hit_test_project_knowledge(
         .scalars()
         .all()
     )
-    proj_chunk_stmt = (
-        select(KnowledgeChunk)
-        .where(KnowledgeChunk.project_id == project_id)
-        .limit(_MAX_BM25_SCAN_CHUNKS)
-    )
-    opts = _chunk_query_options()
-    if opts:
-        proj_chunk_stmt = proj_chunk_stmt.options(*opts)
-    chunks = list((await db.execute(proj_chunk_stmt)).scalars().all())
-    indexed_doc_ids = {c.project_doc_id for c in chunks}
-    for doc in docs:
-        if doc.id not in indexed_doc_ids and (doc.content or "").strip():
-            new_rows = await sync_project_doc_chunks(db, doc)
-            chunks.extend(new_rows)
+    if docs:
+        indexed_doc_ids = set(
+            (
+                await db.execute(
+                    select(KnowledgeChunk.project_doc_id)
+                    .where(KnowledgeChunk.project_id == project_id)
+                    .distinct()
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for doc in docs:
+            if doc.id not in indexed_doc_ids and (doc.content or "").strip():
+                await sync_project_doc_chunks(db, doc)
 
-    # 合并挂载到该项目的全局知识库切片（仅查 ID，避免无谓加载全文）
+    # 合并挂载到该项目的全局知识库 ID（仅查名称用于来源标注）
     mounted_kb_ids = await list_mounted_kb_ids(db, project_id=project_id)
     source_map: dict[str, str] = {}
     if mounted_kb_ids:
@@ -952,23 +1198,13 @@ async def hit_test_project_knowledge(
             )
         ).all()
         source_map = {str(r[0]): str(r[1]) for r in kb_rows}
-        kb_chunk_stmt = (
-            select(KnowledgeChunk)
-            .where(KnowledgeChunk.knowledge_base_id.in_(mounted_kb_ids))
-            .limit(max(1, _MAX_BM25_SCAN_CHUNKS - len(chunks)))
-        )
-        if opts:
-            kb_chunk_stmt = kb_chunk_stmt.options(*opts)
-        kb_chunks = list((await db.execute(kb_chunk_stmt)).scalars().all())
-        chunks.extend(kb_chunks)
 
-    return await hit_test_chunks(
-        chunks,
+    return await search_persisted_chunks(
+        db,
         query,
-        top_k=top_k,
-        use_reranker=use_reranker,
-        db=db,
         kb_ids=mounted_kb_ids or None,
         project_id=project_id,
+        top_k=top_k,
+        use_reranker=use_reranker,
         source_name_map=source_map or None,
     )
