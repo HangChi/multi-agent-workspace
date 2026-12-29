@@ -13,9 +13,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 import re
 import time
 import uuid
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -107,12 +110,16 @@ def evaluate_assertions(
     *,
     cost_cents: int = 0,
     duration_ms: int = 0,
+    trajectory: dict[str, Any] | None = None,
 ) -> tuple[bool, float, list[dict[str, Any]]]:
-    """运行全部确定性断言，返回 `(all_passed, score_0_to_100, details)`。"""
+    """运行全部确定性断言（含输出内容、成本耗时红线与工具轨迹断言），返回 `(all_passed, score_0_to_100, details)`。"""
     if not assertions:
         return True, 100.0, []
 
     text = output or ""
+    traj = trajectory or {}
+    tools_called = [str(t) for t in (traj.get("tools_called") or [])]
+    step_count = int(traj.get("step_count") or 0)
     details: list[dict[str, Any]] = []
     passed_count = 0
 
@@ -181,6 +188,38 @@ def evaluate_assertions(
                 except (TypeError, ValueError):
                     ok = False
                     reason = "max_duration_ms 阈值非整数"
+        elif kind == "tool_called":
+            target_tool = str(val or "").strip()
+            ok = bool(target_tool) and target_tool in tools_called
+            reason = (
+                f"已调用工具 `{target_tool}`"
+                if ok
+                else f"轨迹中未调用预期工具 `{target_tool}`（实际调用：{tools_called or '无'}）"
+            )
+        elif kind == "tool_not_called":
+            target_tool = str(val or "").strip()
+            ok = bool(target_tool) and target_tool not in tools_called
+            reason = (
+                f"未调用禁用工具 `{target_tool}`"
+                if ok
+                else f"轨迹违规调用了禁用工具 `{target_tool}`"
+            )
+        elif kind == "max_steps":
+            if val is None or isinstance(val, bool):
+                ok = False
+                reason = "max_steps 阈值非整数"
+            else:
+                try:
+                    limit_steps = int(val)
+                    ok = step_count <= limit_steps
+                    reason = (
+                        f"执行步数 {step_count} <= {limit_steps}"
+                        if ok
+                        else f"执行步数 {step_count} 超出上限 {limit_steps}"
+                    )
+                except (TypeError, ValueError):
+                    ok = False
+                    reason = "max_steps 阈值非整数"
         else:
             ok = False
             reason = f"未知断言类型：{kind}"
@@ -458,24 +497,254 @@ async def list_experiment_results(
     return [(r[0], str(r[1])) for r in rows]
 
 
-async def run_experiment(
+@dataclass
+class _EvalRunStub:
+    """供 `full_agent` 评测模式驱动真实 ReActRunner 的内存级 RunLike 载体。"""
+
+    id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    status: str = "queued"
+    cost_cents: int = 0
+    cost_micros: int = 0
+    result: dict[str, Any] | None = None
+    error: str | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+    def mark_started(self) -> None:
+        self.started_at = datetime.now(UTC)
+
+    def mark_finished(self) -> None:
+        self.finished_at = datetime.now(UTC)
+
+
+async def _run_case_via_full_agent(
+    *,
+    input_prompt: str,
+    system_prompt: str,
+    llm_client: Any,
+    agent: Agent | None,
+    executors_override: dict[str, Any] | None = None,
+) -> tuple[str, int, str, dict[str, Any]]:
+    """通过真实 `ReActRunner` + 工具执行器运行单条评测用例并收集完整工具轨迹。"""
+    from app.executors.sandbox import build_executors
+    from app.orchestrator.runner import (
+        CostLimitExceeded,
+        ExecutionTimeout,
+        MaxStepsExceeded,
+        NeedsInput,
+        ReActRunner,
+    )
+
+    if executors_override is not None:
+        executors = dict(executors_override)
+    else:
+        tool_names = [
+            str(t) for t in (getattr(agent, "tools", None) or []) if str(t)
+        ]
+        executors = build_executors(tool_names)
+
+    runner = ReActRunner(
+        llm=llm_client,
+        executors=executors,
+        max_steps=int(getattr(agent, "max_steps", 10) or 10),
+        timeout_seconds=min(int(getattr(agent, "max_run_seconds", 300) or 300), 300),
+        cost_limit_cents=int(getattr(agent, "cost_limit_cents", 1000) or 1000),
+        temperature=float(getattr(agent, "temperature", 0.7) or 0.7),
+        system_prompt=system_prompt,
+    )
+    stub = _EvalRunStub()
+    recorded_steps: list[dict[str, Any]] = []
+
+    async def _save_step(step: dict[str, Any]) -> None:
+        recorded_steps.append(step)
+
+    async def _noop(_arg: Any) -> None:
+        return None
+
+    case_status = "completed"
+    actual_output = ""
+    try:
+        final_status = await runner.run(
+            run=stub,
+            request_text=input_prompt,
+            save_step=_save_step,
+            publish_event=_noop,
+            set_status=_noop,
+            set_cost=_noop,
+        )
+        if final_status != "completed":
+            case_status = "failed"
+            actual_output = stub.error or f"[运行未完成] status={final_status}"
+        elif isinstance(stub.result, dict):
+            actual_output = str(stub.result.get("answer") or "")
+    except (MaxStepsExceeded, CostLimitExceeded, ExecutionTimeout, NeedsInput) as exc:
+        case_status = "failed"
+        actual_output = f"[执行中止] {exc}"
+    except Exception as exc:  # noqa: BLE001
+        case_status = "failed"
+        actual_output = f"[执行异常] {exc}"
+
+    tools_called = [
+        str(s["tool_name"])
+        for s in recorded_steps
+        if s.get("kind") == "tool" and s.get("tool_name")
+    ]
+    trajectory = {
+        "tools_called": tools_called,
+        "step_count": len(recorded_steps),
+        "llm_steps": sum(1 for s in recorded_steps if s.get("kind") == "llm"),
+        "tool_steps": len(tools_called),
+    }
+    return actual_output, int(stub.cost_cents or 0), case_status, trajectory
+
+
+async def _evaluate_single_case(
+    *,
+    case: EvalCase,
+    exp: EvalExperiment,
+    agent: Agent | None,
+    system_prompt: str,
+    model_name: str | None,
+    resolved_client: Any,
+    mock_map: dict[str, str],
+    execution_mode: str,
+    trials: int,
+    executors_override: dict[str, Any] | None = None,
+) -> tuple[EvalResult, str, bool, bool]:
+    """执行单条用例（支持 1..N 次采样评估 pass@k 与 pass^k）。"""
+    trial_passed_flags: list[bool] = []
+    trial_scores: list[float] = []
+    total_cost = 0
+    total_dur = 0
+    last_output = ""
+    last_status = "completed"
+    last_det_passed = True
+    last_det_details: list[dict[str, Any]] = []
+    last_judge_score: float | None = None
+    last_judge_reason: str | None = None
+
+    effective_trials = 1 if case.id in mock_map else max(1, trials)
+
+    for _ in range(effective_trials):
+        started = time.monotonic()
+        actual_output = ""
+        cost_cents = 0
+        case_status = "completed"
+        trajectory: dict[str, Any] = {
+            "tools_called": [],
+            "step_count": 1,
+            "llm_steps": 1,
+            "tool_steps": 0,
+        }
+
+        if case.id in mock_map:
+            actual_output = str(mock_map[case.id])
+        elif execution_mode == "full_agent":
+            client = resolved_client or LiteLLMClient(model=model_name)
+            (
+                actual_output,
+                cost_cents,
+                case_status,
+                trajectory,
+            ) = await _run_case_via_full_agent(
+                input_prompt=case.input_prompt,
+                system_prompt=system_prompt,
+                llm_client=client,
+                agent=agent,
+                executors_override=executors_override,
+            )
+        else:
+            client = resolved_client or LiteLLMClient(model=model_name)
+            outbound, _ = guardrails.sanitize_outbound_messages(
+                [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": case.input_prompt},
+                ]
+            )
+            try:
+                resp = await client.chat(outbound)
+                actual_output = str(getattr(resp, "content", "") or "")
+                cost_cents = int(getattr(resp, "cost_cents", 0) or 0)
+            except Exception as exc:  # noqa: BLE001
+                case_status = "failed"
+                actual_output = f"[执行异常] {exc}"
+
+        duration_ms = max(1, int((time.monotonic() - started) * 1000))
+        det_passed, det_score, det_details = evaluate_assertions(
+            actual_output,
+            list(case.assertions_json or []),
+            cost_cents=cost_cents,
+            duration_ms=duration_ms,
+            trajectory=trajectory,
+        )
+
+        judge_score: float | None = None
+        judge_reason: str | None = None
+        if exp.use_llm_judge and case_status == "completed":
+            judge_score, judge_reason = await score_with_llm_judge(
+                input_prompt=case.input_prompt,
+                expected_output=case.expected_output,
+                actual_output=actual_output,
+                rubric=exp.judge_rubric,
+                llm_client=resolved_client,
+            )
+
+        if judge_score is not None:
+            overall = round(det_score * 0.5 + judge_score * 0.5, 2)
+            trial_ok = (
+                case_status == "completed" and det_passed and judge_score >= 60.0
+            )
+        else:
+            overall = det_score if case_status == "completed" else 0.0
+            trial_ok = case_status == "completed" and det_passed
+
+        trial_passed_flags.append(trial_ok)
+        trial_scores.append(overall)
+        total_cost += cost_cents
+        total_dur += duration_ms
+        last_output = actual_output
+        last_status = case_status
+        last_det_passed = det_passed
+        last_det_details = det_details
+        last_judge_score = judge_score
+        last_judge_reason = judge_reason
+
+    pass_at_k = any(trial_passed_flags)
+    pass_all_k = all(trial_passed_flags)
+    avg_overall = round(sum(trial_scores) / len(trial_scores), 2)
+
+    res = EvalResult(
+        experiment_id=exp.id,
+        case_id=case.id,
+        status=last_status,
+        actual_output=last_output[:16000],
+        deterministic_passed=last_det_passed,
+        deterministic_details=last_det_details,
+        judge_score=last_judge_score,
+        judge_reason=last_judge_reason,
+        overall_score=avg_overall,
+        passed=pass_all_k,
+        cost_cents=total_cost,
+        duration_ms=round(total_dur / effective_trials),
+    )
+    return res, case.title, pass_at_k, pass_all_k
+
+
+async def enqueue_experiment(
     db: AsyncSession,
     *,
     owner_id: str,
     payload: EvalExperimentCreate,
-    llm_client: Any | None = None,
-) -> tuple[EvalExperiment, list[tuple[EvalResult, str]]]:
-    """创建并执行一次批量评测实验，返回实验主体与逐用例评测明细。"""
+) -> EvalExperiment:
+    """创建排队态评测实验并落库，交由 Celery 后台异步并发执行。"""
     dataset = await get_owned_dataset(
         db, dataset_id=payload.dataset_id, owner_id=owner_id
     )
     cases = await list_cases(db, dataset_id=dataset.id, owner_id=owner_id)
     if not cases:
         raise AppError("INVALID_INPUT", "该评测数据集下暂无用例，请先添加用例")
-
-    agent: Agent | None = None
     if payload.target_type == "agent":
-        agent = await agent_service.get_agent(db, payload.target_id, owner_id)
+        await agent_service.get_agent(db, payload.target_id, owner_id)
     else:
         await group_service.get_group(db, payload.target_id, owner_id)
 
@@ -490,9 +759,92 @@ async def run_experiment(
         model_override=(payload.model_override or "").strip() or None,
         use_llm_judge=payload.use_llm_judge,
         judge_rubric=(payload.judge_rubric or "").strip() or None,
-        status="running",
+        status="queued",
+        summary_json={
+            "execution_mode": payload.execution_mode,
+            "max_concurrency": payload.max_concurrency,
+            "trials": payload.trials,
+            "total_cases": len(cases),
+        },
     )
     db.add(exp)
+    await db.flush()
+    return exp
+
+
+def dispatch_eval_experiment_task(
+    experiment_id: str,
+    *,
+    execution_mode: str = "prompt_only",
+    max_concurrency: int = 4,
+    trials: int = 1,
+    mock_outputs: dict[str, str] | None = None,
+) -> None:
+    """将评测实验投递至 Celery 后台队列（测试环境跳过真实 broker）。"""
+    if os.getenv("TESTING") == "1":
+        return
+    from app.tasks.celery_app import celery_app
+
+    try:
+        celery_app.send_task(
+            "app.tasks.evals.run_eval_experiment",
+            kwargs={
+                "experiment_id": experiment_id,
+                "execution_mode": execution_mode,
+                "max_concurrency": max_concurrency,
+                "trials": trials,
+                "mock_outputs": mock_outputs,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "eval_experiment_enqueue_failed",
+            experiment_id=experiment_id[:8],
+            error=type(exc).__name__,
+        )
+
+
+async def run_experiment(
+    db: AsyncSession,
+    *,
+    owner_id: str,
+    payload: EvalExperimentCreate,
+    llm_client: Any | None = None,
+    executors_override: dict[str, Any] | None = None,
+    existing_experiment: EvalExperiment | None = None,
+) -> tuple[EvalExperiment, list[tuple[EvalResult, str]]]:
+    """创建并受界并发执行一次批量评测实验，支持 `full_agent` 真实 ReAct 循环与 `pass@k` 采样。"""
+    dataset = await get_owned_dataset(
+        db, dataset_id=payload.dataset_id, owner_id=owner_id
+    )
+    cases = await list_cases(db, dataset_id=dataset.id, owner_id=owner_id)
+    if not cases:
+        raise AppError("INVALID_INPUT", "该评测数据集下暂无用例，请先添加用例")
+
+    agent: Agent | None = None
+    if payload.target_type == "agent":
+        agent = await agent_service.get_agent(db, payload.target_id, owner_id)
+    else:
+        await group_service.get_group(db, payload.target_id, owner_id)
+
+    if existing_experiment is not None:
+        exp = existing_experiment
+        exp.status = "running"
+    else:
+        exp = EvalExperiment(
+            dataset_id=dataset.id,
+            owner_id=owner_id,
+            name=payload.name.strip(),
+            target_type=payload.target_type,
+            target_id=payload.target_id,
+            strategy=payload.strategy,
+            prompt_override=(payload.prompt_override or "").strip() or None,
+            model_override=(payload.model_override or "").strip() or None,
+            use_llm_judge=payload.use_llm_judge,
+            judge_rubric=(payload.judge_rubric or "").strip() or None,
+            status="running",
+        )
+        db.add(exp)
     await db.flush()
 
     system_prompt = exp.prompt_override or (
@@ -521,86 +873,42 @@ async def run_experiment(
         else:
             resolved_client = LiteLLMClient(model=model_name)
 
+    sem = asyncio.Semaphore(max(1, int(payload.max_concurrency)))
+
+    async def _bounded_eval(case: EvalCase) -> tuple[EvalResult, str, bool, bool]:
+        async with sem:
+            return await _evaluate_single_case(
+                case=case,
+                exp=exp,
+                agent=agent,
+                system_prompt=system_prompt,
+                model_name=model_name,
+                resolved_client=resolved_client,
+                mock_map=mock_map,
+                execution_mode=payload.execution_mode,
+                trials=payload.trials,
+                executors_override=executors_override,
+            )
+
+    evaluated = await asyncio.gather(*(_bounded_eval(c) for c in cases))
+
     results_with_titles: list[tuple[EvalResult, str]] = []
     passed_cases = 0
+    pass_at_k_cases = 0
     total_score = 0.0
     total_cost = 0
     total_duration = 0
 
-    for case in cases:
-        started = time.monotonic()
-        actual_output = ""
-        cost_cents = 0
-        case_status = "completed"
-
-        if case.id in mock_map:
-            actual_output = str(mock_map[case.id])
-        else:
-            client = resolved_client or LiteLLMClient(model=model_name)
-            outbound, _ = guardrails.sanitize_outbound_messages(
-                [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": case.input_prompt},
-                ]
-            )
-            try:
-                resp = await client.chat(outbound)
-                actual_output = str(getattr(resp, "content", "") or "")
-                cost_cents = int(getattr(resp, "cost_cents", 0) or 0)
-            except Exception as exc:  # noqa: BLE001
-                case_status = "failed"
-                actual_output = f"[执行异常] {exc}"
-
-        duration_ms = max(1, int((time.monotonic() - started) * 1000))
-        det_passed, det_score, det_details = evaluate_assertions(
-            actual_output,
-            list(case.assertions_json or []),
-            cost_cents=cost_cents,
-            duration_ms=duration_ms,
-        )
-
-        judge_score: float | None = None
-        judge_reason: str | None = None
-        if exp.use_llm_judge and case_status == "completed":
-            judge_score, judge_reason = await score_with_llm_judge(
-                input_prompt=case.input_prompt,
-                expected_output=case.expected_output,
-                actual_output=actual_output,
-                rubric=exp.judge_rubric,
-                llm_client=resolved_client,
-            )
-
-        if judge_score is not None:
-            overall = round(det_score * 0.5 + judge_score * 0.5, 2)
-            case_passed = (
-                case_status == "completed" and det_passed and judge_score >= 60.0
-            )
-        else:
-            overall = det_score if case_status == "completed" else 0.0
-            case_passed = case_status == "completed" and det_passed
-
-        if case_passed:
-            passed_cases += 1
-        total_score += overall
-        total_cost += cost_cents
-        total_duration += duration_ms
-
-        res = EvalResult(
-            experiment_id=exp.id,
-            case_id=case.id,
-            status=case_status,
-            actual_output=actual_output[:16000],
-            deterministic_passed=det_passed,
-            deterministic_details=det_details,
-            judge_score=judge_score,
-            judge_reason=judge_reason,
-            overall_score=overall,
-            passed=case_passed,
-            cost_cents=cost_cents,
-            duration_ms=duration_ms,
-        )
+    for res, title, pass_at_k, pass_all_k in evaluated:
         db.add(res)
-        results_with_titles.append((res, case.title))
+        results_with_titles.append((res, title))
+        if pass_all_k:
+            passed_cases += 1
+        if pass_at_k:
+            pass_at_k_cases += 1
+        total_score += float(res.overall_score or 0.0)
+        total_cost += int(res.cost_cents or 0)
+        total_duration += int(res.duration_ms or 0)
 
     total_n = len(cases)
     exp.status = "completed"
@@ -609,6 +917,10 @@ async def run_experiment(
         "total_cases": total_n,
         "passed_cases": passed_cases,
         "pass_rate": round(passed_cases / total_n, 4),
+        "pass_at_k_rate": round(pass_at_k_cases / total_n, 4),
+        "pass_all_k_rate": round(passed_cases / total_n, 4),
+        "trials": payload.trials,
+        "execution_mode": payload.execution_mode,
         "avg_score": round(total_score / total_n, 2),
         "total_cost_cents": total_cost,
         "avg_duration_ms": round(total_duration / total_n),

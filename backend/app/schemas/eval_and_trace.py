@@ -113,6 +113,9 @@ AssertionKind = Literal[
     "json_schema",
     "max_cost_cents",
     "max_duration_ms",
+    "tool_called",
+    "tool_not_called",
+    "max_steps",
 ]
 
 
@@ -187,6 +190,26 @@ class EvalExperimentCreate(BaseModel):
     mock_outputs: dict[str, str] | None = Field(
         default=None,
         description="可选：按 case_id 提供的离线待测输出映射，用于快速回归断言打分",
+    )
+    execution_mode: Literal["prompt_only", "full_agent"] = Field(
+        default="prompt_only",
+        description="prompt_only=单轮模型快测；full_agent=走真实 ReActRunner + 工具循环并采集轨迹",
+    )
+    max_concurrency: int = Field(
+        default=4,
+        ge=1,
+        le=16,
+        description="评测用例最大并发度（通过 asyncio.Semaphore 受界并行）",
+    )
+    trials: int = Field(
+        default=1,
+        ge=1,
+        le=5,
+        description="每条用例重复采样次数，用于计算 pass@k 与 pass^k 稳定性指标",
+    )
+    async_mode: bool = Field(
+        default=False,
+        description="True 时将大批量评测实验投递至 Celery 后台队列，避免阻塞 HTTP 请求超时",
     )
 
 

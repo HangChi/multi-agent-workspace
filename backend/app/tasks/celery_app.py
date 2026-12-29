@@ -47,6 +47,7 @@ celery_app.conf.update(
         "app.tasks.validate_external_server.*": {
             "queue": settings.celery_system_queue_name
         },
+        "app.tasks.evals.*": {"queue": settings.celery_system_queue_name},
     },
     # 任务硬上限：Agent 的 max_run_seconds 默认 1800，这里留一倍余量。
     # 没有它时，任何卡死的任务（如 LLM 挂起）会永久占住一个 Worker 槽位。
@@ -186,6 +187,7 @@ from app.tasks import (  # noqa: F401  (must be after celery_app is defined)
     auto_start_request,
     batch_runner,
     deliver_notification,
+    evals,
     execute_run,
     index_knowledge,
     maintenance,

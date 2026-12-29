@@ -167,6 +167,35 @@ async def list_eval_experiments(
 
 @router.post("/experiments", response_model=EvalExperimentDetailOut, status_code=201)
 async def run_eval_experiment(payload: EvalExperimentCreate, user: MemberUser, db: DB):
+    if payload.async_mode:
+        exp = await eval_service.enqueue_experiment(
+            db, owner_id=user.id, payload=payload
+        )
+        await write_audit(
+            db,
+            user_id=user.id,
+            action="eval_experiment_enqueue",
+            target_type="eval_experiment",
+            target_id=exp.id,
+            detail={
+                "dataset_id": exp.dataset_id,
+                "name": exp.name,
+                "execution_mode": payload.execution_mode,
+                "trials": payload.trials,
+            },
+        )
+        await db.commit()
+        await db.refresh(exp)
+        eval_service.dispatch_eval_experiment_task(
+            exp.id,
+            execution_mode=payload.execution_mode,
+            max_concurrency=payload.max_concurrency,
+            trials=payload.trials,
+            mock_outputs=payload.mock_outputs,
+        )
+        base = EvalExperimentOut.model_validate(exp).model_dump()
+        return EvalExperimentDetailOut(**base, results=[])
+
     exp, results = await eval_service.run_experiment(
         db, owner_id=user.id, payload=payload
     )
