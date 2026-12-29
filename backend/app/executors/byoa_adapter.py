@@ -27,7 +27,8 @@ from typing import Any
 import structlog
 
 from app.core.config import settings
-from app.executors.sandbox_client import INPUT_DIR, InputFile, SandboxRun
+from app.executors.sandbox_client import INPUT_DIR, InputFile
+from app.executors.sandbox_factory import create_sandbox_run
 
 logger = structlog.get_logger(__name__)
 
@@ -455,7 +456,7 @@ async def execute_byoa_in_sandbox(
     t0 = time.monotonic()
 
     def _run_sync():
-        with SandboxRun(
+        with create_sandbox_run(
             execution_id=f"byoa-{run_id[:12]}",
             language="shell",
             code=script,

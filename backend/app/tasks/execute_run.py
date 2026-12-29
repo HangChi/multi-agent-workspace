@@ -56,7 +56,11 @@ from app.executors.memory_tools import (
 from app.executors.openapi_tool import build_openapi_executors
 from app.executors.sandbox import build_executors
 from app.executors.sandbox_client import INPUT_DIR, UPSTREAM_DIR, InputFile
-from app.executors.sandbox_session import PersistentSandboxSession
+from app.executors.sandbox_session import (
+    KubernetesPersistentSandboxSession,
+    PersistentSandboxSession,
+    create_persistent_sandbox_session,
+)
 from app.executors.skill_tools import (
     LOAD_SKILL_TOOL,
     READ_SKILL_RESOURCE_TOOL,
@@ -1980,11 +1984,13 @@ async def _execute(
         name in runner.executors
         for name in ("run_python", "run_shell", "browser_action")
     )
-    persistent_sandbox: PersistentSandboxSession | None = None
+    persistent_sandbox: (
+        PersistentSandboxSession | KubernetesPersistentSandboxSession | None
+    ) = None
     if getattr(agent, "sandbox_persistent", False) and any(
         name in runner.executors for name in ("run_python", "run_shell")
     ):
-        persistent_sandbox = PersistentSandboxSession(
+        persistent_sandbox = create_persistent_sandbox_session(
             run_id=run.id,
             input_files=input_files,
             upstream_files=upstream_input_files,
