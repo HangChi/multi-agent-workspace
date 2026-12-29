@@ -880,8 +880,7 @@ def prepare_reply_submission(
     updated_result: dict[str, Any] | None = None
     pending_q = (
         existing_result.get("pending_question")
-        if existing_result
-        and isinstance(existing_result.get("pending_question"), dict)
+        if existing_result and isinstance(existing_result.get("pending_question"), dict)
         else None
     )
     if pending_q is not None:

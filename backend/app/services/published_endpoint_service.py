@@ -482,7 +482,9 @@ async def wait_for_run_terminal(
                         or polled.status == "needs_input"
                     ):
                         return polled
-                    await asyncio.sleep(min(1.0, max(0.05, deadline - time.monotonic())))
+                    await asyncio.sleep(
+                        min(1.0, max(0.05, deadline - time.monotonic()))
+                    )
     finally:
         if not sub_task.done():
             sub_task.cancel()
@@ -692,7 +694,9 @@ async def stream_openai_live_completion(
             {
                 "index": 0,
                 "delta": {},
-                "finish_reason": "stop" if final_run.status == "completed" else "length",
+                "finish_reason": "stop"
+                if final_run.status == "completed"
+                else "length",
             }
         ],
         "x_workbench": {

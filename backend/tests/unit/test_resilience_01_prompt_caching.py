@@ -34,7 +34,11 @@ def _make_tool(name: str, desc_len: int = 400) -> dict[str, Any]:
 
 
 def test_canonicalize_tools_deterministic_and_non_mutating() -> None:
-    raw = [_make_tool("web_search", 100), _make_tool("ask_user", 100), _make_tool("sql_query", 100)]
+    raw = [
+        _make_tool("web_search", 100),
+        _make_tool("ask_user", 100),
+        _make_tool("sql_query", 100),
+    ]
     canonical = canonicalize_tools_for_cache(raw)
     assert canonical is not None
     assert [t["function"]["name"] for t in canonical] == [
@@ -89,7 +93,10 @@ def test_rolling_multiturn_cache_breakpoints_and_multimodal_strip() -> None:
         {
             "role": "user",
             "content": [
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,AAA"},
+                },
                 {"type": "text", "text": "请结合截图继续分析"},
             ],
         },
@@ -129,9 +136,7 @@ async def test_client_strips_both_message_and_tool_cache_control_on_gateway_reje
             raise RuntimeError("400 Bad Request: unknown parameter cache_control")
         return SimpleNamespace(
             choices=[
-                SimpleNamespace(
-                    message=SimpleNamespace(content="ok", tool_calls=[])
-                )
+                SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=[]))
             ],
             usage={
                 "prompt_tokens": 1200,

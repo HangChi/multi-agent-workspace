@@ -16,9 +16,7 @@ describe('wsTicket resolveWsProtocols', () => {
   })
 
   it('签发接口异常时平滑回退到 aw.bearer 子协议', async () => {
-    const spy = vi
-      .spyOn(authApi, 'issueWsTicket')
-      .mockRejectedValueOnce(new Error('network error'))
+    const spy = vi.spyOn(authApi, 'issueWsTicket').mockRejectedValueOnce(new Error('network error'))
 
     const protocols = await resolveWsProtocols('jwt-access', 'notifications')
     expect(protocols).toEqual([BEARER_PROTOCOL, 'jwt-access'])

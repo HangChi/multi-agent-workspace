@@ -738,11 +738,7 @@ def build_pg_tsquery_and_like_terms(
         if len(like_terms) >= max_terms or not raw_term or raw_term in seen_like:
             return
         seen_like.add(raw_term)
-        escaped = (
-            raw_term.replace("\\", "\\\\")
-            .replace("%", "\\%")
-            .replace("_", "\\_")
-        )
+        escaped = raw_term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         like_terms.append(f"%{escaped}%")
 
     for run_match in _PG_CJK_RUN_RE.finditer(clean):
@@ -801,9 +797,7 @@ async def pg_fulltext_search_chunks(
         )
 
     score_expr = " + ".join(score_parts)
-    where_sql = (
-        f"({' OR '.join(scope_clauses)}) AND ({' OR '.join(match_clauses)})"
-    )
+    where_sql = f"({' OR '.join(scope_clauses)}) AND ({' OR '.join(match_clauses)})"
     sql = (
         f"SELECT id::text, ({score_expr}) AS fts_score "
         "FROM knowledge_chunks "
@@ -868,8 +862,7 @@ async def search_persisted_chunks(
     ):
         cand_ids = list(
             dict.fromkeys(
-                [cid for cid, _ in fts_hits]
-                + [cid for cid, _ in (pg_vec_hits or ())]
+                [cid for cid, _ in fts_hits] + [cid for cid, _ in (pg_vec_hits or ())]
             )
         )
         if not cand_ids:
@@ -1009,11 +1002,15 @@ async def hit_test_chunks(
                         if idx_opt is not None and sim > 0.0:
                             vector_scores[idx_opt] = sim
             if not pgvector_used:
+
                 def _score_vectors() -> dict[int, float]:
                     local_scores: dict[int, float] = {}
                     for idx, chunk in enumerate(chunks):
                         sa_state = getattr(chunk, "_sa_instance_state", None)
-                        if sa_state is not None and "embedding_json" in sa_state.unloaded:
+                        if (
+                            sa_state is not None
+                            and "embedding_json" in sa_state.unloaded
+                        ):
                             continue
                         c_vec = getattr(chunk, "embedding_json", None)
                         if isinstance(c_vec, list) and c_vec:

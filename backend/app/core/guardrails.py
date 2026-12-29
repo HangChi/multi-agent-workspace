@@ -199,7 +199,9 @@ _CONFUSABLE_TRANS = str.maketrans(
         "\u03b5": "e",  # Greek ε
     }
 )
-_BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{16,4096}={0,2}(?![A-Za-z0-9+/=])")
+_BASE64_CANDIDATE_RE = re.compile(
+    r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{16,4096}={0,2}(?![A-Za-z0-9+/=])"
+)
 _HEX_ESCAPE_RE = re.compile(r"(?:\\x[0-9a-fA-F]{2}){4,}")
 _SHELL_QUOTE_SPLIT_RE = re.compile(r"''|\"\"|\\([a-zA-Z])")
 _BANK_CARD_RE = re.compile(r"(?<!\d)(?:4\d{15}|5[1-5]\d{14}|62\d{14,17})(?!\d)")
@@ -262,9 +264,7 @@ def extract_decoded_payloads(text: str, *, max_payloads: int = 12) -> list[str]:
             break
         raw_seq = match.group(0)
         try:
-            raw_bytes = bytes(
-                int(part, 16) for part in raw_seq.split("\\x") if part
-            )
+            raw_bytes = bytes(int(part, 16) for part in raw_seq.split("\\x") if part)
             _add(raw_bytes.decode("utf-8", errors="ignore"))
         except ValueError:
             continue

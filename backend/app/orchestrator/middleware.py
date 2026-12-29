@@ -359,9 +359,7 @@ def validate_tool_arguments(
                     )
             enum_vals = prop_spec.get("enum")
             if isinstance(enum_vals, list) and enum_vals and val not in enum_vals:
-                errors.append(
-                    f"参数 `{key}` 的值 {val!r} 不在允许枚举 {enum_vals} 中"
-                )
+                errors.append(f"参数 `{key}` 的值 {val!r} 不在允许枚举 {enum_vals} 中")
     return errors
 
 

@@ -99,7 +99,12 @@ async def test_readonly_sql_executor_masks_sensitive_columns_and_truncates(
         from app.executors.sql_tool import _mask_row
 
         masked = _mask_row(
-            {"id": 1, "name": "Alice", "mobile_phone": "13800138000", "api_secret": "sk-1"}
+            {
+                "id": 1,
+                "name": "Alice",
+                "mobile_phone": "13800138000",
+                "api_secret": "sk-1",
+            }
         )
         assert masked["name"] == "Alice"
         assert masked["mobile_phone"] == "[MASKED]"
@@ -117,7 +122,10 @@ async def test_readonly_sql_executor_masks_sensitive_columns_and_truncates(
         max_rows=2,
     )
     res = await ex.execute(
-        {"datasource": "bi", "sql": "SELECT id, name, mobile_phone, api_secret FROM customers ORDER BY id"}
+        {
+            "datasource": "bi",
+            "sql": "SELECT id, name, mobile_phone, api_secret FROM customers ORDER BY id",
+        }
     )
     assert res["ok"] is True
     assert res["row_count"] == 2
@@ -237,7 +245,9 @@ async def test_readonly_sql_executor_pg_session_timeout_and_errors(
         timeout_seconds=5.0,
     )
     schema = ex.schema()
-    assert schema["function"]["parameters"]["properties"]["datasource"]["enum"] == ["bi"]
+    assert schema["function"]["parameters"]["properties"]["datasource"]["enum"] == [
+        "bi"
+    ]
     assert "orders" in schema["function"]["description"]
 
     # 未知数据源与策略拒绝
@@ -249,7 +259,11 @@ async def test_readonly_sql_executor_pg_session_timeout_and_errors(
 
     # PostgreSQL 正常执行（设置 READ ONLY + statement_timeout + 行截断 + 敏感列脱敏）
     res = await ex.execute(
-        {"datasource": "bi", "sql": "SELECT id, name, api_secret FROM orders", "limit": "bad"}
+        {
+            "datasource": "bi",
+            "sql": "SELECT id, name, api_secret FROM orders",
+            "limit": "bad",
+        }
     )
     assert res["ok"] is True
     assert res["row_count"] == 2

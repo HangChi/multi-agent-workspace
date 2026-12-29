@@ -59,9 +59,7 @@ async def test_authenticate_ws_prefers_ticket_and_respects_query_token_flag(
 ) -> None:
     clear_memory_ws_tickets()
     uid = "22222222-2222-4222-8222-222222222222"
-    ticket, _ = await issue_ws_ticket(
-        user_id=uid, token_version=2, scope="run:r1"
-    )
+    ticket, _ = await issue_ws_ticket(user_id=uid, token_version=2, scope="run:r1")
 
     # 1. aw.ticket 子协议成功并回显 aw.ticket
     ws_sub = _FakeWebSocket(headers={"sec-websocket-protocol": f"aw.ticket, {ticket}"})

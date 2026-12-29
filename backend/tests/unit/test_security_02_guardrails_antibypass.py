@@ -77,7 +77,9 @@ def test_shell_obfuscation_bypasses_blocked() -> None:
     # 正常命令不受误伤
     assert inspect_tool_arguments("run_shell", {"command": "ls -la /workspace"}) is None
     assert (
-        inspect_tool_arguments("run_shell", {"command": "echo aGVsbG8gd29ybGQh | base64 -d"})
+        inspect_tool_arguments(
+            "run_shell", {"command": "echo aGVsbG8gd29ybGQh | base64 -d"}
+        )
         is None
     )
 

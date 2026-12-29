@@ -212,9 +212,7 @@ _MODEL_CONTEXT_CHARS_BY_PREFIX: tuple[tuple[str, int], ...] = (
 )
 
 
-def resolve_model_context_chars(
-    model: str | None, *, base_chars: int = 48_000
-) -> int:
+def resolve_model_context_chars(model: str | None, *, base_chars: int = 48_000) -> int:
     """根据模型上下文窗口返回自适应字符预算；`base_chars <= 0` 时保持不裁剪语义。"""
     if base_chars <= 0:
         return base_chars

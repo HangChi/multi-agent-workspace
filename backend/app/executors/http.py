@@ -52,16 +52,19 @@ class WebSearchExecutor(ToolExecutor):
         *,
         title_keys: tuple[str, ...] = ("title", "name"),
         url_keys: tuple[str, ...] = ("url", "link"),
-        snippet_keys: tuple[str, ...] = ("content", "snippet", "description", "summary"),
+        snippet_keys: tuple[str, ...] = (
+            "content",
+            "snippet",
+            "description",
+            "summary",
+        ),
         limit: int = 5,
     ) -> list[dict[str, str]]:
         normalized: list[dict[str, str]] = []
         for item in raw_items[:limit]:
             if not isinstance(item, dict):
                 continue
-            title = next(
-                (str(item[k]).strip() for k in title_keys if item.get(k)), ""
-            )
+            title = next((str(item[k]).strip() for k in title_keys if item.get(k)), "")
             url = next((str(item[k]).strip() for k in url_keys if item.get(k)), "")
             snippet = next(
                 (str(item[k]).strip() for k in snippet_keys if item.get(k)), ""
@@ -89,9 +92,13 @@ class WebSearchExecutor(ToolExecutor):
             limit = 5
 
         provider = (
-            os.getenv("SEARCH_PROVIDER") or settings.search_provider or "custom"
-        ).strip().lower()
-        endpoint = (os.getenv("SEARCH_API_URL") or settings.search_api_url or "").strip()
+            (os.getenv("SEARCH_PROVIDER") or settings.search_provider or "custom")
+            .strip()
+            .lower()
+        )
+        endpoint = (
+            os.getenv("SEARCH_API_URL") or settings.search_api_url or ""
+        ).strip()
         api_key = (os.getenv("SEARCH_API_KEY") or settings.search_api_key or "").strip()
 
         if provider in self._DEFAULT_ENDPOINTS and not endpoint:
@@ -199,9 +206,7 @@ class WebSearchExecutor(ToolExecutor):
                     data = resp.json()
                     data_obj = data.get("data") if isinstance(data, dict) else None
                     web_pages = (
-                        data_obj.get("webPages")
-                        if isinstance(data_obj, dict)
-                        else None
+                        data_obj.get("webPages") if isinstance(data_obj, dict) else None
                     )
                     items = (
                         web_pages.get("value") if isinstance(web_pages, dict) else []
@@ -223,7 +228,9 @@ class WebSearchExecutor(ToolExecutor):
                     resp = await client.get(
                         search_url,
                         params={"q": query, "format": "json"},
-                        headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+                        headers={"Authorization": f"Bearer {api_key}"}
+                        if api_key
+                        else {},
                     )
                     resp.raise_for_status()
                     data = resp.json()

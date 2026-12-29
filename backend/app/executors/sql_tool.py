@@ -101,7 +101,9 @@ _TABLE_REF_RE = re.compile(
     r"\b(?:FROM|JOIN)\s+([a-zA-Z_][a-zA-Z0-9_.\"]*)",
     re.IGNORECASE,
 )
-_FOR_LOCK_RE = re.compile(r"\bFOR\s+(?:UPDATE|NO\s+KEY\s+UPDATE|SHARE|KEY\s+SHARE)\b", re.IGNORECASE)
+_FOR_LOCK_RE = re.compile(
+    r"\bFOR\s+(?:UPDATE|NO\s+KEY\s+UPDATE|SHARE|KEY\s+SHARE)\b", re.IGNORECASE
+)
 
 
 class SqlPolicyError(ValueError):
@@ -211,7 +213,9 @@ def _mask_row(row: Mapping[Any, Any]) -> dict[str, Any]:
 def load_configured_sql_datasources() -> list[SqlDataSource]:
     """从配置 `SQL_TOOL_DATASOURCES_JSON` 解析已登记的受控只读数据源列表。"""
     raw = (
-        os.getenv("SQL_TOOL_DATASOURCES_JSON") or settings.sql_tool_datasources_json or ""
+        os.getenv("SQL_TOOL_DATASOURCES_JSON")
+        or settings.sql_tool_datasources_json
+        or ""
     ).strip()
     if not raw:
         return []
@@ -335,6 +339,7 @@ class ReadOnlySqlQueryExecutor(ToolExecutor):
 
         engine = create_async_engine(source.dsn, poolclass=NullPool)
         try:
+
             async def _run_query() -> tuple[list[str], list[dict[str, Any]], bool]:
                 async with engine.connect() as conn:
                     dialect_name = conn.dialect.name

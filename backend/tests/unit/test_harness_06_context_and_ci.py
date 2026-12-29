@@ -14,7 +14,9 @@ from app.orchestrator.runner import ReActRunner
 
 
 def test_adaptive_model_context_chars_scales_by_model_family() -> None:
-    assert resolve_model_context_chars("claude-3-7-sonnet", base_chars=48_000) == 200_000
+    assert (
+        resolve_model_context_chars("claude-3-7-sonnet", base_chars=48_000) == 200_000
+    )
     assert resolve_model_context_chars("gemini-2.5-pro", base_chars=48_000) == 240_000
     assert resolve_model_context_chars("openai/gpt-4.1", base_chars=48_000) == 180_000
     assert resolve_model_context_chars("deepseek-v4-pro", base_chars=48_000) == 96_000

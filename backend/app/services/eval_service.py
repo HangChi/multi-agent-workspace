@@ -544,9 +544,7 @@ async def _run_case_via_full_agent(
     if executors_override is not None:
         executors = dict(executors_override)
     else:
-        tool_names = [
-            str(t) for t in (getattr(agent, "tools", None) or []) if str(t)
-        ]
+        tool_names = [str(t) for t in (getattr(agent, "tools", None) or []) if str(t)]
         executors = build_executors(tool_names)
 
     runner = ReActRunner(
@@ -697,9 +695,7 @@ async def _evaluate_single_case(
 
         if judge_score is not None:
             overall = round(det_score * 0.5 + judge_score * 0.5, 2)
-            trial_ok = (
-                case_status == "completed" and det_passed and judge_score >= 60.0
-            )
+            trial_ok = case_status == "completed" and det_passed and judge_score >= 60.0
         else:
             overall = det_score if case_status == "completed" else 0.0
             trial_ok = case_status == "completed" and det_passed

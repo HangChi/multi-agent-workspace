@@ -401,7 +401,7 @@ class KubernetesPersistentSandboxSession:
             f"tar -czf - --exclude='./inputs' --exclude='./upstream' --exclude='./_step_*' . 2>/dev/null | base64 | tr -d '\\n'\n"
             f"echo ''\n"
             f"echo '{_K8S_STATE_END}'\n"
-            f"if [ -d {OUTPUT_DIR} ] && [ \"$(ls -A {OUTPUT_DIR} 2>/dev/null)\" ]; then\n"
+            f'if [ -d {OUTPUT_DIR} ] && [ "$(ls -A {OUTPUT_DIR} 2>/dev/null)" ]; then\n'
             f"  echo '{_K8S_OUT_START}'\n"
             f"  tar -czf - -C {OUTPUT_DIR} . 2>/dev/null | base64 | tr -d '\\n'\n"
             f"  echo ''\n"
@@ -499,12 +499,17 @@ class KubernetesPersistentSandboxSession:
         cleaned, out_b64 = self._extract_marked_section(
             cleaned, _K8S_OUT_START, _K8S_OUT_END
         )
-        if ws_b64 and len(ws_b64.encode("ascii", errors="ignore")) <= _K8S_MAX_CARRY_BYTES:
+        if (
+            ws_b64
+            and len(ws_b64.encode("ascii", errors="ignore")) <= _K8S_MAX_CARRY_BYTES
+        ):
             self._workspace_snapshot_b64 = ws_b64
 
         artifacts = self._collect_artifacts_from_b64(out_b64)
         clean_bytes = (
-            (cleaned.rstrip("\n") + "\n").encode("utf-8") if cleaned.strip("\n") else b""
+            (cleaned.rstrip("\n") + "\n").encode("utf-8")
+            if cleaned.strip("\n")
+            else b""
         )
         outcome = SandboxOutcome(
             exit_code=raw_outcome.exit_code,

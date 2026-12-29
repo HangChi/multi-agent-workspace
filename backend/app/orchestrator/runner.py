@@ -1164,7 +1164,11 @@ class ReActRunner:
         if self.compaction_llm is not None:
             return self.compaction_llm
         comp_model = (settings.llm_compaction_model or "").strip()
-        if comp_model and isinstance(self.llm, LiteLLMClient) and comp_model != self.llm.model:
+        if (
+            comp_model
+            and isinstance(self.llm, LiteLLMClient)
+            and comp_model != self.llm.model
+        ):
             return LiteLLMClient(
                 model=comp_model,
                 api_key=self.llm.api_key,
@@ -1221,7 +1225,10 @@ class ReActRunner:
                         f"摘要前缀：{body[:240]}…]"
                     )
                     pruned_tools += 1
-        if pruned_tools > 0 and sum(_message_chars(m) for m in soft_pruned) < trigger_chars:
+        if (
+            pruned_tools > 0
+            and sum(_message_chars(m) for m in soft_pruned) < trigger_chars
+        ):
             return soft_pruned, pruned_tools, 0
 
         to_compact = soft_pruned[2:cut]
@@ -1398,9 +1405,8 @@ class ReActRunner:
                     call = resp.tool_calls[idx]
                     ex = self.executors[call.name]
                     spec = CATALOG.get(call.name)
-                    per_timeout = (
-                        float(getattr(ex, "timeout_seconds", 0) or 0)
-                        or (float(spec.timeout_seconds) if spec is not None else 60.0)
+                    per_timeout = float(getattr(ex, "timeout_seconds", 0) or 0) or (
+                        float(spec.timeout_seconds) if spec is not None else 60.0
                     )
                     t0 = time.monotonic()
                     try:

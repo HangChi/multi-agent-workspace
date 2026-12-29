@@ -155,9 +155,7 @@ def upgrade() -> None:
             nullable=False,
         ),
     )
-    op.create_index(
-        "ix_guardrail_events_created", "guardrail_events", ["created_at"]
-    )
+    op.create_index("ix_guardrail_events_created", "guardrail_events", ["created_at"])
     op.create_index(
         "ix_guardrail_events_direction_action",
         "guardrail_events",

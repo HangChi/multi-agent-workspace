@@ -19,9 +19,7 @@ from app.services.llm_provider_service import (
 
 def _fake_ok_response(text: str = "fallback ok") -> Any:
     return SimpleNamespace(
-        choices=[
-            SimpleNamespace(message=SimpleNamespace(content=text, tool_calls=[]))
-        ],
+        choices=[SimpleNamespace(message=SimpleNamespace(content=text, tool_calls=[]))],
         usage={"prompt_tokens": 1000, "completion_tokens": 200},
     )
 

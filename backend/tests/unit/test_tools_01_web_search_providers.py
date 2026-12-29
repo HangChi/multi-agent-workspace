@@ -49,7 +49,9 @@ async def test_web_search_tavily_adapter(monkeypatch: pytest.MonkeyPatch) -> Non
         )
 
     _patch_httpx(monkeypatch, handler)
-    res = await WebSearchExecutor().execute({"query": "agent harness", "max_results": 3})
+    res = await WebSearchExecutor().execute(
+        {"query": "agent harness", "max_results": 3}
+    )
     assert seen["method"] == "POST"
     assert seen["url"] == "https://api.tavily.com/search"
     assert seen["body"]["api_key"] == "tvly-key-1"
@@ -71,22 +73,24 @@ async def test_web_search_brave_serper_bocha_and_searxng(
     monkeypatch.delenv("SEARCH_API_URL", raising=False)
     _patch_httpx(
         monkeypatch,
-        lambda req: httpx.Response(
-            200,
-            json={
-                "web": {
-                    "results": [
-                        {
-                            "title": "Brave Hit",
-                            "url": "https://b.test",
-                            "description": "desc",
-                        }
-                    ]
-                }
-            },
-        )
-        if req.headers.get("x-subscription-token") == "brv-1"
-        else httpx.Response(401),
+        lambda req: (
+            httpx.Response(
+                200,
+                json={
+                    "web": {
+                        "results": [
+                            {
+                                "title": "Brave Hit",
+                                "url": "https://b.test",
+                                "description": "desc",
+                            }
+                        ]
+                    }
+                },
+            )
+            if req.headers.get("x-subscription-token") == "brv-1"
+            else httpx.Response(401)
+        ),
     )
     brave_res = await WebSearchExecutor().execute({"query": "rust"})
     assert brave_res["provider"] == "brave"
@@ -97,20 +101,22 @@ async def test_web_search_brave_serper_bocha_and_searxng(
     monkeypatch.setenv("SEARCH_API_KEY", "srp-1")
     _patch_httpx(
         monkeypatch,
-        lambda req: httpx.Response(
-            200,
-            json={
-                "organic": [
-                    {
-                        "title": "Serper Hit",
-                        "link": "https://s.test",
-                        "snippet": "sn",
-                    }
-                ]
-            },
-        )
-        if req.headers.get("x-api-key") == "srp-1"
-        else httpx.Response(401),
+        lambda req: (
+            httpx.Response(
+                200,
+                json={
+                    "organic": [
+                        {
+                            "title": "Serper Hit",
+                            "link": "https://s.test",
+                            "snippet": "sn",
+                        }
+                    ]
+                },
+            )
+            if req.headers.get("x-api-key") == "srp-1"
+            else httpx.Response(401)
+        ),
     )
     serper_res = await WebSearchExecutor().execute({"query": "go"})
     assert serper_res["provider"] == "serper"
@@ -121,24 +127,26 @@ async def test_web_search_brave_serper_bocha_and_searxng(
     monkeypatch.setenv("SEARCH_API_KEY", "bch-1")
     _patch_httpx(
         monkeypatch,
-        lambda req: httpx.Response(
-            200,
-            json={
-                "data": {
-                    "webPages": {
-                        "value": [
-                            {
-                                "name": "博查结果",
-                                "url": "https://bocha.test",
-                                "summary": "中文摘要",
-                            }
-                        ]
+        lambda req: (
+            httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "webPages": {
+                            "value": [
+                                {
+                                    "name": "博查结果",
+                                    "url": "https://bocha.test",
+                                    "summary": "中文摘要",
+                                }
+                            ]
+                        }
                     }
-                }
-            },
-        )
-        if req.headers.get("authorization") == "Bearer bch-1"
-        else httpx.Response(401),
+                },
+            )
+            if req.headers.get("authorization") == "Bearer bch-1"
+            else httpx.Response(401)
+        ),
     )
     bocha_res = await WebSearchExecutor().execute({"query": "多智能体"})
     assert bocha_res["provider"] == "bocha"
@@ -150,20 +158,22 @@ async def test_web_search_brave_serper_bocha_and_searxng(
     monkeypatch.delenv("SEARCH_API_KEY", raising=False)
     _patch_httpx(
         monkeypatch,
-        lambda req: httpx.Response(
-            200,
-            json={
-                "results": [
-                    {
-                        "title": "SX Hit",
-                        "url": "https://sx.test",
-                        "content": "sx snippet",
-                    }
-                ]
-            },
-        )
-        if req.url.path == "/search" and req.url.params.get("format") == "json"
-        else httpx.Response(400),
+        lambda req: (
+            httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "title": "SX Hit",
+                            "url": "https://sx.test",
+                            "content": "sx snippet",
+                        }
+                    ]
+                },
+            )
+            if req.url.path == "/search" and req.url.params.get("format") == "json"
+            else httpx.Response(400)
+        ),
     )
     sx_res = await WebSearchExecutor().execute({"query": "k8s"})
     assert sx_res["provider"] == "searxng"

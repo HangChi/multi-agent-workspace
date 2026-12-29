@@ -44,7 +44,9 @@ async def test_pg_fulltext_search_chunks_generates_scoped_fts_and_ilike_sql() ->
 
         async def execute(self, stmt: Any, params: dict[str, Any] | None = None):
             executed.append((str(stmt), dict(params or {})))
-            return SimpleNamespace(all=lambda: [("chunk-10001", 0.92), ("chunk-2", 0.45)])
+            return SimpleNamespace(
+                all=lambda: [("chunk-10001", 0.92), ("chunk-2", 0.45)]
+            )
 
     hits = await pg_fulltext_search_chunks(
         _FakePgDB(),
@@ -121,7 +123,9 @@ async def test_search_persisted_chunks_fetches_only_db_candidates_and_fuses_rrf(
     class _FakeDB:
         async def execute(self, stmt: Any):
             executed_stmts.append(str(stmt))
-            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: cand_rows))
+            return SimpleNamespace(
+                scalars=lambda: SimpleNamespace(all=lambda: cand_rows)
+            )
 
     res = await search_persisted_chunks(
         _FakeDB(),
@@ -139,7 +143,11 @@ async def test_search_persisted_chunks_fetches_only_db_candidates_and_fuses_rrf(
     # 同时命中 FTS + pgvector 的 chunk-9999 经 RRF 融合排第 1
     assert res.matches[0].chunk_id == "chunk-9999"
     assert res.matches[0].source_name == "超大架构库"
-    assert {m.chunk_id for m in res.matches} == {"chunk-9999", "chunk-8888", "chunk-5000"}
+    assert {m.chunk_id for m in res.matches} == {
+        "chunk-9999",
+        "chunk-8888",
+        "chunk-5000",
+    }
 
 
 async def _async_val(val: Any) -> Any:

@@ -107,4 +107,7 @@ async def test_ask_user_pauses_with_structured_pending_question_and_resumes() ->
     assert run.result and "pending_question" not in run.result
     assert run.result["answer"] == "已按您选择的 staging 环境完成发布。"
     assert any("staging" in str(m.get("content", "")) for m in seen_resume_messages)
-    assert any("请问发布到哪个环境？" in str(m.get("content", "")) for m in seen_resume_messages)
+    assert any(
+        "请问发布到哪个环境？" in str(m.get("content", ""))
+        for m in seen_resume_messages
+    )

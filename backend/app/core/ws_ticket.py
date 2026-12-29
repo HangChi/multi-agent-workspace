@@ -115,7 +115,9 @@ async def consume_ws_ticket(
                 if raw_val is not None:
                     payload = json.loads(raw_val)
             except Exception as exc:  # noqa: BLE001
-                logger.warning("ws_ticket_redis_consume_failed", error=type(exc).__name__)
+                logger.warning(
+                    "ws_ticket_redis_consume_failed", error=type(exc).__name__
+                )
 
     if payload is None:
         now = time.monotonic()

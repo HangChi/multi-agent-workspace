@@ -146,7 +146,11 @@ class PubSubHub:
         self._subscribers: dict[str, set[asyncio.Queue[Any]]] = {}
 
     async def _ensure_started_locked(self) -> None:
-        if self._pubsub is not None and self._reader_task is not None and not self._reader_task.done():
+        if (
+            self._pubsub is not None
+            and self._reader_task is not None
+            and not self._reader_task.done()
+        ):
             return
         client = self._client_factory()
         self._pubsub = client.pubsub()
@@ -193,9 +197,7 @@ class PubSubHub:
             async with self._lock:
                 if self._pubsub is pubsub:
                     self._pubsub = None
-                all_queues = [
-                    q for qs in self._subscribers.values() for q in list(qs)
-                ]
+                all_queues = [q for qs in self._subscribers.values() for q in list(qs)]
                 self._subscribers.clear()
             if failure is not None:
                 for q in all_queues:

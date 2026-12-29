@@ -276,9 +276,7 @@ async def test_maybe_recover_crash_checkpoint_guards() -> None:
     run = SimpleNamespace(id="run-crash-1", result={})
     empty_db = SimpleNamespace(
         execute=AsyncMock(
-            return_value=SimpleNamespace(
-                scalars=lambda: SimpleNamespace(all=list)
-            )
+            return_value=SimpleNamespace(scalars=lambda: SimpleNamespace(all=list))
         )
     )
 

@@ -117,9 +117,7 @@ async def test_published_endpoint_rate_limit_enforces_rpm_with_sync_get_redis(
     fake_redis = _FakeAsyncRedis()
     endpoint = SimpleNamespace(id="ep-1", rate_limit_rpm=2)
 
-    with patch.object(
-        published_endpoint_service, "get_redis", return_value=fake_redis
-    ):
+    with patch.object(published_endpoint_service, "get_redis", return_value=fake_redis):
         await published_endpoint_service.check_endpoint_rate_limit(endpoint)  # type: ignore[arg-type]
         await published_endpoint_service.check_endpoint_rate_limit(endpoint)  # type: ignore[arg-type]
         with pytest.raises(AppError) as exc_info:
@@ -165,7 +163,9 @@ async def test_api_key_usage_buffers_in_redis_and_flushes_in_batch(
         await api_key_service._record_api_key_usage(_FakeDB(), key, now)  # type: ignore[arg-type]
         # 认证热路径绝不执行 DB UPDATE
         assert executed_stmts == []
-        assert fake_redis.hashes[api_key_service._API_KEY_USAGE_COUNT_HASH]["key-1"] == "2"
+        assert (
+            fake_redis.hashes[api_key_service._API_KEY_USAGE_COUNT_HASH]["key-1"] == "2"
+        )
 
         flushed = await api_key_service.flush_api_key_usage(_FakeDB())  # type: ignore[arg-type]
         assert flushed == 1

@@ -59,7 +59,9 @@ class _CountingTool:
 
 
 @pytest.mark.asyncio
-async def test_doom_loop_intercepts_repeated_calls_and_aborts_on_stubborn_loop() -> None:
+async def test_doom_loop_intercepts_repeated_calls_and_aborts_on_stubborn_loop() -> (
+    None
+):
     tool = _CountingTool("search_docs")
     same_call = ToolCall(name="search_docs", arguments={"q": "stuck"})
 
@@ -99,11 +101,15 @@ async def test_verification_gate_nudges_once_when_last_sandbox_failed() -> None:
     seen_prompts: list[list[dict[str, Any]]] = []
     turns = [
         # 第 1 轮：运行报错的脚本
-        LLMResponse(tool_calls=[ToolCall(name="run_python", arguments={"code": "1/0"})]),
+        LLMResponse(
+            tool_calls=[ToolCall(name="run_python", arguments={"code": "1/0"})]
+        ),
         # 第 2 轮：未修复就想提前交付 → 触发验证门禁拦截
         LLMResponse(content="脚本跑完了，任务结束"),
         # 第 3 轮：收到提醒后重新运行修复后的脚本并通过
-        LLMResponse(tool_calls=[ToolCall(name="run_python", arguments={"code": "print(1)"})]),
+        LLMResponse(
+            tool_calls=[ToolCall(name="run_python", arguments={"code": "print(1)"})]
+        ),
         # 第 4 轮：验证通过后交付成功
         LLMResponse(content="已修复并验证通过"),
     ]

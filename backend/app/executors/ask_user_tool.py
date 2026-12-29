@@ -89,4 +89,7 @@ class AskUserExecutor(ToolExecutor):
 
     async def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
         # 正常 ReActRunner 路径会在执行前拦截并挂起为 NEEDS_INPUT；此处仅作兜底返回
-        return {"status": "needs_input", **build_pending_question(arguments, step_seq=0)}
+        return {
+            "status": "needs_input",
+            **build_pending_question(arguments, step_seq=0),
+        }

@@ -113,7 +113,9 @@ async def test_declarative_parallel_safe_custom_tools_execute_concurrently() -> 
 
 
 @pytest.mark.asyncio
-async def test_tool_schema_validation_middleware_short_circuits_and_self_heals() -> None:
+async def test_tool_schema_validation_middleware_short_circuits_and_self_heals() -> (
+    None
+):
     exec_calls: list[dict[str, Any]] = []
 
     class _StrictTool:

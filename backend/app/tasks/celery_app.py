@@ -40,9 +40,7 @@ celery_app.conf.update(
             "queue": settings.celery_system_queue_name
         },
         "app.tasks.batch_runner.*": {"queue": settings.celery_system_queue_name},
-        "app.tasks.auto_start_request.*": {
-            "queue": settings.celery_system_queue_name
-        },
+        "app.tasks.auto_start_request.*": {"queue": settings.celery_system_queue_name},
         "app.tasks.index_knowledge.*": {"queue": settings.celery_system_queue_name},
         "app.tasks.validate_external_server.*": {
             "queue": settings.celery_system_queue_name

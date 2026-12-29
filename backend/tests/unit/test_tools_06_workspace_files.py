@@ -158,32 +158,68 @@ async def test_workspace_tools_persistent_session_paths_schemas_and_errors() -> 
         s = ex.schema()
         assert s["function"]["name"] == tool_name
 
-    responses.append((0, json.dumps({"ok": True, "files": [{"path": "a.py", "size": 10}]}).encode(), b""))
-    assert (await tools[WORKSPACE_LIST_FILES_TOOL].execute({"subdir": "src"}))["ok"] is True
-    assert (await tools[WORKSPACE_LIST_FILES_TOOL].execute({"subdir": "../etc"}))["ok"] is False
+    responses.append(
+        (
+            0,
+            json.dumps({"ok": True, "files": [{"path": "a.py", "size": 10}]}).encode(),
+            b"",
+        )
+    )
+    assert (await tools[WORKSPACE_LIST_FILES_TOOL].execute({"subdir": "src"}))[
+        "ok"
+    ] is True
+    assert (await tools[WORKSPACE_LIST_FILES_TOOL].execute({"subdir": "../etc"}))[
+        "ok"
+    ] is False
 
-    responses.append((0, json.dumps({"ok": True, "path": "a.py", "content": "1: hi"}).encode(), b""))
-    assert (await tools[WORKSPACE_READ_FILE_TOOL].execute({"path": "a.py", "start_line": "x", "end_line": "y"}))["ok"] is True
+    responses.append(
+        (0, json.dumps({"ok": True, "path": "a.py", "content": "1: hi"}).encode(), b"")
+    )
+    assert (
+        await tools[WORKSPACE_READ_FILE_TOOL].execute(
+            {"path": "a.py", "start_line": "x", "end_line": "y"}
+        )
+    )["ok"] is True
     assert (await tools[WORKSPACE_READ_FILE_TOOL].execute({"path": ""}))["ok"] is False
-    assert (await tools[WORKSPACE_READ_FILE_TOOL].execute({"path": "../secret"}))["ok"] is False
+    assert (await tools[WORKSPACE_READ_FILE_TOOL].execute({"path": "../secret"}))[
+        "ok"
+    ] is False
 
     responses.append((0, json.dumps({"ok": True, "matches": []}).encode(), b""))
-    assert (await tools[WORKSPACE_GREP_TOOL].execute({"pattern": "hello", "subdir": "src"}))["ok"] is True
+    assert (
+        await tools[WORKSPACE_GREP_TOOL].execute({"pattern": "hello", "subdir": "src"})
+    )["ok"] is True
     assert (await tools[WORKSPACE_GREP_TOOL].execute({"pattern": ""}))["ok"] is False
-    assert (await tools[WORKSPACE_GREP_TOOL].execute({"pattern": "[unclosed"}))["ok"] is False
-    assert (await tools[WORKSPACE_GREP_TOOL].execute({"pattern": "ok", "subdir": "../bad"}))["ok"] is False
+    assert (await tools[WORKSPACE_GREP_TOOL].execute({"pattern": "[unclosed"}))[
+        "ok"
+    ] is False
+    assert (
+        await tools[WORKSPACE_GREP_TOOL].execute({"pattern": "ok", "subdir": "../bad"})
+    )["ok"] is False
 
     # 编辑边界：非法路径、空路径、超过 256KiB 限制、非 0 退出码、非 JSON stdout
-    assert (await tools[WORKSPACE_EDIT_FILE_TOOL].execute({"path": "", "new_text": "x"}))["ok"] is False
-    assert (await tools[WORKSPACE_EDIT_FILE_TOOL].execute({"path": "../x", "new_text": "x"}))["ok"] is False
-    assert (await tools[WORKSPACE_EDIT_FILE_TOOL].execute({"path": "big.txt", "new_text": "a" * (260 * 1024)}))["ok"] is False
+    assert (
+        await tools[WORKSPACE_EDIT_FILE_TOOL].execute({"path": "", "new_text": "x"})
+    )["ok"] is False
+    assert (
+        await tools[WORKSPACE_EDIT_FILE_TOOL].execute({"path": "../x", "new_text": "x"})
+    )["ok"] is False
+    assert (
+        await tools[WORKSPACE_EDIT_FILE_TOOL].execute(
+            {"path": "big.txt", "new_text": "a" * (260 * 1024)}
+        )
+    )["ok"] is False
 
     responses.append((1, b"", b"permission denied"))
-    err_exit = await tools[WORKSPACE_EDIT_FILE_TOOL].execute({"path": "a.py", "new_text": "x"})
+    err_exit = await tools[WORKSPACE_EDIT_FILE_TOOL].execute(
+        {"path": "a.py", "new_text": "x"}
+    )
     assert err_exit["ok"] is False and "permission denied" in err_exit["error"]
 
     responses.append((0, b"not-valid-json", b""))
-    bad_json = await tools[WORKSPACE_EDIT_FILE_TOOL].execute({"path": "a.py", "new_text": "x"})
+    bad_json = await tools[WORKSPACE_EDIT_FILE_TOOL].execute(
+        {"path": "a.py", "new_text": "x"}
+    )
     assert bad_json["ok"] is False and "无法解析" in bad_json["error"]
 
     # 2. 仅 staged 文件路径覆盖：二进制拒绝、文件不存在、子目录过滤
@@ -194,11 +230,17 @@ async def test_workspace_tools_persistent_session_paths_schemas_and_errors() -> 
         ],
         upstream_files=[InputFile(name="summary.md", data=b"upstream alpha")],
     )
-    bin_res = await staged_tools[WORKSPACE_READ_FILE_TOOL].execute({"path": "inputs/img.bin"})
+    bin_res = await staged_tools[WORKSPACE_READ_FILE_TOOL].execute(
+        {"path": "inputs/img.bin"}
+    )
     assert bin_res["ok"] is False and "二进制" in bin_res["error"]
 
-    missing_res = await staged_tools[WORKSPACE_READ_FILE_TOOL].execute({"path": "inputs/missing.txt"})
+    missing_res = await staged_tools[WORKSPACE_READ_FILE_TOOL].execute(
+        {"path": "inputs/missing.txt"}
+    )
     assert missing_res["ok"] is False and "不存在" in missing_res["error"]
 
-    grep_up = await staged_tools[WORKSPACE_GREP_TOOL].execute({"pattern": "alpha", "subdir": "upstream"})
+    grep_up = await staged_tools[WORKSPACE_GREP_TOOL].execute(
+        {"pattern": "alpha", "subdir": "upstream"}
+    )
     assert grep_up["ok"] is True and len(grep_up["matches"]) == 1

@@ -92,8 +92,7 @@ export function parsePendingQuestion(run: api.RunDetail): PendingQuestion | null
         .map((item) => (typeof item === 'string' ? item.trim() : ''))
         .filter((item, idx, arr) => Boolean(item) && arr.indexOf(item) === idx)
     : []
-  const allowFreeText =
-    typeof rec.allow_free_text === 'boolean' ? rec.allow_free_text : true
+  const allowFreeText = typeof rec.allow_free_text === 'boolean' ? rec.allow_free_text : true
   const reason = typeof rec.reason === 'string' && rec.reason.trim() ? rec.reason.trim() : null
   const stepSeq = typeof rec.step_seq === 'number' ? rec.step_seq : undefined
   return {

@@ -84,7 +84,10 @@ async def _exec_sandbox_py(session: Any, code: str) -> dict[str, Any]:
     raw_out = outcome.stdout.decode("utf-8", errors="replace").strip()
     if outcome.exit_code != 0:
         err_text = outcome.stderr.decode("utf-8", errors="replace").strip()
-        return {"ok": False, "error": err_text or raw_out or f"exit={outcome.exit_code}"}
+        return {
+            "ok": False,
+            "error": err_text or raw_out or f"exit={outcome.exit_code}",
+        }
     try:
         parsed = json.loads(raw_out.splitlines()[-1]) if raw_out else {}
         return parsed if isinstance(parsed, dict) else {"ok": True, "data": parsed}

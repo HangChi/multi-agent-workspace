@@ -10,11 +10,7 @@ import { Button } from '../../ui/Button'
 import { Card, IconTile } from '../../ui/Card'
 import { Input, Textarea } from '../../ui/Field'
 import { Icon } from '../../ui/Icons'
-import {
-  formatJsonCompact,
-  type PendingApproval,
-  type PendingQuestion,
-} from './runDetailUtils'
+import { formatJsonCompact, type PendingApproval, type PendingQuestion } from './runDetailUtils'
 
 interface ApprovalCardProps {
   pending: PendingApproval
@@ -162,9 +158,7 @@ export function RunNeedsInputCard({
   const strictChoiceOnly = hasOptions && !allowFreeText
   const displayQuestion = pendingQuestion?.question || prompt
   const trimmedMessage = message.trim()
-  const canSubmit = strictChoiceOnly
-    ? options.includes(trimmedMessage)
-    : Boolean(trimmedMessage)
+  const canSubmit = strictChoiceOnly ? options.includes(trimmedMessage) : Boolean(trimmedMessage)
 
   return (
     <Card tone="amber">
@@ -197,11 +191,7 @@ export function RunNeedsInputCard({
             </p>
           )}
           {hasOptions && (
-            <div
-              className="mt-2.5 flex flex-wrap gap-2"
-              role="group"
-              aria-label="候选回复选项"
-            >
+            <div className="mt-2.5 flex flex-wrap gap-2" role="group" aria-label="候选回复选项">
               {options.map((option) => {
                 const selected = trimmedMessage === option
                 return (
@@ -247,7 +237,9 @@ export function RunNeedsInputCard({
                   }
                 }}
                 placeholder={
-                  hasOptions ? '可点选上方选项，或输入自定义补充说明并回车继续…' : '输入补充说明并回车继续…'
+                  hasOptions
+                    ? '可点选上方选项，或输入自定义补充说明并回车继续…'
+                    : '输入补充说明并回车继续…'
                 }
                 wrapperClassName="flex-1"
                 aria-label="补充信息"

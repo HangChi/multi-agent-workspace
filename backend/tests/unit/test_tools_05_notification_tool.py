@@ -108,7 +108,9 @@ async def test_send_agent_message_rejects_disabled_channel() -> None:
 
 
 @pytest.mark.asyncio
-async def test_notification_executor_works_with_real_orm_channel_without_name_attr() -> None:
+async def test_notification_executor_works_with_real_orm_channel_without_name_attr() -> (
+    None
+):
     from app.models.notification_channel import NotificationChannel
 
     orm_channel = NotificationChannel(
