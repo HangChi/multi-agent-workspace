@@ -1,6 +1,6 @@
 # Agent 工作台系统设计文档
 
-> 版本：v0.1（初始设计）＋ 实现进度注记（2026-11-18）
+> 版本：v0.1（初始设计）＋ 持续演进注记（更新至 2026-12-29，覆盖 001–055 及 Harness/高并发/安全硬化演进）
 > 定位：可上线的完整系统（非 MVP），面向团队/个人自用，后期可扩展为对外服务。
 
 > **阅读提示**：本文写于五个特性实现之前，文中「规划中」的表述保留原样以记录设计取舍。
@@ -598,12 +598,12 @@ multi-agent-workspace/
 
 ---
 
-## 14. 风险与开放问题
+## 14. 风险、演进与开放问题
 
-1. **沙箱安全性**：代码执行除 Docker 资源限额、非 root 与网络白名单外，038 已落地默认内置 `seccomp` 高危系统调用过滤、可配置 `gVisor (runsc)` 内核级隔离运行时、可选 GPU 算力透传与 Headless Chromium 浏览器沙箱镜像（`deploy/sandbox/Dockerfile.browser`）。
-2. **LLM 成本**：001/034/039 已落地单 Agent 成本上限、个人/部门子树/项目月度预算双重熔断及批量启动 `dry_run` 严格预算余量保护。
-3. **编排器能力边界**：031/037 与 P0–P2 演进已在不引入重型外部框架的前提下落地 `map_reduce`、`graph`（含 `json_path` / `join_sources` / `on_limit` / 节点 `prompt_appendix`）与 `supervisor` 动态委派引擎，配套三层长期记忆（`memory_entries`）、工作流共享黑板（`run_shared_states`）、渐进式上下文压缩、可选 Embedding+BM25 RRF 混合检索、多模型 Failover/自定义单价/周期探针、审批直执、HTTP MCP 会话复用、可选 Stdio MCP 容器隔离及多版本密钥环轮换。
-4. **单机 vs 集群**：单机 Compose 撑上百并发需较高配置（建议 ≥8C16G）；若超预期可平滑拆分 worker 节点。
+1. **沙箱安全性**：除 Docker 资源限额、非 root、网络白名单与默认内置 `seccomp` / 可选 `gVisor (runsc)` / Kata 微虚拟机白名单（038/049）外，Compose 侧已引入最小权限 `docker-socket-proxy` 消除 Worker 直挂宿主机 `docker.sock` 风险，055 进一步提供零 `docker.sock` 依赖的 **Kubernetes 原生短命 Pod 沙箱执行器**（含统一沙箱工厂适配 BYOA 与持久会话、最小权限 RBAC、零信任 NetworkPolicy 封禁私网与 `169.254.169.254` 云元数据）。
+2. **LLM 成本与韧性**：001/034/039/054 已落地单 Agent 成本上限、个人/部门子树/项目月度预算双重熔断、Prompt Caching 折扣核算；网关层进一步具备**滑动窗口熔断器、跨模型自动降级、确定性工具排序与 Run 中止时的流式上游即时 `aclose` 取消**。
+3. **编排器与 Harness 演进**：031/037/053 与 Harness 演进在不引入重型外部框架的前提下落地 `map_reduce`、`graph`（含零 LLM 确定性 `http`/`transform`/`approval` 节点、`json_path`/`join_sources`/`on_limit`）与 `supervisor` 动态委派引擎；ReAct 内核引入可插拔 **`HarnessMiddleware` 管线**（`DoomLoopMiddleware` 死循环拦截、`VerificationGateMiddleware` 校验、Worker 崩溃检查点恢复）、模型自适应上下文预算与两阶段压缩、并行工具/专家委派、以及一等公民 `ask_user` / `sql_query` / `send_notification` / 路径囚笼文件工具 / 5 家原生 `web_search` 适配器；评测支持 `full_agent` 轨迹断言与 `pass@k`。
+4. **检索、安全与高并发扩展**：RAG 知识库已升级为 **PostgreSQL `pgvector` HNSW + `tsvector`/`pg_trgm` GIN 索引的 DB 下推混合 RRF 检索**；安全层落地**一次性作用域 Redis WS Ticket 认证、抗编码/同形字/AST 拆分绕过的 Guardrails 硬化、TOTP MFA、Fernet 密钥环巡检与全库重加密 API** 以及完整数据保留期自动清理；高并发层通过纯 ASGI 请求上下文中间件、Redis 进程级 Pub/Sub 多路复用、配额/看板缓存、Celery `system` 队列隔离、Nginx upstream keepalive 与 Helm **KEDA 队列深度弹扩**支持平滑横向扩展。
 
 > 本文档为 v0.1 初始设计，随实现迭代持续更新；各特性的最终形态以其 `specs/NNN-*/` 下的
 > spec 与 contracts 为准。

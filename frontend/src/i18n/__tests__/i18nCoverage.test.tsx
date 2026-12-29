@@ -10,8 +10,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CommandProvider } from '../../components/command/CommandProvider'
 import { SettingsLayout } from '../../components/layout/SettingsLayout'
 import { Topbar } from '../../components/layout/Topbar'
+import { ConfirmProvider } from '../../components/ui/ConfirmDialog'
 import { ToastProvider } from '../../components/ui/Toast'
+import { DashboardPage } from '../../pages/DashboardPage'
+import { IntegrationsPage } from '../../pages/IntegrationsPage'
 import { LoginPage } from '../../pages/LoginPage'
+import { MarketplacePage } from '../../pages/MarketplacePage'
 import { RegisterPage } from '../../pages/RegisterPage'
 import { SettingsPage } from '../../pages/SettingsPage'
 import { useAuthStore } from '../../stores/authStore'
@@ -26,8 +30,39 @@ vi.mock('../../api/endpoints', async (importOriginal) => {
     fetchUserMemories: vi.fn().mockResolvedValue([]),
     fetchNotificationsUnreadCount: vi.fn().mockResolvedValue({ unread_count: 0 }),
     fetchNotifications: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    fetchStatsOverview: vi.fn().mockResolvedValue({
+      running: 1,
+      queued: 2,
+      completed_today: 5,
+      failed_today: 0,
+      success_rate_7d: 0.95,
+      cost_today_cents: 120,
+      cost_today_micros: 120_000_000,
+      cost_trend_7d: [10, 20, 30, 40, 50, 60, 120],
+      cost_trend_7d_micros: [
+        10_000_000, 20_000_000, 30_000_000, 40_000_000, 50_000_000, 60_000_000, 120_000_000,
+      ],
+    }),
+    fetchBillingReport: vi.fn().mockResolvedValue({
+      month: '2026-12',
+      total_cost_cents: 0,
+      total_cost_micros: 0,
+      by_department: [],
+      by_project: [],
+      by_model: [],
+    }),
+    fetchMarketplaceTools: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    fetchMarketplaceInstallations: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    fetchAgents: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    fetchGroups: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+    fetchProjects: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   }
 })
+
+vi.mock('../../api/integrations', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../api/integrations')>()),
+  fetchApiKeys: vi.fn().mockResolvedValue([]),
+}))
 
 function wrap(ui: React.ReactElement, initialEntries = ['/settings/general']) {
   const qc = new QueryClient({
@@ -37,7 +72,9 @@ function wrap(ui: React.ReactElement, initialEntries = ['/settings/general']) {
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={initialEntries}>
         <ToastProvider>
-          <CommandProvider>{ui}</CommandProvider>
+          <ConfirmProvider>
+            <CommandProvider>{ui}</CommandProvider>
+          </ConfirmProvider>
         </ToastProvider>
       </MemoryRouter>
     </QueryClientProvider>
@@ -138,5 +175,30 @@ describe('i18n dictionary & fallback guarantees (050)', () => {
     expect(screen.getByRole('heading', { name: 'Create Account' })).toBeInTheDocument()
     expect(screen.getByLabelText('Invite Code')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Create Account' })).toBeInTheDocument()
+  })
+
+  it('renders DashboardPage, MarketplacePage, and IntegrationsPage cleanly in English', async () => {
+    useLocaleStore.getState().setLocale('en-US')
+
+    const { unmount: unmountDash } = wrap(<DashboardPage />, ['/dashboard'])
+    expect(await screen.findByText('7-Day Cost Trend')).toBeInTheDocument()
+    expect(screen.getByText("Today's Cost")).toBeInTheDocument()
+    expect(screen.getByText("Today's Health")).toBeInTheDocument()
+    expect(screen.getByText('Completed Today')).toBeInTheDocument()
+    unmountDash()
+
+    const { unmount: unmountMarket } = wrap(<MarketplacePage />, ['/settings/marketplace'])
+    expect(await screen.findByText('No published tools yet')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Filter' })).toBeInTheDocument()
+    unmountMarket()
+
+    wrap(<IntegrationsPage />, ['/settings/integrations'])
+    expect(
+      screen.getByRole('heading', { name: 'Open Ecosystem & Integrations' })
+    ).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Inbound Webhooks' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'IM Approval Bots' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Published & A2A' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'MCP Server' })).toBeInTheDocument()
   })
 })

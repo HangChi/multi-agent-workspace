@@ -131,19 +131,19 @@ export function SettingsPage() {
     e.preventDefault()
     setPwError(null)
     if (!currentPassword) {
-      setPwError('请输入当前密码')
+      setPwError(t('settings.security.errCurrentRequired'))
       return
     }
     if (!PASSWORD_RE.test(newPassword)) {
-      setPwError('新密码至少 8 位且同时包含字母与数字')
+      setPwError(t('settings.security.errNewInvalid'))
       return
     }
     if (newPassword === currentPassword) {
-      setPwError('新密码不能与当前密码相同')
+      setPwError(t('settings.security.errSamePassword'))
       return
     }
     if (newPassword !== confirmPassword) {
-      setPwError('两次输入的新密码不一致')
+      setPwError(t('settings.security.errConfirmMismatch'))
       return
     }
 
@@ -157,7 +157,7 @@ export function SettingsPage() {
       setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')
-      toast.success('密码已更新', '其他设备与浏览器的历史会话已立即失效')
+      toast.success(t('settings.security.updatedTitle'), t('settings.security.updatedDesc'))
     } catch (err) {
       setPwError(extractError(err))
     } finally {

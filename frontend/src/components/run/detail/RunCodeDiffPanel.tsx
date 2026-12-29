@@ -188,9 +188,13 @@ export function RunCodeDiffPanel({
 
   const [conflicts, setConflicts] = useState<RunCodeConflictReport | null>(null)
 
+  const changeId = change?.id
+  const changeProjectId = change?.project_id
+  const changeUpdatedAt = change?.updated_at
+
   useEffect(() => {
     let cancelled = false
-    if (!change || !change.project_id) {
+    if (!changeId || !changeProjectId) {
       setConflicts(null)
       return undefined
     }
@@ -204,7 +208,7 @@ export function RunCodeDiffPanel({
     return () => {
       cancelled = true
     }
-  }, [runId, change?.id, change?.project_id, change?.updated_at])
+  }, [runId, changeId, changeProjectId, changeUpdatedAt])
 
   const parsedLines = useMemo(
     () => (change?.unified_diff ? parseUnifiedDiffLines(change.unified_diff) : []),

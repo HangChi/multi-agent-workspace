@@ -36,13 +36,13 @@ import { useToast } from '../components/ui/useToast'
 
 const STATUS_META: Record<
   MarketplaceListing['status'],
-  { label: string; tone: 'emerald' | 'amber' | 'rose' | 'slate' }
+  { labelKey: string; tone: 'emerald' | 'amber' | 'rose' | 'slate' }
 > = {
-  published: { label: '已发布', tone: 'emerald' },
-  pending_review: { label: '审核中', tone: 'amber' },
-  paused: { label: '已暂停', tone: 'slate' },
-  rejected: { label: '未通过', tone: 'rose' },
-  revoked: { label: '已下架', tone: 'rose' },
+  published: { labelKey: 'marketplace.status.published', tone: 'emerald' },
+  pending_review: { labelKey: 'marketplace.status.pending_review', tone: 'amber' },
+  paused: { labelKey: 'marketplace.status.paused', tone: 'slate' },
+  rejected: { labelKey: 'marketplace.status.rejected', tone: 'rose' },
+  revoked: { labelKey: 'marketplace.status.revoked', tone: 'rose' },
 }
 
 export function MarketplacePage() {
@@ -68,9 +68,9 @@ export function MarketplacePage() {
     mutationFn: (listingId: string) => installMarketplaceTool(listingId, 'pinned'),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['marketplace-installations'] })
-      toast.success('工具已安装', '安装后可到 Agent 编辑页授权给具体 Agent')
+      toast.success(t('marketplace.installedTitle'), t('marketplace.installedDesc'))
     },
-    onError: (err) => toast.error('安装失败', extractError(err)),
+    onError: (err) => toast.error(t('marketplace.installFailed'), extractError(err)),
   })
 
   // 安装状态未知（查询失败）时不能把「未安装」当结论——按钮会误导用户
@@ -110,8 +110,9 @@ export function MarketplacePage() {
         actions={
           items.length > 0 && (
             <p className="text-micro text-ink-faint">
-              共 <span className="font-medium text-ink-soft">{data?.total ?? items.length}</span>{' '}
-              个工具
+              {t('marketplace.totalPrefix')}{' '}
+              <span className="font-medium text-ink-soft">{data?.total ?? items.length}</span>{' '}
+              {t('marketplace.totalSuffix')}
             </p>
           )
         }
@@ -129,43 +130,41 @@ export function MarketplacePage() {
           }}
         >
           <Input
-            aria-label="搜索工具市场"
-            placeholder="搜索工具、服务器或描述"
+            aria-label={t('marketplace.searchAria')}
+            placeholder={t('marketplace.searchPlaceholder')}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             wrapperClassName="min-w-0"
             leftIcon="search"
           />
           <Input
-            aria-label="按分类筛选"
-            placeholder="分类"
+            aria-label={t('marketplace.categoryAria')}
+            placeholder={t('marketplace.categoryPlaceholder')}
             value={category}
             onChange={(event) => setCategory(event.target.value)}
             wrapperClassName="min-w-0"
           />
           <Input
-            aria-label="按权限筛选"
-            placeholder="权限"
+            aria-label={t('marketplace.capabilityAria')}
+            placeholder={t('marketplace.capabilityPlaceholder')}
             value={capability}
             onChange={(event) => setCapability(event.target.value)}
             wrapperClassName="min-w-0"
           />
           <div className="flex items-center gap-2">
             <Button type="submit" variant="primary" leftIcon="search" loading={isLoading}>
-              筛选
+              {t('marketplace.filter')}
             </Button>
             {hasFilters && (
               <Button type="button" variant="ghost" leftIcon="x" onClick={clearFilters}>
-                清除
+                {t('marketplace.clear')}
               </Button>
             )}
           </div>
         </form>
       </Card>
-      {isError && <ErrorBanner error="工具市场加载失败，请稍后重试。" />}
-      {installationsError && (
-        <ErrorBanner error="安装状态加载失败，工具可能显示为未安装——请以 Agent 编辑页的授权列表为准" />
-      )}
+      {isError && <ErrorBanner error={t('marketplace.loadError')} />}
+      {installationsError && <ErrorBanner error={t('marketplace.installationsError')} />}
       {isLoading ? (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           <CardSkeleton />
@@ -175,23 +174,23 @@ export function MarketplacePage() {
       ) : items.length === 0 ? (
         <EmptyState
           icon={hasFilters ? 'search' : 'plug'}
-          title={hasFilters ? '没有匹配的工具' : '市场上还没有发布的工具'}
+          title={hasFilters ? t('marketplace.emptyFilteredTitle') : t('marketplace.emptyTitle')}
           description={
             hasFilters
-              ? '尝试更换关键词，或清除筛选条件看看全部工具。'
+              ? t('marketplace.emptyFilteredDesc')
               : isAdmin
-                ? '可在「安全与审计 → 外部 MCP 管控」里审核并发布可安装的 MCP 工具。'
-                : '管理员审核发布后，可安装的第三方 MCP 工具会显示在这里。'
+                ? t('marketplace.emptyAdminDesc')
+                : t('marketplace.emptyMemberDesc')
           }
           action={
             hasFilters ? (
               <Button variant="secondary" leftIcon="refresh" onClick={clearFilters}>
-                清除筛选条件
+                {t('marketplace.clearFilters')}
               </Button>
             ) : isAdmin ? (
               // Button as=link：跳转型操作用 Link 语义，不再 <a><button> 嵌套
               <Button as="link" to="/settings/admin?tab=mcp" variant="secondary" leftIcon="shield">
-                前往外部 MCP 管控
+                {t('marketplace.gotoMcpAdmin')}
               </Button>
             ) : undefined
           }
@@ -199,10 +198,10 @@ export function MarketplacePage() {
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {items.map((listing) => {
-            const status = STATUS_META[listing.status] ?? {
-              label: listing.status,
-              tone: 'slate' as const,
-            }
+            const statusMeta = STATUS_META[listing.status]
+            const status = statusMeta
+              ? { label: t(statusMeta.labelKey), tone: statusMeta.tone }
+              : { label: listing.status, tone: 'slate' as const }
             const installed = installedListingIds?.has(listing.listing_id) ?? false
             return (
               <Card key={listing.listing_id} className="flex flex-col gap-4">
@@ -214,7 +213,9 @@ export function MarketplacePage() {
                     <p className="mt-1 text-xs text-ink-muted">
                       {listing.server_name} · v{listing.version}
                       {listing.validated_at
-                        ? ` · 验证于 ${new Date(listing.validated_at).toLocaleDateString('zh-CN')}`
+                        ? t('marketplace.validatedAt', {
+                            date: new Date(listing.validated_at).toLocaleDateString('zh-CN'),
+                          })
                         : ''}
                     </p>
                   </div>
@@ -246,10 +247,10 @@ export function MarketplacePage() {
                       onClick={() => install.mutate(listing.listing_id)}
                     >
                       {installed
-                        ? '已安装'
+                        ? t('marketplace.installed')
                         : install.isPending && install.variables === listing.listing_id
-                          ? '安装中…'
-                          : '安装'}
+                          ? t('marketplace.installing')
+                          : t('marketplace.install')}
                     </Button>
                   )}
                 </div>

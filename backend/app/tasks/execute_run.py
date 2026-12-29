@@ -28,7 +28,7 @@ from app.core.config import settings
 from app.core.db import SessionLocal
 from app.executors.a2a_tool import CALL_A2A_AGENT_TOOL, A2AAgentExecutor
 from app.executors.ask_user_tool import ASK_USER_TOOL, AskUserExecutor
-from app.executors.byoa_adapter import execute_byoa_in_sandbox, is_byoa_runtime
+from app.executors.byoa_adapter import is_byoa_runtime
 from app.executors.delegate_tool import (
     DELEGATE_SPECIALIST_TOOL,
     DelegateSpecialistExecutor,
@@ -142,8 +142,10 @@ from app.tasks.run_authorization import (
     _authorize_tool_now,
     _is_public_published_endpoint_run,
 )
+from app.tasks.run_byoa_execution import execute_byoa_agent_run
+from app.tasks.run_deterministic_node import execute_deterministic_graph_node_branch
 from app.tasks.run_prompt_context import (
-    _bound_head_tail,
+    _bound_head_tail,  # noqa: F401
     _build_request_prompt_and_parts,
     _build_upstream_artifacts_section,
     _extract_request_latest_output,
@@ -152,6 +154,14 @@ from app.tasks.run_prompt_context import (
     _load_dependency_context_summary,
     _load_upstream_stage_artifacts,
     _request_text,
+)
+from app.tasks.run_stage_advancement import (
+    advance_map_reduce,
+    advance_pipeline,
+    finalize_parent,
+    format_map_stage_summary,
+    map_stage_outputs,
+    previous_stage_output,
 )
 from app.tasks.run_step_persistence import (
     _LOCK_TTL_SECONDS,
@@ -312,269 +322,39 @@ def _enqueue_with_delay(run_id: str, delay_seconds: float) -> None:
         )
 
 
-_PIPELINE_STAGE_CHAR_CAP = 12_000
-_MAP_BRANCH_CHAR_CAP = 6_000
-_MAP_TOTAL_CHAR_CAP = 20_000
 _ROUTER_DIGEST_CHAR_CAP = 4_000
 
 
 async def _previous_stage_output(db, run: Run) -> str | None:
-    """pipeline：取上一阶段的产出文本（result.answer，受界头尾截断）。"""
-    prev = (
-        (
-            await db.execute(
-                select(Run).where(
-                    Run.parent_run_id == run.parent_run_id,
-                    Run.sequence == run.sequence - 1,
-                )
-            )
-        )
-        .scalars()
-        .first()
-    )
-    if prev is None or not isinstance(prev.result, dict):
-        return None
-    answer = prev.result.get("answer")
-    if not isinstance(answer, str) or not answer.strip():
-        return None
-    return _bound_head_tail(answer, _PIPELINE_STAGE_CHAR_CAP)
+    """pipeline：取上一阶段的产出文本（实现已抽离至 `run_stage_advancement.py`）。"""
+    return await previous_stage_output(db, run)
 
 
 async def _finalize_parent(
     db, parent_id: str, *, failed: bool, error: str | None, stages: list[Run]
 ) -> None:
-    """收敛 pipeline 父 Run（幂等：仅在 queued/running 非终态时处理，加行锁防并发阶段重入）。"""
-    parent = (
-        (await db.execute(select(Run).where(Run.id == parent_id).with_for_update()))
-        .scalars()
-        .first()
-    )
-    if parent is None or parent.status not in {"queued", "running"}:
-        return
-
-    if parent.status == "queued":
-        transition(parent, RunStatus.RUNNING)
-    if failed:
-        parent.error = f"pipeline 中断：{error or '某阶段执行失败'}"
-        transition(parent, RunStatus.FAILED)
-        parent.result = {"strategy": "pipeline", "note": "链式中断"}
-        await db.commit()
-        run_events.run_failed(parent.id, parent.error)
-        return
-
-    transition(parent, RunStatus.COMPLETED)
-    parent.result = {
-        "strategy": "pipeline",
-        "stages": [
-            {
-                "sequence": stage.sequence,
-                "run_id": stage.id,
-                "status": stage.status,
-                "cost_cents": stage.cost_cents,
-            }
-            for stage in sorted(stages, key=lambda r: r.sequence)
-        ],
-        "note": "pipeline 各阶段依次完成",
-    }
-    await db.commit()
-    run_events.run_completed(parent.id, parent.result)
+    """收敛 pipeline 父 Run（实现已抽离至 `run_stage_advancement.py`）。"""
+    await finalize_parent(db, parent_id, failed=failed, error=error, stages=stages)
 
 
 async def _advance_pipeline(db, run: Run) -> None:
-    """pipeline 收尾：完成则触发下一阶段，失败则取消剩余阶段并收敛父 Run。"""
-    if run.status == "needs_input":
-        return  # 挂起等回复；恢复执行完成后会再次触发推进
-
-    parent_id = run.parent_run_id
-    if not parent_id:
-        return
-
-    siblings = list(
-        (await db.execute(select(Run).where(Run.parent_run_id == run.parent_run_id)))
-        .scalars()
-        .all()
-    )
-    next_stage = next((r for r in siblings if r.sequence == run.sequence + 1), None)
-
-    if run.status == "completed" and next_stage is not None:
-        if next_stage.status == "queued":
-            run_events.log_line(
-                run.id, f"第 {run.sequence} 阶段完成，触发第 {next_stage.sequence} 阶段"
-            )
-            _enqueue([next_stage.id])
-        return
-
-    # 006：阶段进入重试等待时，链路保持原样——它还会回来，既不取消剩余阶段，
-    # 也不把父 Run 收敛成 failed（那会在瞬时抖动时误杀整条 pipeline）。
-    if run.status == "retrying":
-        run_events.log_line(run.id, f"第 {run.sequence} 阶段将自动重试，链路暂停等待")
-        return
-
-    if run.status != "completed":
-        cancelled = 0
-        for pending in siblings:
-            if pending.sequence > run.sequence and pending.status == "queued":
-                transition(pending, RunStatus.CANCELLED)
-                cancelled += 1
-        if cancelled:
-            await db.commit()
-            run_events.log_line(
-                run.id, f"第 {run.sequence} 阶段未成功，已取消剩余 {cancelled} 个阶段"
-            )
-        await _finalize_parent(
-            db, parent_id, failed=True, error=run.error, stages=siblings
-        )
-        return
-
-    # 最后一阶段完成：收敛父 Run
-    await _finalize_parent(db, parent_id, failed=False, error=None, stages=siblings)
+    """pipeline 收尾推进（实现已抽离至 `run_stage_advancement.py`）。"""
+    await advance_pipeline(db, run, enqueue_fn=_enqueue)
 
 
 def _format_map_stage_summary(items: Sequence[tuple[str, str]]) -> str:
-    """将全部并行 Map 分支的署名产出拼装为供汇聚节点（Reducer）消费的受界结构化上下文。"""
-    lines = [
-        f"## 并行分支产出汇总（Map 阶段共 {len(items)} 个节点，请综合以下各分支结论进行归纳、交叉对比与整合）"
-    ]
-    remaining = _MAP_TOTAL_CHAR_CAP
-    for idx, (agent_name, answer) in enumerate(items, start=1):
-        if remaining <= 0:
-            lines.append(
-                f"### 分支 {idx}：{agent_name}\n（已达汇总字符上限，详见该分支运行结果）"
-            )
-            continue
-        per_cap = min(_MAP_BRANCH_CHAR_CAP, remaining)
-        snippet = _bound_head_tail(answer, per_cap)
-        remaining -= len(snippet)
-        lines.append(f"### 分支 {idx}：{agent_name}\n{snippet}")
-    return "\n\n".join(lines)
+    """拼装 Map 分支汇总文本（实现已抽离至 `run_stage_advancement.py`）。"""
+    return format_map_stage_summary(items)
 
 
 async def _map_stage_outputs(db, run: Run) -> str | None:
-    """map_reduce：读取同父 Run 下全部并行 Map 分支（sequence=1）的署名结果。"""
-    rows = (
-        await db.execute(
-            select(Run, Agent.name)
-            .outerjoin(Agent, Agent.id == Run.assignee_id)
-            .where(
-                Run.parent_run_id == run.parent_run_id,
-                Run.sequence == 1,
-            )
-            .order_by(Run.created_at.asc(), Run.id.asc())
-        )
-    ).all()
-    collected: list[tuple[str, str]] = []
-    for idx, (branch_run, agent_name) in enumerate(rows, start=1):
-        if not isinstance(branch_run.result, dict):
-            continue
-        answer = branch_run.result.get("answer")
-        if isinstance(answer, str) and answer.strip():
-            collected.append((str(agent_name or f"并行分支 #{idx}"), answer.strip()))
-    return _format_map_stage_summary(collected) if collected else None
+    """读取全部 Map 分支署名结果（实现已抽离至 `run_stage_advancement.py`）。"""
+    return await map_stage_outputs(db, run)
 
 
 async def _advance_map_reduce(db, run: Run) -> None:
-    """map_reduce 并发屏障（031）：锁父行串行化判定，全部 Map 完成触发 Reduce，Reduce 完成收敛父 Run。"""
-    if run.status in {"needs_input", "retrying"}:
-        return
-    parent_id = run.parent_run_id
-    if not parent_id:
-        return
-
-    parent = (
-        (await db.execute(select(Run).where(Run.id == parent_id).with_for_update()))
-        .scalars()
-        .first()
-    )
-    if parent is None or parent.status in {
-        "completed",
-        "failed",
-        "cancelled",
-        "timeout",
-    }:
-        return
-
-    siblings = list(
-        (await db.execute(select(Run).where(Run.parent_run_id == parent_id)))
-        .scalars()
-        .all()
-    )
-    mappers = [r for r in siblings if r.sequence == 1]
-    reducer = next((r for r in siblings if r.sequence == 2), None)
-    active_statuses = {"queued", "running", "retrying", "needs_input"}
-
-    if run.sequence == 1:
-        if any(m.status in active_statuses for m in mappers):
-            return
-        if mappers and all(m.status == "completed" for m in mappers):
-            if (
-                parent.status == "queued"
-                and reducer is not None
-                and reducer.status == "queued"
-            ):
-                transition(parent, RunStatus.RUNNING)
-                await db.commit()
-                run_events.log_line(
-                    run.id,
-                    f"全部 {len(mappers)} 个并行分支已完成，触发汇聚节点执行",
-                )
-                _enqueue([reducer.id])
-            return
-
-        # 所有并行分支均已脱离活跃态且存在失败/超时/取消 → 级联取消未启动的汇聚节点并收敛父 Run
-        if reducer is not None and reducer.status == "queued":
-            transition(reducer, RunStatus.CANCELLED)
-        if parent.status == "queued":
-            transition(parent, RunStatus.RUNNING)
-        failed_branch = next((m for m in mappers if m.status != "completed"), run)
-        parent.error = (
-            f"Map-Reduce 并行分支未成功：{failed_branch.error or failed_branch.status}"
-        )
-        transition(parent, RunStatus.FAILED)
-        parent.result = {
-            "strategy": "map_reduce",
-            "note": "并行分支异常，已取消汇聚阶段",
-        }
-        await db.commit()
-        run_events.run_failed(parent.id, parent.error)
-        return
-
-    if run.sequence == 2:
-        if parent.status == "queued":
-            transition(parent, RunStatus.RUNNING)
-        if run.status == "completed":
-            answer = (
-                str(run.result.get("answer") or "")
-                if isinstance(run.result, dict)
-                else ""
-            )
-            transition(parent, RunStatus.COMPLETED)
-            ordered_stages = sorted(
-                siblings, key=lambda r: (r.sequence, str(getattr(r, "id", "")))
-            )
-            parent.result = {
-                "strategy": "map_reduce",
-                "answer": answer,
-                "stages": [
-                    {
-                        "sequence": stage.sequence,
-                        "role": "reduce" if stage.sequence == 2 else "map",
-                        "run_id": stage.id,
-                        "status": stage.status,
-                        "cost_cents": stage.cost_cents,
-                    }
-                    for stage in ordered_stages
-                ],
-                "note": f"Map-Reduce 完成：{len(mappers)} 个并行分支已由汇聚节点整合",
-            }
-            await db.commit()
-            run_events.run_completed(parent.id, parent.result)
-            return
-
-        parent.error = f"Map-Reduce 汇聚阶段失败：{run.error or run.status}"
-        transition(parent, RunStatus.FAILED)
-        parent.result = {"strategy": "map_reduce", "note": "汇聚节点执行失败"}
-        await db.commit()
-        run_events.run_failed(parent.id, parent.error)
+    """map_reduce 并发屏障推进（实现已抽离至 `run_stage_advancement.py`）。"""
+    await advance_map_reduce(db, run, enqueue_fn=_enqueue)
 
 
 def _run_id_for_log(run: Run) -> str:
@@ -853,92 +633,14 @@ async def _execute(
             and run.graph_node_id is not None
         ):
             # 053：零 LLM 确定性图节点（http / transform / approval）执行分流
-            from app.orchestrator.deterministic_nodes import (
-                _try_parse_json,
-                run_deterministic_graph_node,
+            await execute_deterministic_graph_node_branch(
+                db,
+                run=run,
+                request=request,
+                last_seq_hint=last_seq_hint,
+                enqueue_fn=_enqueue,
+                fail_run_fn=_fail_run,
             )
-            from app.schemas.workflow_graph import WorkflowGraphSpec
-
-            parent_run = await db.get(Run, run.parent_run_id)
-            raw_gs = (
-                parent_run.result.get("graph_spec")
-                if parent_run is not None and isinstance(parent_run.result, dict)
-                else None
-            )
-            if not isinstance(raw_gs, dict):
-                transition(run, RunStatus.RUNNING)
-                await _fail_run(
-                    db, run, "缺少图拓扑定义，无法执行确定性节点", settle=False
-                )
-                await advance_graph(db, run, enqueue_fn=_enqueue)
-                return
-            gs = WorkflowGraphSpec.model_validate(raw_gs)
-            node_spec = next((n for n in gs.nodes if n.id == run.graph_node_id), None)
-            if node_spec is None:
-                transition(run, RunStatus.RUNNING)
-                await _fail_run(db, run, "图节点定义不存在", settle=False)
-                await advance_graph(db, run, enqueue_fn=_enqueue)
-                return
-            try:
-                upstream_ctx, _ = await build_graph_upstream_context(db, run)
-                upstream_text = upstream_ctx or ""
-                upstream_json: Any = _try_parse_json(upstream_text)
-                if upstream_json is None:
-                    # 尝试取最近已完成直接前驱的 structured_output
-                    pred_ids = {
-                        e.source for e in gs.edges if e.target == run.graph_node_id
-                    }
-                    if pred_ids:
-                        pred_run = (
-                            (
-                                await db.execute(
-                                    select(Run)
-                                    .where(
-                                        Run.parent_run_id == run.parent_run_id,
-                                        Run.graph_node_id.in_(pred_ids),
-                                        Run.status == "completed",
-                                    )
-                                    .order_by(Run.sequence.desc())
-                                    .limit(1)
-                                )
-                            )
-                            .scalars()
-                            .first()
-                        )
-                        if pred_run is not None and isinstance(pred_run.result, dict):
-                            upstream_json = pred_run.result.get("structured_output")
-                            if not upstream_text:
-                                upstream_text = str(pred_run.result.get("answer") or "")
-                await run_deterministic_graph_node(
-                    db,
-                    run=run,
-                    request=request,
-                    node_spec=node_spec,
-                    upstream_text=upstream_text,
-                    upstream_json=upstream_json,
-                    last_seq=last_seq_hint,
-                )
-            except Exception as exc:
-                logger.exception(
-                    "deterministic_node_failed",
-                    run_id=_run_id_for_log(run),
-                    node_id=node_spec.id,
-                )
-                await _fail_run(db, run, str(exc), settle=False)
-            finally:
-                try:
-                    await advance_graph(db, run, enqueue_fn=_enqueue)
-                except Exception:
-                    logger.exception(
-                        "graph_advance_failed", run_id=_run_id_for_log(run)
-                    )
-                try:
-                    if await settle_request_status(db, run.request_id):
-                        await db.commit()
-                except Exception:
-                    logger.exception(
-                        "request_settle_failed", run_id=_run_id_for_log(run)
-                    )
             return
         elif run.strategy in ("pipeline", "map_reduce", "graph"):
             logger.warning(
@@ -1568,154 +1270,21 @@ async def _execute(
         )
         if agent is not None and is_byoa_runtime(agent_runtime_type):
             # 048：BYOA 外部 Coding Agent 受控沙箱执行路径
-            if run.status != RunStatus.RUNNING.value:
-                transition(run, RunStatus.RUNNING)
-                await db.commit()
-                run_events.status_change(run.id, RunStatus.RUNNING.value)
-
-            git_repo = await git_workflow_service.get_project_git_repo_model(
-                db, project_id_for_run
+            final_status = await execute_byoa_agent_run(
+                db,
+                run=run,
+                agent=agent,
+                agent_runtime_type=agent_runtime_type,
+                project_id_for_run=project_id_for_run,
+                request_text=request_text,
+                system_appendices=system_appendices,
+                input_files=input_files,
+                upstream_input_files=upstream_input_files,
+                last_seq=last_seq,
+                has_real_db=has_real_db,
+                save_step=save_step,
+                publish_event=publish_event,
             )
-            r_cfg = (
-                agent.runtime_config if isinstance(agent.runtime_config, dict) else {}
-            )
-            base_branch = git_repo.default_branch if git_repo is not None else "main"
-            prefix = git_repo.branch_prefix if git_repo is not None else "aw/"
-            head_branch = (
-                f"{prefix.rstrip('/')}/{run.id[:8]}" if git_repo is not None else ""
-            )
-            test_cmd = (
-                str(
-                    r_cfg.get("test_command")
-                    or (git_repo.test_command if git_repo is not None else "")
-                    or ""
-                ).strip()
-                or None
-            )
-
-            full_byoa_prompt = request_text
-            if system_appendices:
-                full_byoa_prompt = (
-                    f"{agent.system_prompt}\n\n"
-                    + "\n\n".join(system_appendices)
-                    + f"\n\n{request_text}"
-                )
-            elif agent.system_prompt:
-                full_byoa_prompt = f"{agent.system_prompt}\n\n{request_text}"
-
-            if settings.guardrails_enabled and settings.guardrails_redact_pii:
-                from app.core import guardrails
-
-                full_byoa_prompt, _ = guardrails.redact_sensitive_text(full_byoa_prompt)
-
-            async def _emit_byoa_log(msg: str) -> None:
-                await publish_event({"type": "log_line", "level": "info", "line": msg})
-
-            byoa_out, byoa_exit, byoa_dur_ms = await execute_byoa_in_sandbox(
-                run_id=run.id,
-                runtime_type=agent_runtime_type,
-                runtime_config=r_cfg,
-                prompt=full_byoa_prompt,
-                model=agent.model,
-                timeout_seconds=int(agent.max_run_seconds or 1800),
-                input_files=[*input_files, *upstream_input_files],
-                repo_url=git_repo.repo_url if git_repo is not None else None,
-                base_branch=base_branch,
-                head_branch=head_branch,
-                test_command=test_cmd,
-                on_log=_emit_byoa_log,
-                abort_check=lambda: bool(run_events.is_run_cancelled_fast(run.id)),
-            )
-
-            seq_tool = last_seq + 1
-            await save_step(
-                {
-                    "seq": seq_tool,
-                    "kind": "tool",
-                    "tool_name": f"byoa_{agent_runtime_type}",
-                    "input": {
-                        "runtime_type": agent_runtime_type,
-                        "repo_url": git_repo.repo_url if git_repo else None,
-                        "head_branch": byoa_out.head_branch or head_branch,
-                        "test_command": test_cmd,
-                    },
-                    "output": {
-                        "exit_code": byoa_exit,
-                        "tool_events": byoa_out.tool_events,
-                        "test_exit_code": byoa_out.test_exit_code,
-                        "input_tokens": byoa_out.input_tokens,
-                        "output_tokens": byoa_out.output_tokens,
-                    },
-                    "duration_ms": byoa_dur_ms,
-                    "cost_cents": byoa_out.cost_cents,
-                    "status": "completed" if byoa_exit == 0 else "failed",
-                }
-            )
-            run.cost_cents = int(run.cost_cents or 0) + byoa_out.cost_cents
-            run.cost_micros = (
-                int(getattr(run, "cost_micros", 0) or 0)
-                + byoa_out.cost_cents * 1_000_000
-            )
-            if run.cost_cents > int(agent.cost_limit_cents or 10000):
-                run.error = f"BYOA 执行成本 ({run.cost_cents} 分) 超出 Agent 上限 ({agent.cost_limit_cents} 分)"
-                transition(run, RunStatus.FAILED)
-                raise CostLimitExceeded(run.error)
-
-            if (byoa_out.unified_diff or head_branch) and has_real_db:
-                await git_workflow_service.upsert_run_code_change(
-                    db,
-                    run_id=run.id,
-                    project_id=project_id_for_run,
-                    runtime_type=agent_runtime_type,
-                    repo_url=git_repo.repo_url if git_repo else None,
-                    base_branch=base_branch,
-                    head_branch=byoa_out.head_branch or head_branch,
-                    commit_sha=byoa_out.commit_sha,
-                    unified_diff=byoa_out.unified_diff,
-                    test_command=test_cmd,
-                    test_exit_code=byoa_out.test_exit_code,
-                    test_output=byoa_out.test_output,
-                )
-
-            await save_step(
-                {
-                    "seq": seq_tool + 1,
-                    "kind": "final",
-                    "output": {"answer": byoa_out.answer},
-                    "duration_ms": 0,
-                    "cost_cents": 0,
-                    "status": "completed" if byoa_exit == 0 else "failed",
-                }
-            )
-
-            preserved_meta = {
-                k: v
-                for k, v in (run.result or {}).items()
-                if k in {"published_endpoint_id", "published_endpoint_public"}
-            }
-            if byoa_exit != 0:
-                run.error = f"BYOA 运行时 `{agent_runtime_type}` 执行失败（exit={byoa_exit}）：{byoa_out.answer[:300]}"
-                run.result = {
-                    **preserved_meta,
-                    "answer": byoa_out.answer,
-                    "runtime_type": agent_runtime_type,
-                    "exit_code": byoa_exit,
-                }
-                transition(run, RunStatus.FAILED)
-                await db.commit()
-                run_events.run_failed(run.id, run.error)
-                final_status = "failed"
-            else:
-                run.result = {
-                    **preserved_meta,
-                    "answer": byoa_out.answer,
-                    "runtime_type": agent_runtime_type,
-                    "head_branch": byoa_out.head_branch or head_branch,
-                    "commit_sha": byoa_out.commit_sha,
-                    "test_exit_code": byoa_out.test_exit_code,
-                }
-                transition(run, RunStatus.COMPLETED)
-                final_status = "completed"
         else:
             final_status = await runner.run(
                 run=run,

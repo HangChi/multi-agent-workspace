@@ -61,7 +61,9 @@ export function LoginPage() {
     const idpErr = searchParams.get('error')
     if (idpErr) {
       const desc = searchParams.get('error_description')
-      setError(desc ? `单点登录失败：${desc}` : `单点登录未完成（${idpErr}）`)
+      setError(
+        desc ? t('auth.login.ssoFailed', { desc }) : t('auth.login.ssoIncomplete', { code: idpErr })
+      )
       setSearchParams({}, { replace: true })
       return
     }
@@ -87,7 +89,7 @@ export function LoginPage() {
       .finally(() => {
         setSsoBusy(false)
       })
-  }, [from, location.pathname, navigate, searchParams, setSearchParams, setSession])
+  }, [from, location.pathname, navigate, searchParams, setSearchParams, setSession, t])
 
   const startSsoLogin = async () => {
     setError(null)
@@ -197,11 +199,11 @@ export function LoginPage() {
         {mfaRequired && (
           <Input
             id="login-totp"
-            label="两步验证码（TOTP / 备用恢复码）"
+            label={t('auth.login.mfaLabel')}
             value={totpCode}
             onChange={(e) => setTotpCode(e.target.value)}
             leftIcon="shield"
-            placeholder="输入 6 位动态口令或备用恢复码"
+            placeholder={t('auth.login.mfaPlaceholder')}
             autoComplete="one-time-code"
           />
         )}

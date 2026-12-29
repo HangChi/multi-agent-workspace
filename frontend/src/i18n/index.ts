@@ -1,5 +1,7 @@
 /** 轻量中/英文双语词典与 Hook（049 / 050，零外部重型依赖）。 */
 
+import { useCallback } from 'react'
+
 import { useLocaleStore, type Locale } from '../stores/localeStore'
 
 export const LOCALE_MESSAGES: Record<Locale, Record<string, string>> = {
@@ -250,6 +252,95 @@ export const LOCALE_MESSAGES: Record<Locale, Record<string, string>> = {
     'admin.tab.guardrails': '安全护栏',
     'admin.tab.retention': '合规与保留',
     'settings.mfa.title': '两步验证（TOTP MFA）',
+
+    // 登录与设置补充（MFA / SSO / 改密反馈）
+    'auth.login.ssoFailed': '单点登录失败：{desc}',
+    'auth.login.ssoIncomplete': '单点登录未完成（{code}）',
+    'auth.login.mfaLabel': '两步验证码（TOTP / 备用恢复码）',
+    'auth.login.mfaPlaceholder': '输入 6 位动态口令或备用恢复码',
+    'settings.security.errCurrentRequired': '请输入当前密码',
+    'settings.security.errNewInvalid': '新密码至少 8 位且同时包含字母与数字',
+    'settings.security.errSamePassword': '新密码不能与当前密码相同',
+    'settings.security.errConfirmMismatch': '两次输入的新密码不一致',
+    'settings.security.updatedTitle': '密码已更新',
+    'settings.security.updatedDesc': '其他设备与浏览器的历史会话已立即失效',
+
+    // 开放集成页签
+    'integrations.aria': '开放集成模块切换',
+    'integrations.tab.webhooks': '入站触发器',
+    'integrations.tab.imBots': 'IM 双向机器人',
+    'integrations.tab.services': '服务发布与 A2A',
+
+    // 工具市场
+    'marketplace.status.published': '已发布',
+    'marketplace.status.pending_review': '审核中',
+    'marketplace.status.paused': '已暂停',
+    'marketplace.status.rejected': '未通过',
+    'marketplace.status.revoked': '已下架',
+    'marketplace.installedTitle': '工具已安装',
+    'marketplace.installedDesc': '安装后可到 Agent 编辑页授权给具体 Agent',
+    'marketplace.installFailed': '安装失败',
+    'marketplace.totalPrefix': '共',
+    'marketplace.totalSuffix': '个工具',
+    'marketplace.searchAria': '搜索工具市场',
+    'marketplace.searchPlaceholder': '搜索工具、服务器或描述',
+    'marketplace.categoryAria': '按分类筛选',
+    'marketplace.categoryPlaceholder': '分类',
+    'marketplace.capabilityAria': '按权限筛选',
+    'marketplace.capabilityPlaceholder': '权限',
+    'marketplace.filter': '筛选',
+    'marketplace.clear': '清除',
+    'marketplace.loadError': '工具市场加载失败，请稍后重试。',
+    'marketplace.installationsError':
+      '安装状态加载失败，工具可能显示为未安装——请以 Agent 编辑页的授权列表为准',
+    'marketplace.emptyFilteredTitle': '没有匹配的工具',
+    'marketplace.emptyTitle': '市场上还没有发布的工具',
+    'marketplace.emptyFilteredDesc': '尝试更换关键词，或清除筛选条件看看全部工具。',
+    'marketplace.emptyAdminDesc':
+      '可在「安全与审计 → 外部 MCP 管控」里审核并发布可安装的 MCP 工具。',
+    'marketplace.emptyMemberDesc': '管理员审核发布后，可安装的第三方 MCP 工具会显示在这里。',
+    'marketplace.clearFilters': '清除筛选条件',
+    'marketplace.gotoMcpAdmin': '前往外部 MCP 管控',
+    'marketplace.validatedAt': ' · 验证于 {date}',
+    'marketplace.installed': '已安装',
+    'marketplace.installing': '安装中…',
+    'marketplace.install': '安装',
+
+    // 仪表盘
+    'dashboard.trend.title': '近 7 日成本趋势',
+    'dashboard.trend.desc': '合计 {total} · 日均 {avg}',
+    'dashboard.trend.unit': '单位：元',
+    'dashboard.trend.caption': '近 7 日每日成本（元）',
+    'dashboard.trend.today': '今天',
+    'dashboard.quota.used': '已用',
+    'dashboard.cost.title': '今日成本',
+    'dashboard.cost.monthlyQuota': '本月配额 {amount}',
+    'dashboard.cost.noYesterday': '暂无昨日数据',
+    'dashboard.cost.vsYesterday': ' 较昨日',
+    'dashboard.cost.remaining': '剩余配额 {amount}',
+    'dashboard.cost.limit': '额度 ¥{amount}',
+    'dashboard.cost.cacheHit': '近 7 日缓存命中 {rate}%',
+    'dashboard.cost.cacheSaved': '节省 {amount}',
+    'dashboard.cost.nearLimit': '配额即将用尽，请联系管理员调整',
+    'dashboard.health.title': '今日健康度',
+    'dashboard.health.desc': '今天结束的运行里，成功占多少',
+    'dashboard.health.noData': '暂无数据',
+    'dashboard.health.healthy': '健康',
+    'dashboard.health.attention': '需关注',
+    'dashboard.health.emptyToday': '今天还没有结束的运行',
+    'dashboard.health.summary': '成功 {completed} · 失败 {failed}',
+    'dashboard.health.rate7d': '近 7 日成功率',
+    'dashboard.loadError': '统计加载失败',
+    'dashboard.stat.running': '执行中',
+    'dashboard.stat.runningSub': 'Agent 正在处理的任务',
+    'dashboard.stat.activeBadge': '运行中',
+    'dashboard.stat.idleBadge': '空闲',
+    'dashboard.stat.queued': '排队中',
+    'dashboard.stat.queuedSub': '等待 Worker 领取',
+    'dashboard.stat.completedToday': '今日完成',
+    'dashboard.stat.failedToday': '今日失败 {count}',
+    'dashboard.stat.rateFormula': '完成 /（完成 + 失败）',
+    'dashboard.stat.noRuns7d': '近 7 日暂无结束的运行',
   },
   'en-US': {
     // Brand & Roles
@@ -510,6 +601,97 @@ export const LOCALE_MESSAGES: Record<Locale, Record<string, string>> = {
     'admin.tab.guardrails': 'Guardrails',
     'admin.tab.retention': 'Retention & Compliance',
     'settings.mfa.title': 'Two-Factor Auth (TOTP MFA)',
+
+    // Auth & Settings Extensions (MFA / SSO / Password feedback)
+    'auth.login.ssoFailed': 'SSO sign-in failed: {desc}',
+    'auth.login.ssoIncomplete': 'SSO sign-in incomplete ({code})',
+    'auth.login.mfaLabel': 'Two-Factor Code (TOTP / Backup Code)',
+    'auth.login.mfaPlaceholder': 'Enter 6-digit code or backup code',
+    'settings.security.errCurrentRequired': 'Please enter your current password',
+    'settings.security.errNewInvalid':
+      'New password must be at least 8 characters with letters and digits',
+    'settings.security.errSamePassword': 'New password must differ from current password',
+    'settings.security.errConfirmMismatch': 'Passwords do not match',
+    'settings.security.updatedTitle': 'Password Updated',
+    'settings.security.updatedDesc': 'Sessions on other devices have been revoked immediately',
+
+    // Open Integrations Tabs
+    'integrations.aria': 'Open integrations tabs',
+    'integrations.tab.webhooks': 'Inbound Webhooks',
+    'integrations.tab.imBots': 'IM Approval Bots',
+    'integrations.tab.services': 'Published & A2A',
+
+    // Tool Marketplace
+    'marketplace.status.published': 'Published',
+    'marketplace.status.pending_review': 'In Review',
+    'marketplace.status.paused': 'Paused',
+    'marketplace.status.rejected': 'Rejected',
+    'marketplace.status.revoked': 'Revoked',
+    'marketplace.installedTitle': 'Tool Installed',
+    'marketplace.installedDesc': 'Grant this tool to specific agents in the Agent editor',
+    'marketplace.installFailed': 'Installation failed',
+    'marketplace.totalPrefix': 'Total',
+    'marketplace.totalSuffix': 'tools',
+    'marketplace.searchAria': 'Search tool marketplace',
+    'marketplace.searchPlaceholder': 'Search tools, servers, or descriptions',
+    'marketplace.categoryAria': 'Filter by category',
+    'marketplace.categoryPlaceholder': 'Category',
+    'marketplace.capabilityAria': 'Filter by permission',
+    'marketplace.capabilityPlaceholder': 'Permission',
+    'marketplace.filter': 'Filter',
+    'marketplace.clear': 'Clear',
+    'marketplace.loadError': 'Failed to load tool marketplace. Please try again later.',
+    'marketplace.installationsError':
+      'Failed to load installation status; check agent grants for authoritative state',
+    'marketplace.emptyFilteredTitle': 'No matching tools',
+    'marketplace.emptyTitle': 'No published tools yet',
+    'marketplace.emptyFilteredDesc': 'Try different keywords or clear filters to browse all tools.',
+    'marketplace.emptyAdminDesc':
+      'Approve and publish installable MCP tools under Security & Audit -> External MCP.',
+    'marketplace.emptyMemberDesc':
+      'Approved third-party MCP tools will appear here once published by an administrator.',
+    'marketplace.clearFilters': 'Clear filters',
+    'marketplace.gotoMcpAdmin': 'Open External MCP Admin',
+    'marketplace.validatedAt': ' · Verified {date}',
+    'marketplace.installed': 'Installed',
+    'marketplace.installing': 'Installing…',
+    'marketplace.install': 'Install',
+
+    // Dashboard
+    'dashboard.trend.title': '7-Day Cost Trend',
+    'dashboard.trend.desc': 'Total {total} · Daily avg {avg}',
+    'dashboard.trend.unit': 'Unit: CNY',
+    'dashboard.trend.caption': 'Daily cost over the last 7 days (CNY)',
+    'dashboard.trend.today': 'Today',
+    'dashboard.quota.used': 'Used',
+    'dashboard.cost.title': "Today's Cost",
+    'dashboard.cost.monthlyQuota': 'Monthly quota {amount}',
+    'dashboard.cost.noYesterday': 'No data for yesterday',
+    'dashboard.cost.vsYesterday': ' vs yesterday',
+    'dashboard.cost.remaining': 'Remaining {amount}',
+    'dashboard.cost.limit': 'Cap ¥{amount}',
+    'dashboard.cost.cacheHit': '7d cache hit {rate}%',
+    'dashboard.cost.cacheSaved': 'Saved {amount}',
+    'dashboard.cost.nearLimit': 'Quota nearly exhausted; contact an administrator',
+    'dashboard.health.title': "Today's Health",
+    'dashboard.health.desc': 'Share of completed runs among runs finished today',
+    'dashboard.health.noData': 'No data',
+    'dashboard.health.healthy': 'Healthy',
+    'dashboard.health.attention': 'Needs attention',
+    'dashboard.health.emptyToday': 'No finished runs today yet',
+    'dashboard.health.summary': 'Succeeded {completed} · Failed {failed}',
+    'dashboard.health.rate7d': '7-Day Success Rate',
+    'dashboard.loadError': 'Failed to load statistics',
+    'dashboard.stat.running': 'Running',
+    'dashboard.stat.runningSub': 'Tasks currently processed by agents',
+    'dashboard.stat.activeBadge': 'Active',
+    'dashboard.stat.idleBadge': 'Idle',
+    'dashboard.stat.queued': 'Queued',
+    'dashboard.stat.queuedSub': 'Waiting for worker pickup',
+    'dashboard.stat.completedToday': 'Completed Today',
+    'dashboard.stat.failedToday': 'Failed today: {count}',
+    'dashboard.stat.rateFormula': 'Completed / (Completed + Failed)',
+    'dashboard.stat.noRuns7d': 'No finished runs in the last 7 days',
   },
 }
 
@@ -541,6 +723,9 @@ export function translate(
 
 export function useT() {
   const locale = useLocaleStore((s) => s.locale)
-  return (key: string, params?: Record<string, string | number>, fallback?: string) =>
-    translate(locale, key, params, fallback)
+  return useCallback(
+    (key: string, params?: Record<string, string | number>, fallback?: string) =>
+      translate(locale, key, params, fallback),
+    [locale]
+  )
 }

@@ -39,7 +39,9 @@
 | **工作台反向 MCP、企微/钉钉双向与知识库源同步（052）** | 将工作台反向暴露为标准 Streamable HTTP JSON-RPC 2.0 MCP Server（`/api/v1/mcp`，8 个核心工作台工具，复用 API Key 作用域/配额/审计，前端提供一键复制客户端配置）；扩展企业微信（SHA-1 验签）与钉钉（HMAC-SHA256 验签）双向审批与 `@机器人` 建单，四平台统一支持 IM 线程内多轮追问/补充回复；全局知识库新增 URL 与已绑定 Git 仓库文档目录外部同步源（SSRF 防护、`content_hash` 增量更新与 Celery Beat 每小时定时扫描） |
 | **确定性图节点、批量跑数与周期巡检心跳（053）** | 有向图编排新增三类零 LLM 确定性节点（受 SSRF 护栏保护的 `http` 调用节点、支持模板/JSON 抽取/隔离 Docker 沙箱脚本的 `transform` 数据转换节点、复用 `needs_input` 与结构化决策路由的 `approval` 人工审批门禁节点）；新增批量任务运行器 `/settings/batches`（上传 `.csv`/`.xlsx`、模板预览、1–10 受控并发波次派发、配额熔断、失败重试、取消与防公式注入 CSV 导出）；定时调度新增「周期巡检心跳（Heartbeat）」模式（零成本探查阻塞需求/失败运行/超期审批/并发分支冲突，健康静默 `ok_silent` 零建单零消耗，异常自动建单派发并通知） |
 | **Prompt Caching、动态护栏、TOTP MFA 与数据保留治理（054）** | 自动为兼容模型长系统前缀注入提示词缓存断点（不兼容网关自动剥离降级），跨 OpenAI/Anthropic/DeepSeek/Gemini 精准核算 `cached_tokens` 折扣与节省费用并汇总至账单报表；升级动态安全护栏策略中心（按全局/部门/Agent 作用域配置关键词与防 ReDoS 正则，支持输入/输出防泄露/工具参数三方向分级告警/脱敏/拦截、实时试测与命中审计）；新增零外部依赖 RFC 6238 TOTP 两步验证（Fernet 加密密钥 + 8 个一次性备用恢复码）、可配置数据保留归档清理（试运行预览 + 每日定时裁剪，严守账单与合规审计链）及防公式注入审计/账单 CSV 一键导出 |
-| **Kubernetes 原生沙箱与生产 Helm 加固（055）** | 新增零 `docker.sock` 依赖的 Kubernetes 原生短命 Pod 沙箱执行器（`SBX_BACKEND=kubernetes`，强制 `runAsNonRoot`/`readOnlyRootFilesystem`/`automountServiceAccountToken=false`/`drop ALL` 与 `gVisor`/`Kata` `RuntimeClass` 白名单，支持 OOM/超时/取消精准分类与按托管标签定期回收孤儿 Pod/ConfigMap）；升级生产级 Helm Chart 至 `0.55.0`，补齐 `pre-install,pre-upgrade` 数据库迁移 Job、Worker 最小权限 RBAC、沙箱零信任 `NetworkPolicy`（严封私网与 `169.254.169.254` 云元数据）、`PodDisruptionBudget` 与 `ServiceMonitor` |
+| **Kubernetes 原生沙箱与生产 Helm 加固（055）** | 新增零 `docker.sock` 依赖的 Kubernetes 原生短命 Pod 沙箱执行器（`SBX_BACKEND=kubernetes`，强制 `runAsNonRoot`/`readOnlyRootFilesystem`/`automountServiceAccountToken=false`/`drop ALL` 与 `gVisor`/`Kata` `RuntimeClass` 白名单，支持 OOM/超时/取消精准分类与按托管标签定期回收孤儿 Pod/ConfigMap）；升级生产级 Helm Chart 至 `0.55.0`，补齐 `pre-install,pre-upgrade` 数据库迁移 Job、Worker 最小权限 RBAC、沙箱零信任 `NetworkPolicy`（严封私网与 `169.254.169.254` 云元数据）、`PodDisruptionBudget`、`ServiceMonitor` 与可选 KEDA 队列深度扩缩容 |
+| **Harness 演进与生产级工具套件** | ReAct 引擎引入可插拔 `HarnessMiddleware` 生命周期管线（内置 `DoomLoopMiddleware` 死循环拦截、`VerificationGateMiddleware` 交付校验与 Worker 崩溃检查点恢复）、模型自适应上下文预算与缓存友好两阶段压缩、声明式并行工具/专家委派与 JSON Schema 预校验；新增一等公民结构化人机交互工具 `ask_user`（含后端校验、WS 实时推送与前端交互卡片）、只读 SQL 防火墙查询工具 `sql_query`（表白名单 + 敏感列脱敏）、限流通知工具 `send_notification`、路径囚笼细粒度文件工具（`list`/`read`/`grep`/`edit`）、多步 `browser_action` 会话序列与 5 家原生 `web_search` 适配器（Tavily/Brave/Serper/Bocha/SearXNG）；评测升级支持 `full_agent` 端到端轨迹断言与 `pass@k` 异步实验 |
+| **LLM 韧性、安全硬化与高并发架构** | LLM 网关内置滑动窗口熔断器、跨模型自动降级、确定性工具排序/滚动 Prompt 缓存断点及 Run 中止时的流式上游即时 `aclose` 中断；RAG 升级为 PostgreSQL `tsvector`/`pg_trgm` GIN 索引与无界 DB 下推混合 RRF 检索；安全层新增一次性作用域 Redis WS Ticket 认证、抗 Unicode/同形字/编码/AST 拆分绕过的 Guardrails 硬化、Fernet 密钥环状态巡检与全库凭证重加密管理 API、以及涵盖 Webhook/投递/外部调用日志的保留期清理；高并发层落地纯 ASGI 请求上下文中间件、Redis 进程级 Pub/Sub 多路复用、配额/看板 Redis 缓存、Celery `system` 隔离队列与 Nginx upstream keepalive |
 | **ReAct 执行引擎** | 自研状态机 + 工具循环：LLM 推理 → 工具调用 → 结果回填 → 直到出最终答案；每步落库，可展开查看输入输出 |
 | **实时反馈** | WebSocket 推送状态流转、分步流式输出、评论讨论与成本累计；支持心跳保活与终态自动关闭 |
 | **人工介入** | Agent 需要补充信息或触发高风险工具门禁时进入 `needs_input`，用户回复或批准后继续执行 |
@@ -258,7 +260,7 @@ frontend/
     hooks/          # useAuth / useRequests / useRunSocket
 deploy/             # docker-compose / Caddyfile / .env.example / mock-llm / verify
 docs/               # 架构文档（入口见 docs/README.md）
-specs/              # Spec Kit 规格（001–043，SDD + TDD 工作流）
+specs/              # Spec Kit 规格（001–055，SDD + TDD 工作流）
 ```
 
 ---
@@ -597,6 +599,10 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
 | [049-security-hardening-guardrails-dsl-and-ops](specs/049-security-hardening-guardrails-dsl-and-ops/spec.md) | `docker-socket-proxy` 提权隔离、Kata/Firecracker 白名单、运行时 LLM Guardrails（脱敏/反注入/AST 参数护栏）、工作流 YAML/JSON DSL 与单节点 Dry-Run、Kubernetes Helm Chart、AdminPage TanStack Query 迁移、i18n 与移动审批收件箱 | ✅ 9/9 |
 | [050-doc-parser-i18n-e2e](specs/050-doc-parser-i18n-e2e/spec.md) | 质量闭环：企业办公文档解析增强（中文 PDF ToUnicode CMap、PPTX 幻灯片/表格/备注、加密与扫描件清晰提示）、044–049 常驻浏览器 E2E（扩展至 37 例）与视觉基线、全站壳层与核心页中/英双语一致性收口 | ✅ 15/15 |
 | [051-review-diff-conflict-and-preview](specs/051-review-diff-conflict-and-preview/spec.md) | 人机验收与交付体验深化：代码 Diff 行级内联批注与一键回喂 Agent 续修、同项目活跃分支文件冲突感知与预警、HTML/SVG 零权限隔离 iframe 预览、纯离线 Mermaid 渲染、PDF 页内预览与多截图回放时间轴 | ✅ 15/15 |
+| [052-workbench-mcp-im-and-kb-sync](specs/052-workbench-mcp-im-and-kb-sync/spec.md) | 工作台反向 MCP Server（`/api/v1/mcp`）、企微/钉钉双向审批与线程多轮追问、全局知识库外部 URL/Git 文档目录增量同步源 | ✅ 14/14 |
+| [053-deterministic-nodes-batch-and-heartbeat](specs/053-deterministic-nodes-batch-and-heartbeat/spec.md) | 有向图确定性节点（`http` / `transform` / `approval`）、CSV/Excel 批量并发跑数与长期岗周期巡检心跳（Heartbeat） | ✅ 16/16 |
+| [054-prompt-caching-guardrails-mfa-retention](specs/054-prompt-caching-guardrails-mfa-retention/spec.md) | Prompt Caching 自动注入与折扣核算、动态安全护栏策略中心、RFC 6238 TOTP 两步验证与数据保留归档清理/合规 CSV 导出 | ✅ 15/15 |
+| [055-k8s-native-sandbox-and-helm-hardening](specs/055-k8s-native-sandbox-and-helm-hardening/spec.md) | Kubernetes 原生短命 Pod 沙箱执行器（零 `docker.sock` 依赖）与生产级 Helm Chart 安全加固（Migration Job / RBAC / NetworkPolicy / PDB / ServiceMonitor） | ✅ 9/9 |
 
 分支约定：特性开发走 `feat/<name>`，每个 Phase 一次提交，完成后 fast-forward 合并回
 `master` 并删除特性分支。宪法见 [.specify/memory/constitution.md](.specify/memory/constitution.md)。
@@ -660,9 +666,9 @@ node deploy/verify/ui_s4_s5.cjs    # 真实浏览器：拖拽 + 实时日志（�
 - **异常上报（040 前后端全接入）**：后端（API + Celery，`SENTRY_DSN`）与前端（React `ErrorBoundary` + 全局 `error`/`unhandledrejection` 捕获，`FRONTEND_SENTRY_DSN` 经 `GET /api/v1/client-config` 运行时下发）均已接线；DSN 为空时零网络与运行时开销，前端内置敏感 Token/密钥脱敏、`ChunkLoadError` 过滤与 60s 同指纹限流去重，默认不送 PII。
 - **压力验证**：`deploy/verify/load_test.py` 实测 100 并发 818 req/s、200 并发 0 错误，
   但 P95 在 100 并发下突破 500ms（2 vCPU 开发机），详见 `docs/load-test-2026-11-17.md`。
-- 前端单测覆盖页面、store 与组件；浏览器回归另有**常驻 e2e 套件**
-  （`e2e/`，pytest + Playwright，28 例：登录 / 五个主导航 / 设置二级页 / 项目新建改名 /
-  成员共享可见 / 需求项目归属 / 看板 project 深链筛选 / 前置依赖阻塞与移除刷新 / 依赖图谱 / 通知通道 / 所有权移交 / 7 张视觉回归基线）。
+- 前端单测覆盖页面、store 与组件（72 文件 / 289 例）；浏览器回归另有**常驻 e2e 套件**
+  （`e2e/`，pytest + Playwright，42 例：登录 / 五个主导航 / 设置二级页 / 项目新建改名 /
+  成员共享可见 / 需求项目归属 / 看板 project 深链筛选 / 前置依赖阻塞与移除刷新 / 依赖图谱 / 通知通道 / 所有权移交 / 044–054 开放生态、反向 MCP、批量跑数、心跳与 TOTP MFA / 视觉回归基线）。
   跑法 `cd e2e && AW_E2E_INVITE=<码> ../backend/.venv/bin/python -m pytest -q`，
   没起栈或缺邀请码时全部 skip 而不是报红；失败自动落截图与页面文本到 `e2e/.artifacts/`。
   008/009/010 的 15 项历史清单仍由 `deploy/verify/s12_browser_walkthrough.py` 承载。

@@ -26,9 +26,9 @@ export function IntegrationsPage() {
 
   const tabOptions: { value: IntegrationTab; label: string }[] = [
     { value: 'api-keys', label: 'API Keys' },
-    { value: 'webhooks', label: '入站触发器' },
-    { value: 'im-bots', label: 'IM 双向机器人' },
-    { value: 'services', label: '服务发布与 A2A' },
+    { value: 'webhooks', label: t('integrations.tab.webhooks') },
+    { value: 'im-bots', label: t('integrations.tab.imBots') },
+    { value: 'services', label: t('integrations.tab.services') },
     { value: 'mcp-server', label: t('integrations.tab.mcp') },
   ]
 
@@ -59,7 +59,7 @@ export function IntegrationsPage() {
 
       <div className="mb-5">
         <SegmentedControl
-          ariaLabel="开放集成模块切换"
+          ariaLabel={t('integrations.aria')}
           options={tabOptions}
           value={tab}
           onChange={setTab}

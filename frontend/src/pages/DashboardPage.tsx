@@ -94,6 +94,7 @@ function StatCard({
 
 /** 近 7 日成本趋势：柱子 + 网格 + hover/点选明细，支持微分级小额消耗呈现。 */
 function CostTrend({ data, micros }: { data: number[]; micros?: number[] }) {
+  const t = useT()
   const effectiveMicros =
     micros && micros.length === data.length ? micros : data.map((c) => c * 1_000_000)
   const maxMicros = Math.max(...effectiveMicros, 1_000_000)
@@ -102,7 +103,7 @@ function CostTrend({ data, micros }: { data: number[]; micros?: number[] }) {
   const labels = data.map((_, i) => {
     const d = new Date()
     d.setDate(d.getDate() - (6 - i))
-    return { day: `${d.getMonth() + 1}/${d.getDate()}`, weekday: '日一二三四五六'[d.getDay()] }
+    return { day: `${d.getMonth() + 1}/${d.getDate()}` }
   })
   const todayIdx = data.length - 1
   const [pinned, setPinned] = useState<number | null>(null)
@@ -113,18 +114,24 @@ function CostTrend({ data, micros }: { data: number[]; micros?: number[] }) {
   return (
     <Card padding="lg" className="flex h-full flex-col">
       <CardHeader
-        title="近 7 日成本趋势"
-        description={`合计 ${formatCents(totalCents, totalMicros)} · 日均 ${formatCents(Math.round(totalCents / Math.max(data.length, 1)), Math.round(totalMicros / Math.max(data.length, 1)))}`}
+        title={t('dashboard.trend.title')}
+        description={t('dashboard.trend.desc', {
+          total: formatCents(totalCents, totalMicros),
+          avg: formatCents(
+            Math.round(totalCents / Math.max(data.length, 1)),
+            Math.round(totalMicros / Math.max(data.length, 1))
+          ),
+        })}
         icon={
           <IconTile tone="brand" size="sm">
             <Icon name="activity" className="h-3.5 w-3.5" />
           </IconTile>
         }
-        actions={<Badge tone="slate">单位：元</Badge>}
+        actions={<Badge tone="slate">{t('dashboard.trend.unit')}</Badge>}
       />
 
       <table className="sr-only">
-        <caption>近 7 日每日成本（元）</caption>
+        <caption>{t('dashboard.trend.caption')}</caption>
         <tbody>
           {data.map((v, i) => (
             <tr key={i}>
@@ -198,7 +205,7 @@ function CostTrend({ data, micros }: { data: number[]; micros?: number[] }) {
                       isToday ? 'font-semibold text-accent' : 'text-ink-faint'
                     )}
                   >
-                    {isToday ? '今天' : labels[i].day}
+                    {isToday ? t('dashboard.trend.today') : labels[i].day}
                   </span>
                 </div>
               )
@@ -212,6 +219,7 @@ function CostTrend({ data, micros }: { data: number[]; micros?: number[] }) {
 
 /** 配额占用环：纯色仪表刻度环，不用渐变贴纸。 */
 function QuotaRing({ pct }: { pct: number }) {
+  const t = useT()
   const size = 84
   const stroke = 7
   const r = (size - stroke) / 2
@@ -245,7 +253,7 @@ function QuotaRing({ pct }: { pct: number }) {
         <span className="text-metric font-mono text-xs font-semibold text-ink">
           {pct < 1 ? pct.toFixed(2) : pct.toFixed(1)}%
         </span>
-        <span className="text-2xs text-ink-faint">已用</span>
+        <span className="text-2xs text-ink-faint">{t('dashboard.quota.used')}</span>
       </div>
     </div>
   )
@@ -262,6 +270,7 @@ function CostCard({
   trend: number[]
   cacheStats?: CacheStats
 }) {
+  const t = useT()
   const effectiveCents = micros && micros > 0 ? micros / 1_000_000 : cents
   const pct = (effectiveCents / MONTHLY_QUOTA_CENTS) * 100
   const remaining = Math.max(MONTHLY_QUOTA_CENTS - cents, 0)
@@ -272,8 +281,8 @@ function CostCard({
   return (
     <Card className="flex flex-col" padding="lg">
       <CardHeader
-        title="今日成本"
-        description={`本月配额 ${formatCents(MONTHLY_QUOTA_CENTS)}`}
+        title={t('dashboard.cost.title')}
+        description={t('dashboard.cost.monthlyQuota', { amount: formatCents(MONTHLY_QUOTA_CENTS) })}
         icon={
           <IconTile tone="amber" size="sm">
             <Icon name="coins" className="h-3.5 w-3.5" />
@@ -288,7 +297,7 @@ function CostCard({
           </p>
           <p className="mt-2 flex items-center gap-1 text-xs">
             {delta === null ? (
-              <span className="text-ink-faint">暂无昨日数据</span>
+              <span className="text-ink-faint">{t('dashboard.cost.noYesterday')}</span>
             ) : (
               <span
                 className={cn(
@@ -299,7 +308,10 @@ function CostCard({
                 )}
               >
                 <Icon name={delta > 0 ? 'arrow-up' : 'arrow-down'} className="h-3 w-3" />
-                {Math.abs(delta)}%<span className="font-normal text-ink-faint"> 较昨日</span>
+                {Math.abs(delta)}%
+                <span className="font-normal text-ink-faint">
+                  {t('dashboard.cost.vsYesterday')}
+                </span>
               </span>
             )}
           </p>
@@ -308,8 +320,10 @@ function CostCard({
       </div>
 
       <div className="mt-auto flex items-center justify-between border-t border-line-subtle pt-3 text-micro text-ink-faint">
-        <span>剩余配额 {formatCents(remaining)}</span>
-        <span className="tabular-nums">额度 ¥{MONTHLY_QUOTA_CENTS / 100}</span>
+        <span>{t('dashboard.cost.remaining', { amount: formatCents(remaining) })}</span>
+        <span className="tabular-nums">
+          {t('dashboard.cost.limit', { amount: MONTHLY_QUOTA_CENTS / 100 })}
+        </span>
       </div>
 
       {cacheStats && cacheStats.prompt_tokens > 0 && (
@@ -317,9 +331,13 @@ function CostCard({
           className="mt-2 flex flex-wrap items-center justify-between gap-1 rounded-md border border-emerald-500/25 bg-emerald-50/60 px-2.5 py-1.5 text-micro text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-200"
           data-testid="dashboard-cache-stats"
         >
-          <span>近 7 日缓存命中 {(cacheStats.cache_hit_rate * 100).toFixed(1)}%</span>
+          <span>
+            {t('dashboard.cost.cacheHit', { rate: (cacheStats.cache_hit_rate * 100).toFixed(1) })}
+          </span>
           <span className="font-mono font-medium tabular-nums">
-            节省 {formatCents(cacheStats.cache_saved_cents, cacheStats.cache_saved_micros)}
+            {t('dashboard.cost.cacheSaved', {
+              amount: formatCents(cacheStats.cache_saved_cents, cacheStats.cache_saved_micros),
+            })}
           </span>
         </div>
       )}
@@ -327,7 +345,7 @@ function CostCard({
       {danger && (
         <p className="mt-2 flex items-center gap-1 text-micro font-medium text-rose-600 dark:text-rose-300">
           <Icon name="alert-triangle" className="h-3 w-3" />
-          配额即将用尽，请联系管理员调整
+          {t('dashboard.cost.nearLimit')}
         </p>
       )}
     </Card>
@@ -344,6 +362,7 @@ function HealthCard({
   failed: number
   rate: number
 }) {
+  const t = useT()
   const total = completed + failed
   const okPct = total > 0 ? (completed / total) * 100 : 100
   // 今天没有结束的运行时不算「不健康」——空系统显示红色告警是误报，
@@ -355,8 +374,8 @@ function HealthCard({
   return (
     <Card className="flex flex-col" padding="lg">
       <CardHeader
-        title="今日健康度"
-        description="今天结束的运行里，成功占多少"
+        title={t('dashboard.health.title')}
+        description={t('dashboard.health.desc')}
         icon={
           <IconTile tone={healthTone} size="sm">
             <Icon name="target" className="h-3.5 w-3.5" />
@@ -364,7 +383,11 @@ function HealthCard({
         }
         actions={
           <Badge tone={healthTone} dot>
-            {healthy === null ? '暂无数据' : healthy ? '健康' : '需关注'}
+            {healthy === null
+              ? t('dashboard.health.noData')
+              : healthy
+                ? t('dashboard.health.healthy')
+                : t('dashboard.health.attention')}
           </Badge>
         }
       />
@@ -375,11 +398,13 @@ function HealthCard({
             {noData ? '—' : `${Math.round(okPct)}%`}
           </p>
           <p className="mt-2 text-xs text-ink-faint">
-            {noData ? '今天还没有结束的运行' : `成功 ${completed} · 失败 ${failed}`}
+            {noData
+              ? t('dashboard.health.emptyToday')
+              : t('dashboard.health.summary', { completed, failed })}
           </p>
         </div>
         <div className="text-right text-micro text-ink-faint">
-          <p>近 7 日成功率</p>
+          <p>{t('dashboard.health.rate7d')}</p>
           <p className="text-metric mt-0.5 text-base font-semibold text-ink-soft">
             {(rate * 100).toFixed(1)}%
           </p>
@@ -432,7 +457,7 @@ export function DashboardPage() {
             loading={isFetching && !isLoading}
             onClick={() => void refetch()}
           >
-            刷新
+            {t('common.refresh')}
           </Button>
         </>
       }
@@ -472,7 +497,7 @@ export function DashboardPage() {
       <Page>
         {header}
         <ErrorBanner
-          error={error ?? '统计加载失败'}
+          error={error ?? t('dashboard.loadError')}
           retry={() => void refetch()}
           className="mt-0"
         />
@@ -493,44 +518,48 @@ export function DashboardPage() {
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard
-          label="执行中"
+          label={t('dashboard.stat.running')}
           value={String(data.running)}
-          sub="Agent 正在处理的任务"
+          sub={t('dashboard.stat.runningSub')}
           icon="play"
           tone={data.running > 0 ? 'amber' : 'slate'}
           badge={
             data.running > 0 ? (
               <Badge tone="amber" dot pulse>
-                运行中
+                {t('dashboard.stat.activeBadge')}
               </Badge>
             ) : (
-              <Badge tone="slate">空闲</Badge>
+              <Badge tone="slate">{t('dashboard.stat.idleBadge')}</Badge>
             )
           }
         />
         <StatCard
-          label="排队中"
+          label={t('dashboard.stat.queued')}
           value={String(data.queued)}
-          sub="等待 Worker 领取"
+          sub={t('dashboard.stat.queuedSub')}
           icon="clock"
           tone="brand"
         />
         <StatCard
-          label="今日完成"
+          label={t('dashboard.stat.completedToday')}
           value={String(data.completed_today)}
-          sub={`今日失败 ${data.failed_today}`}
+          sub={t('dashboard.stat.failedToday', { count: data.failed_today })}
           icon="check-circle"
           tone="emerald"
         />
         <StatCard
-          label="近 7 日成功率"
+          label={t('dashboard.health.rate7d')}
           value={`${ratePct}%`}
-          sub={hasRuns ? '完成 /（完成 + 失败）' : '近 7 日暂无结束的运行'}
+          sub={hasRuns ? t('dashboard.stat.rateFormula') : t('dashboard.stat.noRuns7d')}
           icon="target"
           tone={rateTone}
           badge={
             <Badge tone={rateTone} dot>
-              {!hasRuns ? '暂无数据' : rateHealthy ? '健康' : '需关注'}
+              {!hasRuns
+                ? t('dashboard.health.noData')
+                : rateHealthy
+                  ? t('dashboard.health.healthy')
+                  : t('dashboard.health.attention')}
             </Badge>
           }
         />
