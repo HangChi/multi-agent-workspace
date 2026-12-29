@@ -169,6 +169,7 @@ async def openai_chat_completions(
         payload
     )
     wait_s = 0.0 if payload.async_mode else payload.wait_timeout_seconds
+    # 流式模式立即入队并释放 DB 连接，由 SSE 生成器实时订阅 Redis Pub/Sub 增量输出
     run = await published_endpoint_service.invoke_published_endpoint(
         db,
         endpoint=endpoint,
@@ -177,12 +178,18 @@ async def openai_chat_completions(
         caller_user_id=user.id if user else None,
         api_key=api_key,
         source_channel="openai",
-        wait_timeout_seconds=wait_s,
+        wait_timeout_seconds=0.0 if payload.stream else wait_s,
     )
     model_id = published_endpoint_service.model_id_for_endpoint(endpoint)
     if payload.stream:
+        if hasattr(db, "close"):
+            await db.close()
         return StreamingResponse(
-            published_endpoint_service.stream_openai_completion(run, model_id=model_id),
+            published_endpoint_service.stream_openai_live_completion(
+                run,
+                model_id=model_id,
+                wait_timeout_seconds=wait_s,
+            ),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

@@ -65,7 +65,7 @@ async def _claim_im_event_id(
     key = f"im:dedupe:{platform}:{integration_id}:{clean_id}"
     if os.getenv("TESTING") != "1":
         try:
-            redis = await get_redis()
+            redis = get_redis()
             claimed = await redis.set(key, "1", nx=True, ex=_IM_DEDUPE_TTL_SECONDS)
             return bool(claimed)
         except Exception as exc:  # noqa: BLE001

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import time
@@ -206,7 +207,7 @@ async def check_endpoint_rate_limit(endpoint: PublishedEndpoint) -> None:
     if os.getenv("TESTING") == "1":
         return
     try:
-        redis = await get_redis()
+        redis = get_redis()
         minute_bucket = int(time.time() // 60)
         key = f"pub:rl:{endpoint.id}:{minute_bucket}"
         count = int(await redis.incr(key))
@@ -386,16 +387,110 @@ async def invoke_published_endpoint(
     if wait_timeout_seconds <= 0 or os.getenv("TESTING") == "1":
         return run
 
-    deadline = time.monotonic() + wait_timeout_seconds
-    while time.monotonic() < deadline:
-        await db.refresh(run)
-        if run.status in _TERMINAL_STATUSES or run.status == "needs_input":
-            await _enrich_parent_run_answer(db, run)
-            return run
-        await asyncio.sleep(0.35)
-    await db.refresh(run)
-    await _enrich_parent_run_answer(db, run)
-    return run
+    # P0 高并发优化：在进入长时间等待前主动释放请求级 DB 会话回连接池，
+    # 避免 30 个同步等待请求占满整个 uvicorn worker 的 PostgreSQL 连接池。
+    if hasattr(db, "close"):
+        await db.close()
+    return await wait_for_run_terminal(
+        parent_run_id,
+        fallback_run=run,
+        timeout_seconds=wait_timeout_seconds,
+    )
+
+
+async def _fetch_run_fresh(run_id: str) -> Run | None:
+    """使用独立短事务读取最新 Run 并在终态时补齐父 Run 答案，用完立即归还连接。"""
+    from app.core.db import SessionLocal
+
+    async with SessionLocal() as fresh_db:
+        row = await fresh_db.get(Run, run_id)
+        if row is not None and (
+            row.status in _TERMINAL_STATUSES or row.status == "needs_input"
+        ):
+            await _enrich_parent_run_answer(fresh_db, row)
+        return row
+
+
+async def wait_for_run_terminal(
+    run_id: str,
+    *,
+    fallback_run: Run,
+    timeout_seconds: float,
+) -> Run:
+    """通过 Redis Pub/Sub 等待 Run 进入终态/needs_input，零长连接占用 DB 连接池。
+
+    先订阅频道再查一次 DB，消除「入队后秒完成导致漏消息」的竞态；
+    若 Redis 不可用则降级为低频短连接轮询（每次查询完立即释放连接）。
+    """
+    from app.core.events import subscribe_run_events
+
+    terminal_event_types = frozenset(
+        {"run_completed", "run_failed", "run_cancelled", "run_timeout", "needs_input"}
+    )
+    done_evt = asyncio.Event()
+    ready_evt = asyncio.Event()
+
+    async def _on_event(payload: dict[str, Any]) -> None:
+        ev_type = payload.get("type")
+        if ev_type in terminal_event_types or (
+            ev_type == "status_change"
+            and payload.get("status") in (_TERMINAL_STATUSES | {"needs_input"})
+        ):
+            done_evt.set()
+
+    async def _on_ready() -> None:
+        ready_evt.set()
+
+    sub_task = asyncio.create_task(
+        subscribe_run_events(run_id, _on_event, on_ready=_on_ready)
+    )
+    deadline = time.monotonic() + max(0.0, timeout_seconds)
+    try:
+        try:
+            await asyncio.wait_for(ready_evt.wait(), timeout=min(2.0, timeout_seconds))
+        except TimeoutError:
+            pass
+
+        # 订阅就绪后查一次库，防止极速完成错过事件
+        current = await _fetch_run_fresh(run_id)
+        if current is not None and (
+            current.status in _TERMINAL_STATUSES or current.status == "needs_input"
+        ):
+            return current
+
+        remaining = deadline - time.monotonic()
+        if remaining > 0 and not sub_task.done():
+            wait_done = asyncio.create_task(done_evt.wait())
+            try:
+                completed, _ = await asyncio.wait(
+                    {wait_done, sub_task},
+                    timeout=remaining,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                if not wait_done.done():
+                    wait_done.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await wait_done
+
+            # 若订阅异常断开但未超时，降级为 1s 间隔短连接轮询兜底
+            if sub_task in completed and not done_evt.is_set():
+                while time.monotonic() < deadline:
+                    polled = await _fetch_run_fresh(run_id)
+                    if polled is not None and (
+                        polled.status in _TERMINAL_STATUSES
+                        or polled.status == "needs_input"
+                    ):
+                        return polled
+                    await asyncio.sleep(min(1.0, max(0.05, deadline - time.monotonic())))
+    finally:
+        if not sub_task.done():
+            sub_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await sub_task
+
+    final_run = await _fetch_run_fresh(run_id)
+    return final_run if final_run is not None else fallback_run
 
 
 def format_openai_completion(
@@ -464,6 +559,146 @@ async def stream_openai_completion(run: Run, *, model_id: str) -> AsyncIterator[
             "run_id": run.id,
             "request_id": run.request_id,
             "status": run.status,
+        },
+    }
+    yield f"data: {json.dumps(final_payload, ensure_ascii=False)}\n\n"
+    yield "data: [DONE]\n\n"
+
+
+async def stream_openai_live_completion(
+    run: Run,
+    *,
+    model_id: str,
+    wait_timeout_seconds: float = 30.0,
+) -> AsyncIterator[str]:
+    """真正基于 Redis Pub/Sub 的实时 OpenAI SSE 流式输出（不阻塞 DB 连接池）。
+
+    - 已终态、异步模式（wait_timeout_seconds <= 0）或测试环境直接复用 `stream_openai_completion`；
+    - 活跃执行中时实时订阅 `run:{run.id}`，将 `llm_delta(channel=content)` 即时下发给客户端；
+    - 若未收到任何增量但已进入终态（如极速完成/编排父 Run），补发最终答案避免空响应。
+    """
+    if (
+        wait_timeout_seconds <= 0
+        or os.getenv("TESTING") == "1"
+        or run.status in _TERMINAL_STATUSES
+        or run.status == "needs_input"
+    ):
+        async for chunk in stream_openai_completion(run, model_id=model_id):
+            yield chunk
+        return
+
+    from app.core.events import subscribe_run_events
+
+    created = int(time.time())
+    completion_id = f"chatcmpl-{run.id}"
+    queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=512)
+    ready_evt = asyncio.Event()
+    terminal_event_types = frozenset(
+        {"run_completed", "run_failed", "run_cancelled", "run_timeout", "needs_input"}
+    )
+
+    async def _on_event(payload: dict[str, Any]) -> None:
+        ev_type = payload.get("type")
+        if ev_type == "llm_delta" and payload.get("channel", "content") == "content":
+            with contextlib.suppress(asyncio.QueueFull):
+                queue.put_nowait(payload)
+        elif ev_type in terminal_event_types or (
+            ev_type == "status_change"
+            and payload.get("status") in (_TERMINAL_STATUSES | {"needs_input"})
+        ):
+            await queue.put(payload)
+
+    async def _on_ready() -> None:
+        ready_evt.set()
+
+    sub_task = asyncio.create_task(
+        subscribe_run_events(run.id, _on_event, on_ready=_on_ready)
+    )
+    emitted_any = False
+    first = True
+    deadline = time.monotonic() + wait_timeout_seconds
+    final_run: Run = run
+
+    try:
+        try:
+            await asyncio.wait_for(
+                ready_evt.wait(), timeout=min(2.0, wait_timeout_seconds)
+            )
+        except TimeoutError:
+            pass
+
+        # 订阅就绪后检查是否已在订阅前完成
+        checked = await _fetch_run_fresh(run.id)
+        if checked is not None:
+            final_run = checked
+            if checked.status in _TERMINAL_STATUSES or checked.status == "needs_input":
+                async for chunk in stream_openai_completion(checked, model_id=model_id):
+                    yield chunk
+                return
+
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=min(1.0, remaining))
+            except TimeoutError:
+                if sub_task.done():
+                    break
+                continue
+            if event is None:
+                break
+            ev_type = event.get("type")
+            if ev_type == "llm_delta":
+                delta_text = str(event.get("delta") or "")
+                if not delta_text:
+                    continue
+                delta: dict[str, Any] = {"content": delta_text}
+                if first:
+                    delta["role"] = "assistant"
+                    first = False
+                emitted_any = True
+                payload = {
+                    "id": completion_id,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model_id,
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+                }
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            elif ev_type in terminal_event_types or ev_type == "status_change":
+                break
+    finally:
+        if not sub_task.done():
+            sub_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await sub_task
+
+    refreshed = await _fetch_run_fresh(run.id)
+    if refreshed is not None:
+        final_run = refreshed
+
+    if not emitted_any:
+        async for chunk in stream_openai_completion(final_run, model_id=model_id):
+            yield chunk
+        return
+
+    final_payload = {
+        "id": completion_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model_id,
+        "choices": [
+            {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "stop" if final_run.status == "completed" else "length",
+            }
+        ],
+        "x_workbench": {
+            "run_id": final_run.id,
+            "request_id": final_run.request_id,
+            "status": final_run.status,
         },
     }
     yield f"data: {json.dumps(final_payload, ensure_ascii=False)}\n\n"
