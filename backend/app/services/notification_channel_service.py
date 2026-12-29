@@ -622,3 +622,96 @@ async def send_test(
             "status_code": None,
             "error": f"{type(exc).__name__}: {exc}"[:200],
         }
+
+
+async def send_agent_message(
+    channel: NotificationChannel,
+    *,
+    title: str,
+    message: str,
+    severity: str = "info",
+    run_id: str | None = None,
+    request_id: str | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """由 Agent `send_notification` 工具主动向用户已启用通道投递受控通知（复用全套 SSRF/签名/卡片基建）。"""
+    if not channel.enabled:
+        return {"ok": False, "status_code": None, "error": "该通知通道已停用"}
+    now = datetime.now(UTC).isoformat()
+    delivery_id = f"agent-{secrets.token_hex(6)}"
+    body_payload: dict[str, Any] = {
+        "delivery_id": delivery_id,
+        "notification_id": None,
+        "event": "agent_alert",
+        "title": title[:200],
+        "request_id": request_id,
+        "occurred_at": now,
+        "payload": {
+            "message": message[:4000],
+            "severity": severity,
+            "run_id": run_id,
+        },
+    }
+    if channel.kind == "email":
+        tr = await deliver_email(
+            channel.url, body_payload, timeout=_TEST_TIMEOUT_SECONDS
+        )
+        return {"ok": tr.ok, "status_code": tr.status_code, "error": tr.error}
+    if channel.kind == "sms":
+        tr = await deliver_sms(
+            channel.url, body_payload, client=client, timeout=_TEST_TIMEOUT_SECONDS
+        )
+        return {"ok": tr.ok, "status_code": tr.status_code, "error": tr.error}
+
+    pinned_addrs: list[str] = []
+    if client is None:
+        pinned_addrs, target_err = await _resolve_target_addresses(channel.url)
+    else:
+        target_err = await _target_error(channel.url)
+    if target_err is not None:
+        return {"ok": False, "status_code": None, "error": target_err}
+
+    wire_payload = (
+        body_payload
+        if channel.kind == "webhook"
+        else build_card_body(channel.kind, body_payload)
+    )
+    body = json.dumps(wire_payload, ensure_ascii=False, separators=(",", ":")).encode()
+    timestamp = str(int(datetime.now(UTC).timestamp()))
+    try:
+        resp = await pinned_http_request(
+            "POST",
+            channel.url,
+            addresses=pinned_addrs,
+            client=client,
+            content=body,
+            headers={
+                "Content-Type": "application/json; charset=utf-8",
+                "User-Agent": "AgentWorkbench-Webhook/1.0",
+                "X-AW-Event": "agent_alert",
+                "X-AW-Delivery": delivery_id,
+                "X-AW-Timestamp": timestamp,
+                "X-AW-Signature": sign(channel.secret, timestamp, body),
+            },
+            timeout=_TEST_TIMEOUT_SECONDS,
+            max_bytes=_MAX_WEBHOOK_RESPONSE_BYTES,
+        )
+        im_error = (
+            extract_im_logical_error(channel.kind, resp.content)
+            if 200 <= resp.status_code < 300
+            else None
+        )
+        ok = 200 <= resp.status_code < 300 and im_error is None
+        return {
+            "ok": ok,
+            "status_code": resp.status_code,
+            "error": None if ok else (im_error or f"HTTP {resp.status_code}"),
+        }
+    except httpx.TimeoutException:
+        return {"ok": False, "status_code": None, "error": "请求超时"}
+    except (httpx.HTTPError, NetGuardError) as exc:
+        return {
+            "ok": False,
+            "status_code": None,
+            "error": f"{type(exc).__name__}: {exc}"[:200],
+        }

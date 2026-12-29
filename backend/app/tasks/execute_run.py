@@ -54,6 +54,10 @@ from app.executors.memory_tools import (
     MemorySaveExecutor,
     MemorySearchExecutor,
 )
+from app.executors.notification_tool import (
+    SEND_NOTIFICATION_TOOL,
+    SendNotificationExecutor,
+)
 from app.executors.openapi_tool import build_openapi_executors
 from app.executors.sandbox import build_executors
 from app.executors.sandbox_client import INPUT_DIR, UPSTREAM_DIR, InputFile
@@ -1319,7 +1323,8 @@ async def _authorize_tool_now(
     长驻会话，改配置的人在别的连接上提交，ORM 身份映射里的旧对象看不见变化。
     """
     if _is_public_published_endpoint_run(run) and (
-        name in {CALL_A2A_AGENT_TOOL, SQL_QUERY_TOOL} or name.startswith("openapi_")
+        name in {CALL_A2A_AGENT_TOOL, SQL_QUERY_TOOL, SEND_NOTIFICATION_TOOL}
+        or name.startswith("openapi_")
     ):
         return False
     if (
@@ -1328,6 +1333,7 @@ async def _authorize_tool_now(
         or name == CALL_A2A_AGENT_TOOL
         or name == ASK_USER_TOOL
         or name == SQL_QUERY_TOOL
+        or name == SEND_NOTIFICATION_TOOL
         or name in RUNTIME_MEMORY_TOOL_NAMES
         or name in RUNTIME_SKILL_TOOL_NAMES
         or name.startswith("openapi_")
@@ -1855,6 +1861,24 @@ async def _execute(
             runtime_extra_executors[SQL_QUERY_TOOL] = ReadOnlySqlQueryExecutor(
                 sql_sources
             )
+        if has_real_db:
+            try:
+                from app.services import notification_channel_service
+
+                user_channels = await notification_channel_service.list_channels(
+                    db, run.owner_id
+                )
+                enabled_channels = [c for c in user_channels if c.enabled]
+                if enabled_channels:
+                    runtime_extra_executors[SEND_NOTIFICATION_TOOL] = (
+                        SendNotificationExecutor(
+                            enabled_channels,
+                            run_id=run.id,
+                            request_id=run.request_id,
+                        )
+                    )
+            except Exception as exc:  # noqa: BLE001 - 通知通道加载失败不阻断执行
+                logger.warning("load_notification_tool_failed: %s", exc)
     if has_real_db and (run.parent_run_id is not None or run.strategy == "supervisor"):
         runtime_extra_executors[BLACKBOARD_READ_TOOL] = BlackboardReadExecutor(
             db, root_run_id=root_run_id
