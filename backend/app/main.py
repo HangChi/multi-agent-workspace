@@ -63,7 +63,7 @@ from app.api.v1.ws import router as ws_router
 from app.core import metrics
 from app.core.config import settings
 from app.core.db import SessionLocal, engine
-from app.core.events import redis_ping
+from app.core.events import close_pubsub_hub, redis_ping
 from app.core.log_setup import configure_logging
 from app.core.redis import close_redis, get_broker_redis, get_redis
 from app.core.sentry import init_sentry
@@ -89,6 +89,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     finally:
         if stop_metrics is not None:
             stop_metrics()
+        await close_pubsub_hub()
         await close_redis()
         await engine.dispose()
 

@@ -134,6 +134,22 @@ from app.tasks.sandbox_callbacks import (
 logger = structlog.get_logger(__name__)
 
 _LOCK_TTL_SECONDS = 3600  # 与 Agent.max_run_seconds 上限对齐（默认 1800，留余量）
+_lock_redis_client: redis.Redis | None = None
+
+
+def _lock_redis() -> tuple[redis.Redis, bool]:
+    """进程级复用同步 Redis 连接池，避免每次加解锁重复 TCP 握手；测试环境保持独立短连。"""
+    global _lock_redis_client
+    if os.getenv("TESTING") == "1":
+        return redis.from_url(settings.redis_url, decode_responses=True), True
+    if _lock_redis_client is None:
+        _lock_redis_client = redis.from_url(
+            settings.redis_url,
+            decode_responses=True,
+            socket_timeout=2.0,
+            socket_connect_timeout=2.0,
+        )
+    return _lock_redis_client, False
 
 
 def _acquire_lock(run_id: str) -> str | None:
@@ -143,12 +159,13 @@ def _acquire_lock(run_id: str) -> str | None:
     见 `_release_lock` 与 docs/code-audit-2026-11-21.md D6。
     """
     token = new_uuid()
-    client = redis.from_url(settings.redis_url, decode_responses=True)
+    client, should_close = _lock_redis()
     try:
         ok = client.set(f"run:lock:{run_id}", token, nx=True, ex=_LOCK_TTL_SECONDS)
         return token if ok else None
     finally:
-        client.close()
+        if should_close:
+            client.close()
 
 
 def _release_lock(run_id: str, token: str | None) -> None:
@@ -162,7 +179,7 @@ def _release_lock(run_id: str, token: str | None) -> None:
     """
     if token is None:
         return
-    client = redis.from_url(settings.redis_url, decode_responses=True)
+    client, should_close = _lock_redis()
     try:
         client.eval(
             "if redis.call('get', KEYS[1]) == ARGV[1] "
@@ -172,7 +189,8 @@ def _release_lock(run_id: str, token: str | None) -> None:
             token,
         )
     finally:
-        client.close()
+        if should_close:
+            client.close()
 
 
 async def _load_context(db, run_id: str) -> tuple[Run, Agent | None, Request, int]:

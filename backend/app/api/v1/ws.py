@@ -13,6 +13,7 @@
 
 import asyncio
 import contextlib
+import os
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -25,6 +26,7 @@ from sqlalchemy.pool import NullPool
 
 from app.core import metrics
 from app.core.config import settings
+from app.core.db import engine as main_db_engine
 from app.core.events import (
     get_run_live_snapshot,
     subscribe_request_events,
@@ -49,9 +51,15 @@ _CLOSE_FORBIDDEN = (1008, "forbidden")
 # 因此 token 不会出现在任何 URL/日志里。
 _BEARER_SUBPROTOCOL = "aw.bearer"
 
-# 模块级 NullPool 引擎：WS 端点可能运行在任意事件循环中（uvicorn 主 loop 或 TestClient
-# 自建 loop），NullPool 不跨 loop 复用连接，同时避免每次握手重新构造 Engine 元数据。
-_ws_engine = create_async_engine(settings.database_url, poolclass=NullPool)
+# 生产环境（uvicorn 单事件循环）直接复用主数据库连池 `main_db_engine`，
+# 避免百级 WebSocket 握手/重连风暴走 NullPool 瞬时打爆 PostgreSQL max_connections；
+# 测试环境（TestClient 自建 portal event loop）与显式 DB_POOL=null 时保持 NullPool 隔离。
+_use_null_pool_for_ws = os.getenv("TESTING") == "1" or os.getenv("DB_POOL") == "null"
+_ws_engine = (
+    create_async_engine(settings.database_url, poolclass=NullPool)
+    if _use_null_pool_for_ws
+    else main_db_engine
+)
 
 
 def _is_valid_uuid(raw: str) -> bool:

@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import io
 import mimetypes
+import os
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -34,9 +35,27 @@ ERROR_MESSAGES = {
 }
 
 
+_slot_redis_client: redis.Redis | None = None
+
+
+def _slot_redis() -> tuple[redis.Redis, bool]:
+    """生产环境复用同步 Redis 连接池，避免每次抢占/释放沙箱槽位新建 TCP 连接。"""
+    global _slot_redis_client
+    if os.getenv("TESTING") == "1":
+        return redis.from_url(settings.redis_url, decode_responses=True), True
+    if _slot_redis_client is None:
+        _slot_redis_client = redis.from_url(
+            settings.redis_url,
+            decode_responses=True,
+            socket_timeout=2.0,
+            socket_connect_timeout=2.0,
+        )
+    return _slot_redis_client, False
+
+
 def acquire_concurrency_slot() -> str | None:
     """尝试获取一个带 TTL 的分布式沙箱槽位；过期租约自动回收。"""
-    client = redis.from_url(settings.redis_url, decode_responses=True)
+    client, should_close = _slot_redis()
     try:
         for slot in range(settings.sbx_max_concurrency):
             token = f"{slot}:{datetime.now(UTC).timestamp()}"
@@ -45,7 +64,8 @@ def acquire_concurrency_slot() -> str | None:
                 return token
         return None
     finally:
-        client.close()
+        if should_close:
+            client.close()
 
 
 def release_concurrency_slot(token: str | None) -> None:
@@ -54,7 +74,7 @@ def release_concurrency_slot(token: str | None) -> None:
         return
     slot = token.split(":", 1)[0]
     key = f"sbx:sem:{slot}"
-    client = redis.from_url(settings.redis_url, decode_responses=True)
+    client, should_close = _slot_redis()
     try:
         # compare-and-delete 原子操作，租约过期后不误删别人的槽位
         client.eval(
@@ -64,7 +84,8 @@ def release_concurrency_slot(token: str | None) -> None:
             token,
         )
     finally:
-        client.close()
+        if should_close:
+            client.close()
 
 
 @contextmanager
