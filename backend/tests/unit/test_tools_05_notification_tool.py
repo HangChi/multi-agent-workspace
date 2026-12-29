@@ -105,3 +105,35 @@ async def test_send_agent_message_rejects_disabled_channel() -> None:
     )
     assert res["ok"] is False
     assert "停用" in str(res["error"])
+
+
+@pytest.mark.asyncio
+async def test_notification_executor_works_with_real_orm_channel_without_name_attr() -> None:
+    from app.models.notification_channel import NotificationChannel
+
+    orm_channel = NotificationChannel(
+        id="12345678-1234-4123-8123-123456789abc",
+        user_id="u-1",
+        kind="feishu",
+        url="https://open.feishu.cn/open-apis/bot/v2/hook/secret",
+        secret="s3cr3t",
+        event_types=[],
+        enabled=True,
+    )
+    assert not hasattr(orm_channel, "name")
+
+    ex = SendNotificationExecutor([orm_channel], max_sends=2)
+    schema = ex.schema()
+    enum_vals = schema["function"]["parameters"]["properties"]["channel_name"]["enum"]
+    assert enum_vals == ["feishu:12345678"]
+
+    with patch.object(
+        notification_channel_service,
+        "send_agent_message",
+        AsyncMock(return_value={"ok": True, "status_code": 200}),
+    ):
+        res = await ex.execute(
+            {"channel_name": "feishu:12345678", "title": "状态", "message": "已完成"}
+        )
+    assert res["ok"] is True
+    assert res["channel_name"] == "feishu:12345678"

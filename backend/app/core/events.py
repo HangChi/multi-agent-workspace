@@ -234,10 +234,10 @@ class PubSubHub:
                 await handler(item)
         finally:
             async with self._lock:
-                bucket = self._subscribers.get(channel)
-                if bucket is not None:
-                    bucket.discard(queue)
-                    if not bucket:
+                existing_bucket = self._subscribers.get(channel)
+                if existing_bucket is not None:
+                    existing_bucket.discard(queue)
+                    if not existing_bucket:
                         self._subscribers.pop(channel, None)
                         if self._pubsub is not None:
                             with contextlib.suppress(Exception):

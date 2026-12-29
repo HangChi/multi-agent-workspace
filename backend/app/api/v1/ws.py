@@ -113,9 +113,9 @@ async def _authenticate_ws(
         return user_id, tv, ticket_subproto
 
     token, subprotocol = _credential(websocket)
-    user_id = _authorize(token)
-    tv = _extract_token_version(token)
-    return user_id, tv, subprotocol
+    bearer_user_id = _authorize(token)
+    bearer_tv = _extract_token_version(token)
+    return bearer_user_id, bearer_tv, subprotocol
 
 
 def _authorize(token: str | None) -> str | None:

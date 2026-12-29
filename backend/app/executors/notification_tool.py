@@ -20,6 +20,15 @@ SEND_NOTIFICATION_TOOL = "send_notification"
 _VALID_SEVERITIES = frozenset({"info", "warning", "critical"})
 
 
+def _channel_label(channel: NotificationChannel) -> str:
+    """稳定提取通知通道展示名：兼容带自定义 name 属性的对象，默认按 `kind:id前8位` 命名（避免泄露 URL 密钥）。"""
+    explicit = str(getattr(channel, "name", "") or "").strip()
+    if explicit:
+        return explicit
+    cid = str(getattr(channel, "id", "") or "")
+    return f"{channel.kind}:{cid[:8]}" if cid else str(channel.kind)
+
+
 class SendNotificationExecutor(ToolExecutor):
     """向用户已启用的飞书/钉钉/企微/Slack/Webhook/邮件/短信通道发送受控告警或进展通知。"""
 
@@ -34,7 +43,15 @@ class SendNotificationExecutor(ToolExecutor):
         max_sends: int = 3,
     ) -> None:
         enabled = [c for c in channels if getattr(c, "enabled", False)]
-        self._by_name: dict[str, NotificationChannel] = {c.name: c for c in enabled}
+        self._by_name: dict[str, NotificationChannel] = {}
+        self._labels: dict[str, str] = {}
+        for ch in enabled:
+            label = _channel_label(ch)
+            # 若同一类型存在重名兜底，附加短 ID 区分
+            if label in self._by_name:
+                label = f"{label}#{str(ch.id)[:6]}"
+            self._by_name[label] = ch
+            self._labels[ch.id] = label
         self._by_id: dict[str, NotificationChannel] = {c.id: c for c in enabled}
         self._run_id = run_id
         self._request_id = request_id
@@ -44,7 +61,7 @@ class SendNotificationExecutor(ToolExecutor):
     def schema(self) -> dict[str, Any]:
         names = list(self._by_name.keys())
         roster = "; ".join(
-            f"{c.name}（类型：{c.kind}）" for c in self._by_name.values()
+            f"{label}（类型：{c.kind}）" for label, c in self._by_name.items()
         )
         return {
             "type": "function",
@@ -119,7 +136,7 @@ class SendNotificationExecutor(ToolExecutor):
             self._sent_count += 1
         return {
             "ok": bool(result.get("ok")),
-            "channel_name": channel.name,
+            "channel_name": self._labels.get(channel.id, _channel_label(channel)),
             "channel_kind": channel.kind,
             "status_code": result.get("status_code"),
             "error": result.get("error"),

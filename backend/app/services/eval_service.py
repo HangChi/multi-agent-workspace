@@ -503,6 +503,7 @@ class _EvalRunStub:
 
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     status: str = "queued"
+    current_step: int = 0
     cost_cents: int = 0
     cost_micros: int = 0
     result: dict[str, Any] | None = None
@@ -515,6 +516,11 @@ class _EvalRunStub:
 
     def mark_finished(self) -> None:
         self.finished_at = datetime.now(UTC)
+
+    def clear_execution(self) -> None:
+        self.started_at = None
+        self.finished_at = None
+        self.error = None
 
 
 async def _run_case_via_full_agent(

@@ -144,11 +144,23 @@ async def flush_api_key_usage(db: AsyncSession) -> int:
     try:
         if await client.exists(_API_KEY_USAGE_COUNT_HASH):
             await client.rename(_API_KEY_USAGE_COUNT_HASH, tmp_count_key)
-            counts = await client.hgetall(tmp_count_key)
+            raw_counts = await client.hgetall(tmp_count_key)
+            counts = {
+                k.decode() if isinstance(k, bytes) else str(k): (
+                    v.decode() if isinstance(v, bytes) else str(v)
+                )
+                for k, v in raw_counts.items()
+            }
             await client.delete(tmp_count_key)
         if await client.exists(_API_KEY_USAGE_LAST_HASH):
             await client.rename(_API_KEY_USAGE_LAST_HASH, tmp_last_key)
-            last_used = await client.hgetall(tmp_last_key)
+            raw_last = await client.hgetall(tmp_last_key)
+            last_used = {
+                k.decode() if isinstance(k, bytes) else str(k): (
+                    v.decode() if isinstance(v, bytes) else str(v)
+                )
+                for k, v in raw_last.items()
+            }
             await client.delete(tmp_last_key)
     except Exception as exc:  # noqa: BLE001
         logger.warning("api_key_usage_flush_redis_failed: %s", exc)

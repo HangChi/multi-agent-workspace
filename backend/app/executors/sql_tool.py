@@ -187,7 +187,7 @@ def validate_readonly_sql(
     return cleaned
 
 
-def _mask_row(row: Mapping[str, Any]) -> dict[str, Any]:
+def _mask_row(row: Mapping[Any, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, val in row.items():
         k_str = str(key)
