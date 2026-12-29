@@ -15,7 +15,7 @@ import inspect
 import json
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, is_dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -26,6 +26,11 @@ from app.executors.base import DeniedToolResult
 from app.executors.catalog import CATALOG
 from app.executors.external_tool import ExternalToolExecutionError
 from app.executors.llm import LLMClientError, LLMResponse, ToolCall
+from app.orchestrator.middleware import (
+    HarnessContext,
+    HarnessMiddleware,
+    MiddlewareChain,
+)
 from app.orchestrator.state_machine import RunLike, RunStatus, transition
 
 
@@ -370,6 +375,7 @@ class ReActRunner:
         on_sandbox_result: Callable[[dict[str, Any]], Awaitable[Any]] | None = None,
         on_external_started: Callable[[dict[str, Any]], Awaitable[Any]] | None = None,
         authorize_tool: Callable[[str], Awaitable[bool]] | None = None,
+        middlewares: Sequence[HarnessMiddleware] = (),
     ) -> None:
         self.llm = llm
         self.executors = executors
@@ -395,6 +401,7 @@ class ReActRunner:
         self.on_sandbox_result = on_sandbox_result
         self.on_external_started = on_external_started
         self.authorize_tool = authorize_tool
+        self.middleware_chain = MiddlewareChain(middlewares)
         # 033：需人工审批的工具集合与已批准集合（由调用方注入）
         self.approval_required: set[str] = set()
         self.approved_tools: set[str] = set()
@@ -542,6 +549,15 @@ class ReActRunner:
         # 工具清单随执行变化：撤销授权会把执行器从 self.executors 里摘掉，
         # 清单必须跟着更新，否则模型下一轮还在调一个已经禁用的工具。
         self._tool_schemas = [executor.schema() for executor in self.executors.values()]
+        harness_ctx = HarnessContext(
+            run_id=run_id,
+            step_count=step_count,
+            max_steps=self.max_steps,
+            messages=messages,
+            executors=self.executors,
+        )
+        if self.middleware_chain.enabled:
+            await self.middleware_chain.before_run(harness_ctx)
 
         # P2：在单次 Run 内启用 HTTP MCP 会话复用，结束时统一释放连接
         for executor in self.executors.values():
@@ -588,8 +604,13 @@ class ReActRunner:
                     should_abort=should_abort,
                     fast_abort_check=fast_abort_check,
                     resume_base_index=resume_base_index,
+                    harness_ctx=harness_ctx,
                 )
                 if terminal is not None:
+                    if self.middleware_chain.enabled:
+                        await self.middleware_chain.on_finish(
+                            harness_ctx, terminal, None
+                        )
                     return terminal
 
             while True:
@@ -614,6 +635,8 @@ class ReActRunner:
 
                 # 3. LLM 调用
                 step_count += 1
+                harness_ctx.step_count = step_count
+                harness_ctx.messages = messages
                 seq += 1
                 # P2：渐进式上下文压缩——达到预算 65% 时先尝试用 LLM 摘要压缩早期工具交互，
                 # 失败或仍超预算时自动回退到硬裁剪 `trim_messages`。
@@ -708,6 +731,11 @@ class ReActRunner:
                 if self._supports_reasoning_cb:
                     chat_kwargs["on_reasoning_chunk"] = _on_reasoning_chunk
 
+                if self.middleware_chain.enabled:
+                    messages = await self.middleware_chain.before_model(
+                        harness_ctx, messages
+                    )
+                    harness_ctx.messages = messages
                 outbound_messages, redacted_rules = (
                     guardrails.sanitize_outbound_messages(messages)
                 )
@@ -791,6 +819,8 @@ class ReActRunner:
                     return run.status
 
                 duration_ms = int((time.monotonic() - started) * 1000)
+                if self.middleware_chain.enabled:
+                    await self.middleware_chain.after_model(harness_ctx, resp)
                 if getattr(resp, "multimodal_fallback", False):
                     await publish_event(
                         {
@@ -950,10 +980,34 @@ class ReActRunner:
                         should_abort=should_abort,
                         fast_abort_check=fast_abort_check,
                         resume_base_index=resume_base_index,
+                        harness_ctx=harness_ctx,
                     )
                     if terminal is not None:
+                        if self.middleware_chain.enabled:
+                            await self.middleware_chain.on_finish(
+                                harness_ctx, terminal, None
+                            )
                         return terminal
                     continue
+
+                # 7.5 交付前验证门禁（Verification Gate 中间件可拒绝未验证的提前交付）
+                if self.middleware_chain.enabled and step_count < self.max_steps:
+                    rejection = await self.middleware_chain.before_finish(
+                        harness_ctx, resp.content or ""
+                    )
+                    if rejection:
+                        messages.append(
+                            {"role": "assistant", "content": resp.content or ""}
+                        )
+                        messages.append({"role": "user", "content": rejection})
+                        await publish_event(
+                            {
+                                "type": "log_line",
+                                "level": "warning",
+                                "line": f"[Harness Verification] {rejection[:200]}",
+                            }
+                        )
+                        continue
 
                 # 8. final：产出最终结果
                 seq += 1
@@ -1067,6 +1121,10 @@ class ReActRunner:
                     event_type="run_completed",
                     result=run.result,
                 )
+                if self.middleware_chain.enabled:
+                    await self.middleware_chain.on_finish(
+                        harness_ctx, run.status, final_answer_text
+                    )
                 return run.status
         finally:
             for executor in list(self.executors.values()):
@@ -1191,6 +1249,7 @@ class ReActRunner:
         should_abort: Callable[[], Awaitable[bool]] | None,
         fast_abort_check: Callable[[], bool | None] | None = None,
         resume_base_index: int = 2,
+        harness_ctx: HarnessContext | None = None,
     ) -> tuple[str, int, int] | tuple[None, int, int]:
         """执行一轮 tool_calls：分派、持久化、回填消息（R4 从 `run()` 抽出）。
 
@@ -1445,7 +1504,40 @@ class ReActRunner:
                         severity="block",
                     )
             output: Any
-            if guard_violation is not None:
+            mw_abort_error: str | None = None
+            mw_intercepted = False
+            if (
+                executor is not None
+                and guard_violation is None
+                and self.middleware_chain.enabled
+                and harness_ctx is not None
+            ):
+                intercept = await self.middleware_chain.before_tool(
+                    harness_ctx, tc.name, tc.arguments
+                )
+                if intercept.arguments is not None:
+                    tc.arguments = intercept.arguments
+                if intercept.log_warning:
+                    await publish_event(
+                        {
+                            "type": "log_line",
+                            "level": "warning",
+                            "line": f"[Harness] {intercept.log_warning}",
+                        }
+                    )
+                if intercept.abort_run_error:
+                    mw_abort_error = intercept.abort_run_error
+                    mw_intercepted = True
+                    output = {"error": intercept.abort_run_error}
+                    tool_name = tc.name
+                elif intercept.short_circuit:
+                    mw_intercepted = True
+                    output = intercept.output
+                    tool_name = tc.name
+
+            if mw_intercepted:
+                pass
+            elif guard_violation is not None:
                 output = {
                     "error": guard_violation.message,
                     "guardrail_rule": guard_violation.rule,
@@ -1609,6 +1701,21 @@ class ReActRunner:
                 tool_name = tc.name
 
             tool_duration_ms = int((time.monotonic() - tool_started) * 1000)
+            if (
+                self.middleware_chain.enabled
+                and harness_ctx is not None
+                and not mw_abort_error
+            ):
+                output = await self.middleware_chain.after_tool(
+                    harness_ctx, tc.name, tc.arguments, output, tool_duration_ms
+                )
+            if mw_abort_error:
+                await settle(
+                    RunStatus.FAILED,
+                    event_type="run_failed",
+                    error=mw_abort_error,
+                )
+                return run.status, seq, denied_count
             sandbox_step_summary = {
                 key: output[key]
                 for key in (
