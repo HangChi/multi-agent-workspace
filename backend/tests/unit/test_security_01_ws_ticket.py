@@ -124,3 +124,86 @@ async def test_create_ws_ticket_endpoint_returns_scoped_ticket() -> None:
         fake_user.id,
         7,
     )
+
+
+@pytest.mark.asyncio
+async def test_ws_ticket_redis_getdel_pipeline_fallback_and_malformed_guards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core import ws_ticket as wt
+
+    clear_memory_ws_tickets()
+    uid = "44444444-4444-4444-8444-444444444444"
+    store: dict[str, str] = {}
+    fail_getdel = [False]
+    fail_all = [False]
+
+    class _FakePipe:
+        def __init__(self) -> None:
+            self._key = ""
+
+        def get(self, key: str) -> None:
+            self._key = key
+
+        def delete(self, _key: str) -> None:
+            pass
+
+        async def execute(self):
+            if fail_all[0]:
+                raise ConnectionError("redis down")
+            val = store.pop(self._key, None)
+            return val, 1
+
+    class _FakeRedis:
+        async def set(self, key: str, value: str, ex: int = 30) -> None:
+            if fail_all[0]:
+                raise ConnectionError("redis down")
+            store[key] = value
+
+        async def getdel(self, key: str) -> str | None:
+            if fail_getdel[0] or fail_all[0]:
+                raise RuntimeError("unknown command GETDEL")
+            return store.pop(key, None)
+
+        def pipeline(self) -> _FakePipe:
+            return _FakePipe()
+
+    monkeypatch.setenv("TESTING", "0")
+    monkeypatch.setattr(wt, "get_redis", lambda: _FakeRedis())
+
+    # 1. Redis GETDEL 正常签发与原子消费
+    t1, ttl1 = await issue_ws_ticket(user_id=uid, token_version=3, scope="run:r1")
+    assert ttl1 == 30
+    assert await consume_ws_ticket(t1, expected_scope="run:r1") == (uid, 3)
+    assert await consume_ws_ticket(t1, expected_scope="run:r1") is None
+
+    # 2. 旧版 Redis 不支持 GETDEL 时自动回退 pipeline GET+DEL
+    t2, _ = await issue_ws_ticket(user_id=uid, token_version=6, scope=None)
+    fail_getdel[0] = True
+    assert await consume_ws_ticket(t2, expected_scope="notifications") == (uid, 6)
+
+    # 3. Redis 整体不可用时优雅降级到进程内兜底
+    fail_all[0] = True
+    t3, _ = await issue_ws_ticket(user_id=uid, token_version=9, scope="run:r3")
+    assert await consume_ws_ticket(t3, expected_scope="run:r3") == (uid, 9)
+
+    # 4. 非法前缀 / 损坏载荷 / 过期清理边界
+    assert await consume_ws_ticket("bad-prefix") is None
+    assert await consume_ws_ticket(None) is None
+
+    # 注入坏载荷验证防御分支
+    wt._mem_tickets["wst_bad_uid"] = (9e18, {"user_id": "", "tv": 1})
+    assert await consume_ws_ticket("wst_bad_uid") is None
+    wt._mem_tickets["wst_bad_tv"] = (9e18, {"user_id": uid, "tv": "not-an-int"})
+    assert await consume_ws_ticket("wst_bad_tv") is None
+
+    # 内存过期淘汰与容量上限裁剪
+    monkeypatch.setattr(wt, "_MAX_MEMORY_TICKETS", 2)
+    wt._mem_tickets["wst_exp"] = (0.0, {"user_id": uid, "tv": 0})
+    wt._mem_tickets["wst_a"] = (100.0, {"user_id": uid, "tv": 0})
+    wt._mem_tickets["wst_b"] = (200.0, {"user_id": uid, "tv": 0})
+    wt._mem_tickets["wst_c"] = (300.0, {"user_id": uid, "tv": 0})
+    wt._prune_memory_tickets(10.0)
+    assert "wst_exp" not in wt._mem_tickets
+    assert len(wt._mem_tickets) == 2
+    clear_memory_ws_tickets()

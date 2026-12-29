@@ -223,3 +223,85 @@ async def test_reencrypt_isolates_corrupted_or_unknown_version_records() -> None
     assert res["total_failed"] == 1
     assert res["tables"]["llm_providers"]["failures"][0]["row_id"] == "bad-ver"
     assert store[LlmProvider][1].key_version == "v2"
+
+
+@pytest.mark.asyncio
+async def test_admin_credentials_endpoints_status_reencrypt_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from app.api.errors import AppError
+    from app.api.v1 import admin_credentials as ac_mod
+
+    admin = SimpleNamespace(id="admin-1", role="admin")
+    fake_db = SimpleNamespace(commit=AsyncMock())
+
+    monkeypatch.setattr(
+        ac_mod.credential_reencrypt_service,
+        "inspect_keyring_status",
+        AsyncMock(
+            return_value={
+                "active_key_version": "v2",
+                "supported_versions": ["v2", "v1"],
+                "total_credentials": 3,
+                "outdated_credentials": 2,
+                "unreadable_credentials": 0,
+                "tables": {},
+            }
+        ),
+    )
+    status = await ac_mod.get_keyring_status(admin, fake_db)
+    assert status["active_key_version"] == "v2"
+    assert status["outdated_credentials"] == 2
+
+    # 未知表名触发 INVALID_INPUT
+    with pytest.raises(AppError) as exc_info:
+        await ac_mod.reencrypt_credentials(
+            ac_mod.ReencryptCredentialsIn(dry_run=True, tables=["nonexistent_table"]),
+            admin,
+            fake_db,
+        )
+    assert exc_info.value.code == "INVALID_INPUT"
+
+    # 合法请求调用重加密服务 + 写严格审计 + commit
+    audit_calls: list[dict[str, Any]] = []
+
+    async def _fake_audit(_db: Any, **kwargs: Any) -> None:
+        audit_calls.append(kwargs)
+
+    monkeypatch.setattr(ac_mod, "write_audit", _fake_audit)
+    monkeypatch.setattr(
+        ac_mod.credential_reencrypt_service,
+        "reencrypt_all_credentials",
+        AsyncMock(
+            return_value={
+                "active_key_version": "v2",
+                "supported_versions": ["v2", "v1"],
+                "dry_run": False,
+                "total_scanned": 2,
+                "total_rotated": 2,
+                "total_skipped": 0,
+                "total_failed": 0,
+                "tables": {
+                    "llm_providers": {
+                        "scanned": 2,
+                        "rotated": 2,
+                        "skipped": 0,
+                        "failed": 0,
+                        "failures": [],
+                    }
+                },
+            }
+        ),
+    )
+    res = await ac_mod.reencrypt_credentials(
+        ac_mod.ReencryptCredentialsIn(dry_run=False, tables=["llm_providers"]),
+        admin,
+        fake_db,
+    )
+    assert res["total_rotated"] == 2
+    assert len(audit_calls) == 1
+    assert audit_calls[0]["action"] == "admin_credentials_reencrypt"
+    assert audit_calls[0]["strict"] is True
+    fake_db.commit.assert_awaited_once()
