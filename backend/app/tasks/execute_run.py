@@ -78,6 +78,10 @@ from app.executors.sql_tool import (
     ReadOnlySqlQueryExecutor,
     load_configured_sql_datasources,
 )
+from app.executors.workspace_file_tools import (
+    RUNTIME_WORKSPACE_FILE_TOOL_NAMES,
+    build_workspace_file_executors,
+)
 from app.models.agent import Agent
 from app.models.artifact import Artifact
 from app.models.coding_workflow import RunCodeChange
@@ -1336,6 +1340,7 @@ async def _authorize_tool_now(
         or name == SEND_NOTIFICATION_TOOL
         or name in RUNTIME_MEMORY_TOOL_NAMES
         or name in RUNTIME_SKILL_TOOL_NAMES
+        or name in RUNTIME_WORKSPACE_FILE_TOOL_NAMES
         or name.startswith("openapi_")
     ):
         return True
@@ -2103,6 +2108,16 @@ async def _execute(
             ex = runner.executors.get(tool_name)
             if ex is not None and hasattr(ex, "persistent_session"):
                 ex.persistent_session = persistent_sandbox
+
+    # 为含持久沙箱或需求/上游附件的 Run 注入精细化工作区文件操作工具集
+    if agent is not None:
+        ws_file_tools = build_workspace_file_executors(
+            persistent_session=persistent_sandbox,
+            input_files=input_files,
+            upstream_files=upstream_input_files,
+        )
+        if ws_file_tools:
+            runner.executors.update(ws_file_tools)
 
     request_text, user_content = _build_request_prompt_and_parts(
         request, loaded_attachments, has_sandbox=has_sandbox
