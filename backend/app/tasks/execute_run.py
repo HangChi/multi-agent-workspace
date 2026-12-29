@@ -82,6 +82,10 @@ from app.orchestrator.graph_engine import (
     build_graph_upstream_context,
     extract_structured_json,
 )
+from app.orchestrator.middleware import (
+    DoomLoopMiddleware,
+    VerificationGateMiddleware,
+)
 from app.orchestrator.retry_policy import (
     backoff_seconds,
     is_retryable,
@@ -229,6 +233,59 @@ async def _load_context(db, run_id: str) -> tuple[Run, Agent | None, Request, in
     return run, agent, request, last_seq
 
 
+async def _maybe_recover_crash_checkpoint(
+    db: Any,
+    run: Run,
+    *,
+    last_seq: int,
+    prior_turns: list[dict[str, Any]] | None,
+    has_real_db: bool,
+) -> bool:
+    """Worker 崩溃重投时从已落库 steps 重建 `resume_messages` 实现无损续跑。
+
+    触发条件：
+    - 已有历史步骤（`last_seq > 0`）；
+    - 非多轮追问（`prior_turns` 为空）；
+    - `run.result` 尚未携带显式 `resume_messages`（审批/needs_input/fork 已自带）。
+    """
+    if not has_real_db or last_seq <= 0 or prior_turns:
+        return False
+    if isinstance(run.result, dict) and run.result.get("resume_messages"):
+        return False
+    if not callable(getattr(db, "execute", None)):
+        return False
+
+    persisted_steps = list(
+        (
+            await db.execute(
+                select(Step).where(Step.run_id == run.id).order_by(Step.seq.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not persisted_steps:
+        return False
+
+    from app.services.timetravel_service import build_resume_messages_from_steps
+
+    recovered = build_resume_messages_from_steps(
+        persisted_steps,
+        extra_instruction="执行进程发生中断后已自动从上次检查点恢复，请基于以上已完成步骤继续推进，切勿重复已成功执行的步骤。",
+    )
+    if not recovered:
+        return False
+    existing = dict(run.result) if isinstance(run.result, dict) else {}
+    run.result = {**existing, "resume_messages": recovered}
+    logger.info(
+        "run_crash_checkpoint_recovered",
+        run_id=_run_id_for_log(run),
+        recovered_steps=len(persisted_steps),
+        recovered_messages=len(recovered),
+    )
+    return True
+
+
 def _build_runner(
     run: Run,
     agent: Agent | None,
@@ -273,6 +330,10 @@ def _build_runner(
             system_prompt=effective_system_prompt,
             on_sandbox_result=on_sandbox_result,
             on_external_started=on_external_started,
+            middlewares=[
+                DoomLoopMiddleware(),
+                VerificationGateMiddleware(),
+            ],
         )
     # 组父 Run：仅做编排占位（fan_out 时子 Run 各自执行），直接完成不调 LLM
     return ReActRunner(
@@ -2077,6 +2138,11 @@ async def _execute(
 
     # P1：恢复执行（needs_input/审批）继承历史 LLM 步数计数，防止反复暂停绕过 max_steps
     # 多轮追问（prior_turns 非空）开启新一轮用户对话，按新轮次独立计步。
+    # 崩溃自动 Checkpoint 续跑：若 Worker 在中途被杀导致 Celery 重投（last_seq > 0 且无显式
+    # resume_messages），自动从已持久化的 steps 表重建对话上下文，避免从头重跑空烧成本。
+    await _maybe_recover_crash_checkpoint(
+        db, run, last_seq=last_seq, prior_turns=prior_turns, has_real_db=has_real_db
+    )
     initial_llm_steps = 0
     if last_seq and not prior_turns and callable(getattr(db, "execute", None)):
         initial_llm_steps = int(

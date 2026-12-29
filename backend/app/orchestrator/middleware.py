@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -175,3 +177,138 @@ class MiddlewareChain:
     ) -> None:
         for mw in self._items:
             await mw.on_finish(ctx, status, answer)
+
+
+# =====================================================================
+# 内置 Harness 中间件：Doom-Loop 检测 & 交付前验证门禁
+# =====================================================================
+
+
+def _canonical_call_signature(tool_name: str, arguments: dict[str, Any]) -> str:
+    try:
+        serialized = json.dumps(
+            arguments, sort_keys=True, ensure_ascii=False, default=str
+        )
+    except (TypeError, ValueError):
+        serialized = str(arguments)
+    digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:16]
+    return f"{tool_name}:{digest}"
+
+
+def _is_failed_tool_output(output: Any) -> bool:
+    if not isinstance(output, dict):
+        return False
+    if output.get("ok") is False:
+        return True
+    if output.get("error"):
+        return True
+    exit_code = output.get("exit_code")
+    if isinstance(exit_code, int) and exit_code != 0:
+        return True
+    return str(output.get("status") or "").lower() in {
+        "failed",
+        "timeout",
+        "resource",
+        "infra",
+    }
+
+
+class DoomLoopMiddleware(HarnessMiddleware):
+    """死循环检测中间件：拦截连续重复相同工具调用，防止空烧 max_steps 与 token 预算。
+
+    - 连续命中相同 `(tool_name, args_hash)` 达到 `warn_threshold`（默认 3）时短路返回反思纠偏提示；
+    - 持续忽略纠偏达到 `abort_threshold`（默认 5）时直接熔断 Run，避免无限重试；
+    - 一旦模型更换参数或调用其他工具，重复计数自动清零。
+    """
+
+    name = "doom_loop"
+
+    def __init__(
+        self,
+        *,
+        warn_threshold: int = 3,
+        abort_threshold: int = 5,
+    ) -> None:
+        self._warn_threshold = max(2, warn_threshold)
+        self._abort_threshold = max(self._warn_threshold + 1, abort_threshold)
+        self._last_sig: str | None = None
+        self._streak: int = 0
+
+    async def before_tool(
+        self,
+        ctx: HarnessContext,
+        tool_name: str,
+        arguments: dict[str, Any],
+    ) -> ToolInterceptResult | None:
+        sig = _canonical_call_signature(tool_name, arguments)
+        if sig == self._last_sig:
+            self._streak += 1
+        else:
+            self._last_sig = sig
+            self._streak = 1
+
+        if self._streak >= self._abort_threshold:
+            return ToolInterceptResult(
+                short_circuit=True,
+                abort_run_error=(
+                    f"检测到工具 `{tool_name}` 连续 {self._streak} 次重复相同参数调用（死循环熔断），已中止执行"
+                ),
+                log_warning=f"doom_loop_aborted tool={tool_name} streak={self._streak}",
+            )
+        if self._streak >= self._warn_threshold:
+            return ToolInterceptResult(
+                short_circuit=True,
+                output={
+                    "error": (
+                        f"检测到你已连续 {self._streak} 次使用完全相同的参数调用 `{tool_name}`。"
+                        "本次重复调用已被 Harness 拦截。请停止重复尝试，分析根因并调整参数、"
+                        "换用其他工具，或基于当前已知信息向用户说明阻塞原因。"
+                    ),
+                    "doom_loop_detected": True,
+                    "streak": self._streak,
+                },
+                log_warning=f"doom_loop_intercepted tool={tool_name} streak={self._streak}",
+            )
+        return None
+
+
+class VerificationGateMiddleware(HarnessMiddleware):
+    """交付前验证门禁：代码/脚本沙箱最近一次执行失败且未重新验证通过时，提醒模型先复核再交付。
+
+    最多拦截 `max_rejections` 次（默认 1 次），确保绝不引入死循环。
+    """
+
+    name = "verification_gate"
+    _CODE_TOOLS = frozenset({"run_python", "run_shell"})
+
+    def __init__(self, *, max_rejections: int = 1) -> None:
+        self._max_rejections = max(0, max_rejections)
+        self._rejections = 0
+        self._last_code_tool: str | None = None
+        self._last_code_failed = False
+
+    async def after_tool(
+        self,
+        ctx: HarnessContext,
+        tool_name: str,
+        arguments: dict[str, Any],
+        output: Any,
+        duration_ms: int,
+    ) -> Any:
+        if tool_name in self._CODE_TOOLS:
+            self._last_code_tool = tool_name
+            self._last_code_failed = _is_failed_tool_output(output)
+        return output
+
+    async def before_finish(self, ctx: HarnessContext, answer: str) -> str | None:
+        if (
+            self._last_code_failed
+            and self._rejections < self._max_rejections
+            and self._last_code_tool is not None
+        ):
+            self._rejections += 1
+            return (
+                f"[验证门禁提醒] 最近一次 `{self._last_code_tool}` 执行返回了失败状态且尚未再次验证通过。"
+                "请先修复问题并重新运行验证；若确认无法修复，请在最终答复中明确说明失败原因与已尝试的排查步骤。"
+            )
+        return None
