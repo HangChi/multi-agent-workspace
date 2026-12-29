@@ -69,6 +69,11 @@ from app.executors.skill_tools import (
     LoadSkillExecutor,
     ReadSkillResourceExecutor,
 )
+from app.executors.sql_tool import (
+    SQL_QUERY_TOOL,
+    ReadOnlySqlQueryExecutor,
+    load_configured_sql_datasources,
+)
 from app.models.agent import Agent
 from app.models.artifact import Artifact
 from app.models.coding_workflow import RunCodeChange
@@ -1314,7 +1319,7 @@ async def _authorize_tool_now(
     长驻会话，改配置的人在别的连接上提交，ORM 身份映射里的旧对象看不见变化。
     """
     if _is_public_published_endpoint_run(run) and (
-        name == CALL_A2A_AGENT_TOOL or name.startswith("openapi_")
+        name in {CALL_A2A_AGENT_TOOL, SQL_QUERY_TOOL} or name.startswith("openapi_")
     ):
         return False
     if (
@@ -1322,6 +1327,7 @@ async def _authorize_tool_now(
         or name == DELEGATE_SPECIALIST_TOOL
         or name == CALL_A2A_AGENT_TOOL
         or name == ASK_USER_TOOL
+        or name == SQL_QUERY_TOOL
         or name in RUNTIME_MEMORY_TOOL_NAMES
         or name in RUNTIME_SKILL_TOOL_NAMES
         or name.startswith("openapi_")
@@ -1844,6 +1850,11 @@ async def _execute(
     # 为所有非公开匿名端点的 Agent 自动提供结构化 `ask_user` 人机交互工具
     if agent is not None and not is_public_endpoint_run:
         runtime_extra_executors[ASK_USER_TOOL] = AskUserExecutor()
+        sql_sources = load_configured_sql_datasources()
+        if sql_sources:
+            runtime_extra_executors[SQL_QUERY_TOOL] = ReadOnlySqlQueryExecutor(
+                sql_sources
+            )
     if has_real_db and (run.parent_run_id is not None or run.strategy == "supervisor"):
         runtime_extra_executors[BLACKBOARD_READ_TOOL] = BlackboardReadExecutor(
             db, root_run_id=root_run_id
