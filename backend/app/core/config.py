@@ -198,6 +198,17 @@ class Settings(BaseSettings):
     guardrails_scan_output: bool = True
     mfa_required_for_admins: bool = False
 
+    # 联网搜索工具多供应商适配（custom / tavily / brave / serper / bocha / searxng）
+    search_provider: str = "custom"
+    search_api_url: str = ""
+    search_api_key: str = ""
+    search_max_results: int = 5
+
+    # 受控只读 SQL 数据源映射（JSON：{"alias": {"dsn": "...", "allowed_tables": [...]}}）
+    sql_tool_datasources_json: str = ""
+    sql_tool_max_rows: int = 200
+    sql_tool_timeout_seconds: float = 15.0
+
     # CORS
     cors_origins: str = Field(default="http://localhost:5173")
 

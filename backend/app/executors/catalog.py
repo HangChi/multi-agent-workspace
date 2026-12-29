@@ -67,7 +67,11 @@ CATALOG: dict[str, ToolSpec] = {
                 "query": {
                     "type": "string",
                     "description": "搜索关键词（中文/英文均可）",
-                }
+                },
+                "max_results": {
+                    "type": "integer",
+                    "description": "最多返回条数（1-10，默认 5）",
+                },
             },
             "required": ["query"],
         },
