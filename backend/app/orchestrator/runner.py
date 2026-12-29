@@ -25,7 +25,13 @@ from app.core.config import settings
 from app.executors.base import DeniedToolResult
 from app.executors.catalog import CATALOG
 from app.executors.external_tool import ExternalToolExecutionError
-from app.executors.llm import LLMClientError, LLMResponse, ToolCall
+from app.executors.llm import (
+    LiteLLMClient,
+    LLMClientError,
+    LLMResponse,
+    ToolCall,
+    resolve_model_context_chars,
+)
 from app.orchestrator.middleware import (
     HarnessContext,
     HarnessMiddleware,
@@ -376,18 +382,25 @@ class ReActRunner:
         on_external_started: Callable[[dict[str, Any]], Awaitable[Any]] | None = None,
         authorize_tool: Callable[[str], Awaitable[bool]] | None = None,
         middlewares: Sequence[HarnessMiddleware] = (),
+        compaction_llm: Any | None = None,
     ) -> None:
         self.llm = llm
+        self.compaction_llm = compaction_llm
         self.executors = executors
         self.max_steps = max_steps
         self.timeout_seconds = timeout_seconds
         self.cost_limit_cents = cost_limit_cents
         self.temperature = temperature
-        self.max_context_chars = (
-            max_context_chars
-            if max_context_chars is not None
-            else settings.llm_max_context_chars
-        )
+        if max_context_chars is not None:
+            self.max_context_chars = max_context_chars
+        elif settings.llm_adaptive_context_enabled and isinstance(
+            getattr(llm, "model", None), str
+        ):
+            self.max_context_chars = resolve_model_context_chars(
+                llm.model, base_chars=settings.llm_max_context_chars
+            )
+        else:
+            self.max_context_chars = settings.llm_max_context_chars
         self.enable_compaction = (
             bool(enable_compaction)
             if enable_compaction is not None
@@ -1137,10 +1150,28 @@ class ReActRunner:
                     except Exception:  # noqa: BLE001, S110 - 会话关闭异常不影响 Run 终态
                         pass
 
+    def _resolve_compaction_llm(self) -> Any:
+        """优先使用注入的或配置指定的廉价轻量压缩模型，未配置时回退主模型。"""
+        if self.compaction_llm is not None:
+            return self.compaction_llm
+        comp_model = (settings.llm_compaction_model or "").strip()
+        if comp_model and isinstance(self.llm, LiteLLMClient) and comp_model != self.llm.model:
+            return LiteLLMClient(
+                model=comp_model,
+                api_key=self.llm.api_key,
+                base_url=self.llm.base_url,
+                timeout_seconds=min(30.0, float(self.llm.timeout_seconds)),
+            )
+        return self.llm
+
     async def _maybe_compact_messages(
         self, messages: list[dict[str, Any]]
     ) -> tuple[list[dict[str, Any]], int, int]:
-        """渐进式上下文压缩：达到预算 65% 时把早期多轮交互摘要化，保留最近 1-2 轮原文。"""
+        """缓存友好型渐进式上下文压缩：
+
+        1. 第一阶段（零 LLM 成本）：先折叠较早轮次中超大 tool 结果，尽量避免改写前缀击穿 Prompt Caching；
+        2. 第二阶段（廉价小模型优先）：若折叠后仍超过预算阈值，再使用 `compaction_llm` 对早期历史做语义摘要。
+        """
         if (
             not self.enable_compaction
             or self.max_context_chars <= 0
@@ -1168,7 +1199,23 @@ class ReActRunner:
         if cut < 5:
             return messages, 0, 0
 
-        to_compact = messages[2:cut]
+        # 阶段 1：零成本折叠早期超大 tool 返回（>2000 字符），保留对话结构与系统/近期上下文
+        soft_pruned = [dict(m) for m in messages]
+        pruned_tools = 0
+        for i in range(2, cut):
+            if soft_pruned[i].get("role") == "tool":
+                body = soft_pruned[i].get("content")
+                if isinstance(body, str) and len(body) > 2000:
+                    tool_n = soft_pruned[i].get("name") or "tool"
+                    soft_pruned[i]["content"] = (
+                        f"[早期 `{tool_n}` 输出已折叠以节省上下文与缓存，原长 {len(body)} 字符；"
+                        f"摘要前缀：{body[:240]}…]"
+                    )
+                    pruned_tools += 1
+        if pruned_tools > 0 and sum(_message_chars(m) for m in soft_pruned) < trigger_chars:
+            return soft_pruned, pruned_tools, 0
+
+        to_compact = soft_pruned[2:cut]
         digest_lines: list[str] = []
         budget = 12_000
         for msg in to_compact:
@@ -1199,11 +1246,12 @@ class ReActRunner:
             },
             {"role": "user", "content": "\n".join(digest_lines)},
         ]
+        comp_llm = self._resolve_compaction_llm()
         kwargs: dict[str, Any] = {"tools": None}
         if self._supports_temperature:
             kwargs["temperature"] = 0.0
         try:
-            sig = inspect.signature(self.llm.chat)
+            sig = inspect.signature(comp_llm.chat)
             if "max_tokens" in sig.parameters or any(
                 p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
             ):
@@ -1212,9 +1260,9 @@ class ReActRunner:
             pass
 
         try:
-            resp = await self.llm.chat(prompt, **kwargs)
+            resp = await comp_llm.chat(prompt, **kwargs)
         except Exception:  # noqa: BLE001 - 压缩失败自动无损回退到 trim_messages
-            return messages, 0, 0
+            return soft_pruned if pruned_tools > 0 else messages, pruned_tools, 0
 
         summary = str(getattr(resp, "content", "") or "").strip()
         if not summary:

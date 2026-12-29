@@ -189,6 +189,34 @@ _MODEL_PRICES_USD_PER_1K: dict[str, tuple[float, float]] = {
 
 _FALLBACK_PRICE = _MODEL_PRICES_USD_PER_1K["gpt-4o-mini"]
 
+# 按模型家族声明的保守上下文字符预算（保留充裕输出与工具开销余量，避免长窗模型被 48K 过早截断）
+_MODEL_CONTEXT_CHARS_BY_PREFIX: tuple[tuple[str, int], ...] = (
+    ("gemini", 240_000),
+    ("claude", 200_000),
+    ("gpt-4.1", 180_000),
+    ("gpt-4o", 128_000),
+    ("kimi", 160_000),
+    ("qwen", 128_000),
+    ("glm", 128_000),
+    ("doubao", 128_000),
+    ("deepseek", 96_000),
+)
+
+
+def resolve_model_context_chars(
+    model: str | None, *, base_chars: int = 48_000
+) -> int:
+    """根据模型上下文窗口返回自适应字符预算；`base_chars <= 0` 时保持不裁剪语义。"""
+    if base_chars <= 0:
+        return base_chars
+    if not model:
+        return base_chars
+    key = model.split("/", 1)[-1].strip().lower()
+    for prefix, cap in _MODEL_CONTEXT_CHARS_BY_PREFIX:
+        if key.startswith(prefix):
+            return max(base_chars, cap)
+    return base_chars
+
 
 # 人民币折算汇率（与上方单价表将官方人民币刊例价折为 USD 时的基准严格一致：1 USD = 7.0 CNY）。
 # 全站配额（monthly_quota_cents）、Agent 熔断（cost_limit_cents）与前端展示（¥）统一为人民币分/微分口径，

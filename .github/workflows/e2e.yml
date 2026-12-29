@@ -53,6 +53,7 @@ jobs:
           docker compose -p aw -f deploy/docker-compose.yml ps -a
           docker logs aw-migrate --tail 60 || true
           docker logs aw-api --tail 80 || true
+          docker logs aw-worker-system --tail 40 || true
           exit 1
 
       - name: 种 e2e 邀请码与内置 Agent 模板

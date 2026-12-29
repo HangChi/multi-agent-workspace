@@ -166,6 +166,10 @@ class Settings(BaseSettings):
     # P2：渐进式上下文压缩（达到上下文预算 65% 时自动总结较早历史，失败无损降级为硬裁剪）
     llm_compaction_enabled: bool = True
     llm_compaction_ratio: float = 0.65
+    # 可选独立轻量压缩模型（留空时回退主模型），避免用昂贵旗舰模型做摘要压缩
+    llm_compaction_model: str = ""
+    # 按模型家族上下文窗口自适应扩展预算（避免 128K/200K 模型被 48K 过早裁剪）
+    llm_adaptive_context_enabled: bool = True
     # P2/047：可选语义向量检索与 pgvector / Reranker 重排配置（留空零开销）
     embedding_model: str = ""
     embedding_api_base: str = ""
