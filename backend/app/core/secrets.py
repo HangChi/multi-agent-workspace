@@ -75,6 +75,10 @@ class CredentialCipher:
     def supports_version(self, version: str) -> bool:
         return version in self._keys
 
+    def supported_versions(self) -> list[str]:
+        """返回当前密钥环已加载的全部版本号（首位为主加密版本）。"""
+        return list(self._keys.keys())
+
     def encrypt(self, value: str) -> EncryptedCredential:
         if not value:
             raise ValueError("credential value must not be empty")

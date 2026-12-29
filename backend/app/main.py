@@ -18,6 +18,7 @@ from app import __version__
 from app.api import errors
 from app.api.middleware import RequestContextMiddleware
 from app.api.v1.admin import router as admin_router
+from app.api.v1.admin_credentials import router as admin_credentials_router
 from app.api.v1.admin_egress import router as admin_egress_router
 from app.api.v1.admin_invite_codes import router as admin_invite_codes_router
 from app.api.v1.admin_users import router as admin_users_router
@@ -145,6 +146,7 @@ def create_app() -> FastAPI:
     api_v1.include_router(invite_requests_router)
     api_v1.include_router(llm_providers_router)
     api_v1.include_router(admin_router)
+    api_v1.include_router(admin_credentials_router)
     api_v1.include_router(governance_router)
     api_v1.include_router(admin_egress_router)
     api_v1.include_router(admin_invite_codes_router)
