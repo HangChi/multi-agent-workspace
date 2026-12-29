@@ -12,14 +12,12 @@
 """
 
 import asyncio
-import base64
 import os
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import redis
 import structlog
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,7 +29,6 @@ from app.core.db import SessionLocal
 from app.executors.a2a_tool import CALL_A2A_AGENT_TOOL, A2AAgentExecutor
 from app.executors.ask_user_tool import ASK_USER_TOOL, AskUserExecutor
 from app.executors.byoa_adapter import execute_byoa_in_sandbox, is_byoa_runtime
-from app.executors.catalog import CATALOG
 from app.executors.delegate_tool import (
     DELEGATE_SPECIALIST_TOOL,
     DelegateSpecialistExecutor,
@@ -48,7 +45,6 @@ from app.executors.memory_tools import (
     BLACKBOARD_WRITE_TOOL,
     MEMORY_SAVE_TOOL,
     MEMORY_SEARCH_TOOL,
-    RUNTIME_MEMORY_TOOL_NAMES,
     BlackboardReadExecutor,
     BlackboardWriteExecutor,
     MemorySaveExecutor,
@@ -60,7 +56,7 @@ from app.executors.notification_tool import (
 )
 from app.executors.openapi_tool import build_openapi_executors
 from app.executors.sandbox import build_executors
-from app.executors.sandbox_client import INPUT_DIR, UPSTREAM_DIR, InputFile
+from app.executors.sandbox_client import InputFile
 from app.executors.sandbox_session import (
     KubernetesPersistentSandboxSession,
     PersistentSandboxSession,
@@ -69,7 +65,6 @@ from app.executors.sandbox_session import (
 from app.executors.skill_tools import (
     LOAD_SKILL_TOOL,
     READ_SKILL_RESOURCE_TOOL,
-    RUNTIME_SKILL_TOOL_NAMES,
     LoadSkillExecutor,
     ReadSkillResourceExecutor,
 )
@@ -79,18 +74,13 @@ from app.executors.sql_tool import (
     load_configured_sql_datasources,
 )
 from app.executors.workspace_file_tools import (
-    RUNTIME_WORKSPACE_FILE_TOOL_NAMES,
     build_workspace_file_executors,
 )
 from app.models.agent import Agent
-from app.models.artifact import Artifact
 from app.models.coding_workflow import RunCodeChange
 from app.models.request import Request
-from app.models.request_dependency import RequestDependency
 from app.models.run import Run
 from app.models.step import Step
-from app.models.tool import Tool
-from app.models.user import new_uuid
 from app.orchestrator.graph_engine import (
     advance_graph,
     build_graph_upstream_context,
@@ -129,9 +119,7 @@ from app.services import (
 from app.services.artifact_service import (
     LoadedAttachment,
     LoadedUpstreamArtifact,
-    UpstreamArtifactRef,
 )
-from app.services.document_parser import extract_document_preview
 from app.services.external_invocation_service import (
     build_external_executors,
     ensure_external_snapshots,
@@ -150,6 +138,29 @@ from app.services.tool_service import (
 )
 from app.tasks import events as run_events
 from app.tasks.celery_app import celery_app
+from app.tasks.run_authorization import (
+    _authorize_tool_now,
+    _is_public_published_endpoint_run,
+)
+from app.tasks.run_prompt_context import (
+    _bound_head_tail,
+    _build_request_prompt_and_parts,
+    _build_upstream_artifacts_section,
+    _extract_request_latest_output,
+    _format_dependency_context_summary,
+    _is_inline_text_attachment,
+    _load_dependency_context_summary,
+    _load_upstream_stage_artifacts,
+    _request_text,
+)
+from app.tasks.run_step_persistence import (
+    _LOCK_TTL_SECONDS,
+    _acquire_lock,
+    _lock_redis,
+    _maybe_recover_crash_checkpoint,
+    _persist_steps,
+    _release_lock,
+)
 from app.tasks.sandbox_callbacks import (
     persist_sandbox_result,
     publish_sandbox_started,
@@ -157,64 +168,15 @@ from app.tasks.sandbox_callbacks import (
 
 logger = structlog.get_logger(__name__)
 
-_LOCK_TTL_SECONDS = 3600  # 与 Agent.max_run_seconds 上限对齐（默认 1800，留余量）
-_lock_redis_client: redis.Redis | None = None
-
-
-def _lock_redis() -> tuple[redis.Redis, bool]:
-    """进程级复用同步 Redis 连接池，避免每次加解锁重复 TCP 握手；测试环境保持独立短连。"""
-    global _lock_redis_client
-    if os.getenv("TESTING") == "1":
-        return redis.from_url(settings.redis_url, decode_responses=True), True
-    if _lock_redis_client is None:
-        _lock_redis_client = redis.from_url(
-            settings.redis_url,
-            decode_responses=True,
-            socket_timeout=2.0,
-            socket_connect_timeout=2.0,
-        )
-    return _lock_redis_client, False
-
-
-def _acquire_lock(run_id: str) -> str | None:
-    """Redis SET NX EX：获取执行锁，成功返回持有者 token，失败返回 None。
-
-    值不是固定 "1" 而是每次唯一：释放时要靠它判断「这把锁还是我的吗」。
-    见 `_release_lock` 与 docs/code-audit-2026-11-21.md D6。
-    """
-    token = new_uuid()
-    client, should_close = _lock_redis()
-    try:
-        ok = client.set(f"run:lock:{run_id}", token, nx=True, ex=_LOCK_TTL_SECONDS)
-        return token if ok else None
-    finally:
-        if should_close:
-            client.close()
-
-
-def _release_lock(run_id: str, token: str | None) -> None:
-    """只释放自己持有的锁（compare-and-delete）。
-
-    无条件 `DELETE` 有个低概率但后果重的漏洞：Worker 被 SIGKILL 卡过 TTL
-    （3600s）后恢复，此时锁已被别的 Worker 重新获取，它却会把**别人的锁**
-    删掉 → 第三个 Worker 又能拿到 → 同一 Run 并发执行（seq 唯一约束冲突、
-    成本重复累加）。用与 `sandbox_service.release_concurrency_slot` 相同的
-    Lua CAS 片段即可。
-    """
-    if token is None:
-        return
-    client, should_close = _lock_redis()
-    try:
-        client.eval(
-            "if redis.call('get', KEYS[1]) == ARGV[1] "
-            "then return redis.call('del', KEYS[1]) else return 0 end",
-            1,
-            f"run:lock:{run_id}",
-            token,
-        )
-    finally:
-        if should_close:
-            client.close()
+# 兼容既有单测/调用方对拆出辅助符号的模块级引用
+__all_reexports__ = (
+    _LOCK_TTL_SECONDS,
+    _lock_redis,
+    _is_inline_text_attachment,
+    _extract_request_latest_output,
+    _format_dependency_context_summary,
+    _request_text,
+)
 
 
 async def _load_context(db, run_id: str) -> tuple[Run, Agent | None, Request, int]:
@@ -246,59 +208,6 @@ async def _load_context(db, run_id: str) -> tuple[Run, Agent | None, Request, in
     )
 
     return run, agent, request, last_seq
-
-
-async def _maybe_recover_crash_checkpoint(
-    db: Any,
-    run: Run,
-    *,
-    last_seq: int,
-    prior_turns: list[dict[str, Any]] | None,
-    has_real_db: bool,
-) -> bool:
-    """Worker 崩溃重投时从已落库 steps 重建 `resume_messages` 实现无损续跑。
-
-    触发条件：
-    - 已有历史步骤（`last_seq > 0`）；
-    - 非多轮追问（`prior_turns` 为空）；
-    - `run.result` 尚未携带显式 `resume_messages`（审批/needs_input/fork 已自带）。
-    """
-    if not has_real_db or last_seq <= 0 or prior_turns:
-        return False
-    if isinstance(run.result, dict) and run.result.get("resume_messages"):
-        return False
-    if not callable(getattr(db, "execute", None)):
-        return False
-
-    persisted_steps = list(
-        (
-            await db.execute(
-                select(Step).where(Step.run_id == run.id).order_by(Step.seq.asc())
-            )
-        )
-        .scalars()
-        .all()
-    )
-    if not persisted_steps:
-        return False
-
-    from app.services.timetravel_service import build_resume_messages_from_steps
-
-    recovered = build_resume_messages_from_steps(
-        persisted_steps,
-        extra_instruction="执行进程发生中断后已自动从上次检查点恢复，请基于以上已完成步骤继续推进，切勿重复已成功执行的步骤。",
-    )
-    if not recovered:
-        return False
-    existing = dict(run.result) if isinstance(run.result, dict) else {}
-    run.result = {**existing, "resume_messages": recovered}
-    logger.info(
-        "run_crash_checkpoint_recovered",
-        run_id=_run_id_for_log(run),
-        recovered_steps=len(persisted_steps),
-        recovered_messages=len(recovered),
-    )
-    return True
 
 
 def _build_runner(
@@ -358,73 +267,6 @@ def _build_runner(
     )
 
 
-async def _persist_steps(db, run: Run, steps: list[dict]) -> None:
-    """批量写 steps 表（seq 唯一约束 per run）。
-
-    步骤分两类，只有第二类需要查库（见 docs/code-audit-2026-11-21.md P2）：
-
-    - **不带 id**：runner 现场生成的普通步骤（LLM / final / 未走预建路径的工具
-      调用），它必然是新行，直接 `add` 即可。此前对这类也逐条 `db.get()`，
-      纯属白跑往返——`db.get` 虽命中 identity map，但首次访问仍是独立 SELECT。
-    - **带 id**：沙箱执行与外部工具调用会预建一条 `running` 行（子表以
-      `step_id` 为外键），runner 事后回填。这批用一次 `IN` 取回而不是逐条查。
-    """
-    if not steps:
-        return
-
-    precreated_ids: list[str] = []
-    for step in steps:
-        if step.get("id"):
-            precreated_ids.append(step["id"])
-        else:
-            # Keep the identity in the runner's step dict so subsequent batch flushes
-            # reuse an already persisted step rather than duplicating its sequence.
-            step["id"] = new_uuid()
-
-    existing: dict[str, Step] = {}
-    if precreated_ids:
-        persisted_rows = (
-            (await db.execute(select(Step).where(Step.id.in_(precreated_ids))))
-            .scalars()
-            .all()
-        )
-        # 注意：身份映射里已有的行也会出现在这里，所以只需按 id 建索引即可
-        existing = {row.id: row for row in persisted_rows}
-
-    for step in steps:
-        persisted = existing.get(step["id"])
-        if persisted is not None:
-            # A step pre-created as "running" so a child row could reference it
-            # (sandbox execution, external tool invocation) is filled in here with
-            # the state the runner reports. A step a specialized handler already
-            # finalized keeps that outcome: the sandbox handler decides its status
-            # from the execution result, which the runner's step dict cannot know.
-            if persisted.status == "running":
-                persisted.seq = step["seq"]
-                persisted.input = step.get("input")
-                persisted.output = step.get("output")
-                persisted.tool_name = step.get("tool_name")
-                persisted.duration_ms = step.get("duration_ms", 0)
-                persisted.cost_cents = step.get("cost_cents", 0)
-                persisted.status = step.get("status", "completed")
-            continue
-        row = Step(
-            id=step.get("id"),
-            run_id=run.id,
-            seq=step["seq"],
-            kind=step["kind"],
-            input=step.get("input"),
-            output=step.get("output"),
-            tool_name=step.get("tool_name"),
-            duration_ms=step.get("duration_ms", 0),
-            cost_cents=step.get("cost_cents", 0),
-            status=step.get("status", "completed"),
-        )
-        db.add(row)
-        existing[row.id] = row  # 同批内重复 id 时第二次走 update 分支而不是再 add
-    await db.flush()
-
-
 def _enqueue(run_ids: list[str]) -> None:
     """把 Run 入队（pipeline / map_reduce 链式推进用）。失败只告警，不影响当前执行结果（E-06）。
 
@@ -474,19 +316,6 @@ _PIPELINE_STAGE_CHAR_CAP = 12_000
 _MAP_BRANCH_CHAR_CAP = 6_000
 _MAP_TOTAL_CHAR_CAP = 20_000
 _ROUTER_DIGEST_CHAR_CAP = 4_000
-
-
-def _bound_head_tail(text: str, cap: int) -> str:
-    """超长上游文本保留头 1/3 + 尾 2/3（结论通常在末尾），防止上下文无限膨胀。"""
-    cleaned = text.strip()
-    if len(cleaned) <= cap:
-        return cleaned
-    head = max(200, cap // 3)
-    tail = max(400, cap - head - 40)
-    return (
-        f"{cleaned[:head]}\n\n…（中间省略 {len(cleaned) - head - tail} 字符）…\n\n"
-        f"{cleaned[-tail:]}"
-    )
 
 
 async def _previous_stage_output(db, run: Run) -> str | None:
@@ -748,430 +577,6 @@ async def _advance_map_reduce(db, run: Run) -> None:
         run_events.run_failed(parent.id, parent.error)
 
 
-_INLINE_FILE_CHAR_CAP = 8_000
-_INLINE_TOTAL_CHAR_CAP = 24_000
-_IMAGE_MAX_BYTES = 5 * 1024 * 1024
-_IMAGE_MAX_COUNT = 4
-_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
-_TEXT_MIMES = frozenset(
-    {
-        "application/json",
-        "application/xml",
-        "application/javascript",
-        "application/x-yaml",
-        "application/yaml",
-        "application/sql",
-    }
-)
-_TEXT_EXTS = frozenset(
-    {
-        ".txt",
-        ".md",
-        ".markdown",
-        ".csv",
-        ".tsv",
-        ".json",
-        ".yaml",
-        ".yml",
-        ".xml",
-        ".html",
-        ".css",
-        ".js",
-        ".ts",
-        ".tsx",
-        ".py",
-        ".sh",
-        ".sql",
-        ".log",
-        ".ini",
-        ".toml",
-        ".cfg",
-    }
-)
-
-
-def _request_text(request: Any) -> str:
-    """拼需求文本（标题 + 描述 + 期望产出）。"""
-    parts = [request.title]
-    if request.description:
-        parts.append(request.description)
-    if request.expected_output:
-        parts.append(f"期望产出：{request.expected_output}")
-    return "\n".join(parts)
-
-
-def _is_inline_text_attachment(filename: str, mime: str) -> bool:
-    lowered_mime = mime.lower().split(";", 1)[0].strip()
-    if lowered_mime.startswith("text/") or lowered_mime in _TEXT_MIMES:
-        return True
-    _, ext = os.path.splitext(filename.lower())
-    return ext in _TEXT_EXTS
-
-
-def _build_request_prompt_and_parts(
-    request: Any,
-    loaded_attachments: Sequence[LoadedAttachment] = (),
-    *,
-    has_sandbox: bool = False,
-) -> tuple[str, list[dict[str, Any]] | None]:
-    """拼接带需求附件清单、受界文本预览的提示词，并在存在图片附件时构造多模态消息块。"""
-    base_text = _request_text(request)
-    if not loaded_attachments:
-        return base_text, None
-
-    manifest_lines = ["## 需求附件"]
-    if has_sandbox:
-        manifest_lines.append(
-            f"以下附件已只读挂载至沙箱 `{INPUT_DIR}/` 目录（导出新产物请写入 `/workspace/output/`）："
-        )
-    for att in loaded_attachments:
-        if att.available:
-            loc = (
-                f"，沙箱路径：`{INPUT_DIR}/{att.resolved_name}`" if has_sandbox else ""
-            )
-            manifest_lines.append(
-                f"- `{att.resolved_name}`（类型：{att.mime}，大小：{att.size} B，状态：可用{loc}）"
-            )
-        else:
-            reason = f"：{att.error}" if att.error else ""
-            manifest_lines.append(
-                f"- `{att.resolved_name}`（类型：{att.mime}，大小：{att.size} B，状态：不可用{reason}）"
-            )
-
-    preview_blocks: list[str] = []
-    remaining_budget = _INLINE_TOTAL_CHAR_CAP
-    for att in loaded_attachments:
-        if not att.available or att.data is None or remaining_budget <= 0:
-            continue
-        cap = min(_INLINE_FILE_CHAR_CAP, remaining_budget)
-        decoded: str | None = None
-        if _is_inline_text_attachment(att.resolved_name, att.mime):
-            if b"\x00" not in att.data[:4096]:
-                decoded = att.data.decode("utf-8", errors="replace")
-        else:
-            decoded = extract_document_preview(
-                att.resolved_name, att.mime, att.data, max_chars=cap + 1
-            )
-        if not decoded:
-            continue
-        truncated = len(decoded) > cap
-        snippet = decoded[:cap]
-        remaining_budget -= len(snippet)
-        trunc_note = ""
-        if truncated:
-            loc_hint = (
-                f"，完整文件位于 {INPUT_DIR}/{att.resolved_name}" if has_sandbox else ""
-            )
-            trunc_note = f"\n（内容较长已截断预览{loc_hint}）"
-        preview_blocks.append(
-            f"### 附件预览：`{att.resolved_name}`\n```\n{snippet}\n```{trunc_note}"
-        )
-
-    prompt = "\n\n".join([base_text, "\n".join(manifest_lines), *preview_blocks])
-
-    image_parts: list[dict[str, Any]] = []
-    for att in loaded_attachments:
-        if len(image_parts) >= _IMAGE_MAX_COUNT:
-            break
-        lowered_mime = att.mime.lower().split(";", 1)[0].strip()
-        if (
-            att.available
-            and att.data is not None
-            and lowered_mime in _IMAGE_MIMES
-            and len(att.data) <= _IMAGE_MAX_BYTES
-        ):
-            encoded = base64.b64encode(att.data).decode("ascii")
-            image_parts.append(
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:{lowered_mime};base64,{encoded}"},
-                }
-            )
-
-    if image_parts:
-        return prompt, [{"type": "text", "text": prompt}, *image_parts]
-    return prompt, None
-
-
-_DEP_ITEM_CHAR_CAP = 4_000
-_DEP_TOTAL_CHAR_CAP = 12_000
-_UPSTREAM_FILE_CHAR_CAP = 6_000
-_UPSTREAM_TOTAL_CHAR_CAP = 16_000
-
-
-def _format_dependency_context_summary(items: Sequence[tuple[str, str]]) -> str:
-    """将已完成前置依赖需求的产出拼装为受界上下文摘要（032）。"""
-    if not items:
-        return ""
-    lines = ["## 前置依赖需求产出摘要（请结合以下前置需求结论开展当前任务）"]
-    remaining = _DEP_TOTAL_CHAR_CAP
-    for idx, (title, raw_answer) in enumerate(items, start=1):
-        if remaining <= 0:
-            break
-        cleaned = raw_answer.strip()
-        if not cleaned:
-            continue
-        cap = min(_DEP_ITEM_CHAR_CAP, remaining)
-        truncated = len(cleaned) > cap
-        snippet = cleaned[:cap]
-        remaining -= len(snippet)
-        suffix = "…（已截断）" if truncated else ""
-        lines.append(f"### 前置需求 {idx}：{title}\n{snippet}{suffix}")
-    return "\n\n".join(lines) if len(lines) > 1 else ""
-
-
-async def _extract_request_latest_output(
-    db: AsyncSession, dep_request_id: str
-) -> str | None:
-    """提取某条已完成需求的最新有效产出文本（兼容单 Agent / router / map_reduce / pipeline / fan_out）。"""
-    root_run = (
-        (
-            await db.execute(
-                select(Run)
-                .where(
-                    Run.request_id == dep_request_id,
-                    Run.parent_run_id.is_(None),
-                    Run.status == "completed",
-                )
-                .order_by(Run.finished_at.desc(), Run.created_at.desc())
-                .limit(1)
-            )
-        )
-        .scalars()
-        .first()
-    )
-    if root_run is None:
-        return None
-
-    if isinstance(root_run.result, dict):
-        top_answer = root_run.result.get("answer")
-        if isinstance(top_answer, str) and top_answer.strip():
-            return top_answer.strip()
-
-    # pipeline 与 fan_out 的父 Run 顶层 result 不存 answer，回退查已完成子 Run
-    child_rows = (
-        await db.execute(
-            select(Run, Agent.name)
-            .outerjoin(Agent, Agent.id == Run.assignee_id)
-            .where(
-                Run.parent_run_id == root_run.id,
-                Run.status == "completed",
-            )
-            .order_by(Run.sequence.asc(), Run.created_at.asc(), Run.id.asc())
-        )
-    ).all()
-    if not child_rows:
-        return None
-
-    if root_run.strategy == "pipeline":
-        last_child, _ = child_rows[-1]
-        if isinstance(last_child.result, dict):
-            ans = last_child.result.get("answer")
-            if isinstance(ans, str) and ans.strip():
-                return ans.strip()
-        return None
-
-    parts: list[str] = []
-    for idx, (child_run, agent_name) in enumerate(child_rows, start=1):
-        if not isinstance(child_run.result, dict):
-            continue
-        ans = child_run.result.get("answer")
-        if isinstance(ans, str) and ans.strip():
-            label = str(agent_name or f"成员 #{idx}")
-            parts.append(f"[{label}] {ans.strip()}")
-    return "\n\n".join(parts) if parts else None
-
-
-async def _load_dependency_context_summary(
-    db: AsyncSession, request_id: str
-) -> str | None:
-    """查询当前需求的全部已完成前置依赖需求并汇总其最新产出摘要（032）。"""
-    rows = (
-        (
-            await db.execute(
-                select(Request)
-                .join(
-                    RequestDependency,
-                    RequestDependency.dependency_id == Request.id,
-                )
-                .where(
-                    RequestDependency.request_id == request_id,
-                    Request.status == "completed",
-                )
-                .order_by(
-                    RequestDependency.created_at.asc(),
-                    RequestDependency.id.asc(),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    if not rows:
-        return None
-
-    collected: list[tuple[str, str]] = []
-    for dep_req in rows:
-        answer = await _extract_request_latest_output(db, dep_req.id)
-        if answer:
-            collected.append((dep_req.title, answer))
-    formatted = _format_dependency_context_summary(collected)
-    return formatted or None
-
-
-def _build_upstream_artifacts_section(
-    loaded_upstream: Sequence[LoadedUpstreamArtifact],
-    *,
-    has_sandbox: bool,
-) -> str:
-    """拼装工作流上游阶段产出制品清单与受界文本预览（032）。"""
-    if not loaded_upstream:
-        return ""
-
-    manifest_lines = ["## 上游阶段产出制品"]
-    if has_sandbox:
-        manifest_lines.append(
-            f"以下上游阶段文件已只读挂载至沙箱 `{UPSTREAM_DIR}/` 目录（如需生成新交付物请写入 `/workspace/output/`）："
-        )
-    for item in loaded_upstream:
-        if item.available:
-            loc = (
-                f"，沙箱路径：`{UPSTREAM_DIR}/{item.resolved_name}`"
-                if has_sandbox
-                else ""
-            )
-            manifest_lines.append(
-                f"- `{item.resolved_name}`（来源：{item.source_label}，类型：{item.mime}，大小：{item.size} B，状态：可用{loc}）"
-            )
-        else:
-            reason = f"：{item.error}" if item.error else ""
-            manifest_lines.append(
-                f"- `{item.resolved_name}`（来源：{item.source_label}，类型：{item.mime}，大小：{item.size} B，状态：不可用{reason}）"
-            )
-
-    preview_blocks: list[str] = []
-    remaining_budget = _UPSTREAM_TOTAL_CHAR_CAP
-    for item in loaded_upstream:
-        if not item.available or item.data is None or remaining_budget <= 0:
-            continue
-        cap = min(_UPSTREAM_FILE_CHAR_CAP, remaining_budget)
-        decoded: str | None = None
-        if _is_inline_text_attachment(item.resolved_name, item.mime):
-            if b"\x00" not in item.data[:4096]:
-                decoded = item.data.decode("utf-8", errors="replace")
-        else:
-            decoded = extract_document_preview(
-                item.resolved_name, item.mime, item.data, max_chars=cap + 1
-            )
-        if not decoded:
-            continue
-        truncated = len(decoded) > cap
-        snippet = decoded[:cap]
-        remaining_budget -= len(snippet)
-        trunc_note = ""
-        if truncated:
-            loc_hint = (
-                f"，完整文件位于 {UPSTREAM_DIR}/{item.resolved_name}"
-                if has_sandbox
-                else ""
-            )
-            trunc_note = f"\n（内容较长已截断预览{loc_hint}）"
-        preview_blocks.append(
-            f"### 上游制品预览：`{item.resolved_name}`（来源：{item.source_label}）\n"
-            f"```\n{snippet}\n```{trunc_note}"
-        )
-
-    return "\n\n".join(["\n".join(manifest_lines), *preview_blocks])
-
-
-async def _load_upstream_stage_artifacts(
-    db: AsyncSession, run: Run
-) -> list[LoadedUpstreamArtifact]:
-    """加载 pipeline 前序阶段（sequence < run.sequence）或 map_reduce 并行分支（sequence == 1）产出的制品。"""
-    if not run.parent_run_id:
-        return []
-    if run.strategy == "pipeline" and run.sequence > 1:
-        stage_rows = (
-            await db.execute(
-                select(Run, Agent.name)
-                .outerjoin(Agent, Agent.id == Run.assignee_id)
-                .where(
-                    Run.parent_run_id == run.parent_run_id,
-                    Run.sequence < run.sequence,
-                )
-                .order_by(Run.sequence.asc(), Run.created_at.asc(), Run.id.asc())
-            )
-        ).all()
-        source_by_run: dict[str, str] = {}
-        ordered_run_ids: list[str] = []
-        for stage_run, agent_name in stage_rows:
-            ordered_run_ids.append(stage_run.id)
-            label_agent = f"（{agent_name}）" if agent_name else ""
-            source_by_run[stage_run.id] = f"第 {stage_run.sequence} 阶段{label_agent}"
-    elif run.strategy == "map_reduce" and run.sequence == 2:
-        branch_rows = (
-            await db.execute(
-                select(Run, Agent.name)
-                .outerjoin(Agent, Agent.id == Run.assignee_id)
-                .where(
-                    Run.parent_run_id == run.parent_run_id,
-                    Run.sequence == 1,
-                )
-                .order_by(Run.created_at.asc(), Run.id.asc())
-            )
-        ).all()
-        source_by_run = {}
-        ordered_run_ids = []
-        for idx, (branch_run, agent_name) in enumerate(branch_rows, start=1):
-            ordered_run_ids.append(branch_run.id)
-            label_agent = f"（{agent_name}）" if agent_name else ""
-            source_by_run[branch_run.id] = f"并行分支 #{idx}{label_agent}"
-    elif run.strategy == "graph" and run.sequence > 1:
-        _ctx_text, artifact_sources = await build_graph_upstream_context(db, run)
-        source_by_run = {}
-        ordered_run_ids = []
-        for up_run_id, source_title in artifact_sources:
-            ordered_run_ids.append(up_run_id)
-            source_by_run[up_run_id] = source_title
-    else:
-        return []
-
-    if not ordered_run_ids:
-        return []
-
-    artifacts = (
-        (
-            await db.execute(
-                select(Artifact)
-                .where(Artifact.run_id.in_(ordered_run_ids))
-                .order_by(Artifact.created_at.asc(), Artifact.id.asc())
-            )
-        )
-        .scalars()
-        .all()
-    )
-    if not artifacts:
-        return []
-
-    order_index = {rid: pos for pos, rid in enumerate(ordered_run_ids)}
-    sorted_artifacts = sorted(
-        artifacts,
-        key=lambda art: (order_index.get(art.run_id, 0), art.created_at, art.id),
-    )
-    refs = [
-        UpstreamArtifactRef(
-            artifact_id=art.id,
-            object_key=art.object_key,
-            filename=art.filename,
-            mime_type=art.mime_type,
-            size_bytes=int(art.size_bytes or 0),
-            source_label=source_by_run.get(art.run_id, "上游阶段"),
-        )
-        for art in sorted_artifacts
-    ]
-    return await artifact_service.load_upstream_artifacts_async(refs)
-
-
 def _run_id_for_log(run: Run) -> str:
     return run.id[:8]
 
@@ -1294,77 +699,6 @@ async def _schedule_auto_retry(db, run: Run, exc: BaseException) -> bool:
 
     _enqueue_with_delay(run.id, delay)
     return True
-
-
-def _is_public_published_endpoint_run(run: Run) -> bool:
-    return isinstance(run.result, dict) and bool(
-        run.result.get("published_endpoint_public")
-    )
-
-
-async def _authorize_tool_now(
-    db: AsyncSession,
-    *,
-    name: str,
-    agent: Agent | None,
-    run: Run,
-    external_executors: dict[str, Any],
-) -> bool:
-    """**每一次调用前**复核工具此刻是否还有效（从 `_execute` 内嵌闭包抽出）。
-
-    为什么需要 call-time 复核而不是用调度时那份授权快照：Run 可能跑几分钟，
-    这期间管理员可能禁用某个工具、改 Agent 的授权。快照是「开始时的意思」，
-    不是「现在的意思」。
-
-    两条放行规则：
-
-    - 外部工具直接放行：它自己的 `authorize_call` 会在每次 execute 前复核
-      当前状态（provider 是否 publish、授权是否 active、凭据是否有效），
-      在这里再查一遍是重复劳动。
-    - 其余工具要**同时**满足：在本次 Run 的授权快照里，且当前仍未撤销。
-
-    只查标量列（`Agent.tools` / `Tool.name`）而不是拿 ORM 对象：Worker 用的是
-    长驻会话，改配置的人在别的连接上提交，ORM 身份映射里的旧对象看不见变化。
-    """
-    if _is_public_published_endpoint_run(run) and (
-        name in {CALL_A2A_AGENT_TOOL, SQL_QUERY_TOOL, SEND_NOTIFICATION_TOOL}
-        or name.startswith("openapi_")
-    ):
-        return False
-    if (
-        name == PROJECT_KNOWLEDGE_TOOL_NAME
-        or name == DELEGATE_SPECIALIST_TOOL
-        or name == CALL_A2A_AGENT_TOOL
-        or name == ASK_USER_TOOL
-        or name == SQL_QUERY_TOOL
-        or name == SEND_NOTIFICATION_TOOL
-        or name in RUNTIME_MEMORY_TOOL_NAMES
-        or name in RUNTIME_SKILL_TOOL_NAMES
-        or name in RUNTIME_WORKSPACE_FILE_TOOL_NAMES
-        or name.startswith("openapi_")
-    ):
-        return True
-    if name in external_executors:
-        return True
-    if agent is None or name not in (run.tool_grants_snapshot or []):
-        return False
-    current_grants = (
-        await db.execute(select(Agent.tools).where(Agent.id == agent.id))
-    ).scalar_one_or_none() or []
-    if name not in current_grants:
-        return False
-    tool_enabled = (
-        await db.execute(
-            select(Tool.name).where(
-                Tool.name == name,
-                Tool.enabled.is_(True),
-                Tool.name.in_(CATALOG),
-            )
-        )
-    ).scalar_one_or_none()
-    return tool_enabled is not None and name in filter_grants(
-        current_grants, [tool_enabled]
-    )
 
 
 async def _execute(
