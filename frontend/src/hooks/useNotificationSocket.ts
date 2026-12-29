@@ -17,8 +17,8 @@ import { useEffect, useRef } from 'react'
 import { refreshAccessToken } from '../api/client'
 import { useAuthStore } from '../stores/authStore'
 import { isWsForbiddenClose, isWsUnauthorizedClose, type WsCloseInfo } from './wsAuthClose'
+import { BEARER_PROTOCOL, resolveWsProtocols, shouldUseWsTicket } from './wsTicket'
 
-const BEARER_PROTOCOL = 'aw.bearer'
 const MAX_RETRIES = 5
 const BASE_DELAY_MS = 1000
 /** 心跳：远小于反代 300s 空闲超时 */
@@ -67,9 +67,9 @@ export function useNotificationSocket(onEvent: () => void): void {
       }
     }
 
-    const connect = () => {
-      if (closed || !tokenRef.current) return
-      socket = new WebSocket(wsUrl(), [BEARER_PROTOCOL, tokenRef.current])
+    const openSocket = (protocols: [string, string]) => {
+      if (closed) return
+      socket = new WebSocket(wsUrl(), protocols)
 
       socket.onopen = () => {
         retries = 0
@@ -113,6 +113,18 @@ export function useNotificationSocket(onEvent: () => void): void {
         }
         scheduleRetry()
       }
+    }
+
+    const connect = () => {
+      if (closed || !tokenRef.current) return
+      const currentToken = tokenRef.current
+      if (shouldUseWsTicket()) {
+        void resolveWsProtocols(currentToken, 'notifications').then((protocols) => {
+          openSocket(protocols)
+        })
+        return
+      }
+      openSocket([BEARER_PROTOCOL, currentToken])
     }
 
     connect()

@@ -106,3 +106,14 @@ export async function completeSsoCallback(payload: {
   const { data } = await apiClient.post<AuthResponse>('/auth/sso/callback', payload)
   return data
 }
+
+/** 签发 30 秒一次性 WebSocket 握手 Ticket，避免长效 JWT 出现在 WS 握手头或 URL。 */
+export async function issueWsTicket(
+  scope?: string
+): Promise<{ ticket: string; expires_in: number }> {
+  const { data } = await apiClient.post<{ ticket: string; expires_in: number }>(
+    '/auth/ws-ticket',
+    scope ? { scope } : {}
+  )
+  return data
+}

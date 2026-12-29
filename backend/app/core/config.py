@@ -70,6 +70,9 @@ class Settings(BaseSettings):
     refresh_cookie_name: str = "aw_refresh"
     # cookie 作用域：只在认证端点发送，其他接口不带（减少暴露面）
     refresh_cookie_path: str = "/api/v1/auth"
+    # WebSocket 一次性握手 Ticket TTL（秒）及是否兼容旧版 URL ?token= 降级
+    ws_ticket_ttl_seconds: int = 30
+    ws_allow_query_token: bool = True
 
     # 邀请码
     invite_code: str = "CHANGE-ME-ADMIN-CODE"

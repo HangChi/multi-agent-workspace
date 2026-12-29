@@ -20,6 +20,7 @@
 """
 
 from fastapi import APIRouter, Request, Response
+from pydantic import BaseModel, Field
 
 from app.api.deps import DB, CurrentUser
 from app.api.errors import AppError
@@ -27,6 +28,7 @@ from app.api.middleware import client_ip
 from app.core import login_limiter
 from app.core.audit import write_audit
 from app.core.config import settings
+from app.core.ws_ticket import issue_ws_ticket
 from app.schemas.auth import (
     ChangePasswordRequest,
     LoginRequest,
@@ -323,3 +325,31 @@ async def mfa_disable(payload: MfaDisableIn, user: CurrentUser, db: DB):
             settings.mfa_required_for_admins and user.role == "admin"
         ),
     )
+
+
+class WsTicketIn(BaseModel):
+    scope: str | None = Field(
+        default=None,
+        max_length=128,
+        description="可选订阅作用域，如 run:<id> / request:<id> / notifications",
+    )
+
+
+class WsTicketOut(BaseModel):
+    ticket: str
+    expires_in: int
+
+
+@router.post("/ws-ticket", response_model=WsTicketOut)
+async def create_ws_ticket(
+    user: CurrentUser,
+    payload: WsTicketIn | None = None,
+):
+    """签发 30 秒一次性 WebSocket 握手 Ticket，避免长效 JWT 出现在 WS 握手头或 URL。"""
+    scope = payload.scope if payload is not None else None
+    ticket, expires_in = await issue_ws_ticket(
+        user_id=user.id,
+        token_version=int(user.token_version or 0),
+        scope=scope,
+    )
+    return WsTicketOut(ticket=ticket, expires_in=expires_in)

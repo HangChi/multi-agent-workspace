@@ -21,6 +21,7 @@ import { useEffect, useRef, useState } from 'react'
 import { refreshAccessToken } from '../api/client'
 import { useAuthStore } from '../stores/authStore'
 import { isWsForbiddenClose, isWsUnauthorizedClose, type WsCloseInfo } from './wsAuthClose'
+import { BEARER_PROTOCOL, resolveWsProtocols, shouldUseWsTicket } from './wsTicket'
 
 export interface RunSocketEvent {
   type: string
@@ -33,8 +34,6 @@ const MAX_RETRIES = 5
 const BASE_DELAY_MS = 1000
 /** 心跳间隔：远小于反代 300s 空闲超时 */
 const HEARTBEAT_MS = 25_000
-/** 子协议名：服务端据此识别「第二个元素是 access token」，且只回显这一个名字 */
-const BEARER_PROTOCOL = 'aw.bearer'
 
 /** 终态事件：到达后 Run 已结束，无需保持连接 */
 const TERMINAL_EVENTS = new Set(['run_completed', 'run_failed', 'run_cancelled', 'run_timeout'])
@@ -125,8 +124,19 @@ export function useRunSocket(
       if (closedByUnmount || terminalRef.current) return
       // 重试中的连接尝试要显示「重连中」而不是「连接中」
       setStatus(retriesRef.current > 0 ? 'reconnecting' : 'connecting')
-      // 用 ref 里的最新 token 建连（握手只校验一次，续期不影响已建连接）
-      const ws = new WebSocket(wsUrl(runId), [BEARER_PROTOCOL, tokenRef.current ?? ''])
+      const currentToken = tokenRef.current ?? ''
+      if (shouldUseWsTicket()) {
+        void resolveWsProtocols(currentToken, `run:${runId}`).then((protocols) => {
+          openSocket(protocols)
+        })
+        return
+      }
+      openSocket([BEARER_PROTOCOL, currentToken])
+    }
+
+    const openSocket = (protocols: [string, string]) => {
+      if (closedByUnmount || terminalRef.current) return
+      const ws = new WebSocket(wsUrl(runId), protocols)
       wsRef.current = ws
 
       ws.onopen = () => {

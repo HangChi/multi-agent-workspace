@@ -34,6 +34,7 @@ from app.core.events import (
     subscribe_user_notifications,
 )
 from app.core.security import decode_token
+from app.core.ws_ticket import consume_ws_ticket
 from app.models.request import Request
 from app.models.run import Run
 from app.models.user import User
@@ -47,8 +48,10 @@ router = APIRouter(tags=["ws"])
 _CLOSE_UNAUTHORIZED = (1008, "unauthorized")
 _CLOSE_FORBIDDEN = (1008, "forbidden")
 
-# 子协议名：客户端把凭证作为第二个子协议传入，服务端只回显这一个名字，
-# 因此 token 不会出现在任何 URL/日志里。
+# 子协议名：
+# - `aw.ticket`：首选，携带 30s 一次性 Redis Ticket（防代理/WAF 泄露长效 JWT）
+# - `aw.bearer`：兼容既有客户端携带 JWT Access Token
+_TICKET_SUBPROTOCOL = "aw.ticket"
 _BEARER_SUBPROTOCOL = "aw.bearer"
 
 # 生产环境（uvicorn 单事件循环）直接复用主数据库连池 `main_db_engine`，
@@ -77,7 +80,42 @@ def _credential(websocket: WebSocket) -> tuple[str | None, str | None]:
         parts = [part.strip() for part in raw.split(",")]
         if len(parts) >= 2 and parts[0] == _BEARER_SUBPROTOCOL:
             return parts[1], _BEARER_SUBPROTOCOL
-    return websocket.query_params.get("token"), None
+    if settings.ws_allow_query_token:
+        return websocket.query_params.get("token"), None
+    return None, None
+
+
+def _ticket_credential(websocket: WebSocket) -> tuple[str | None, str | None]:
+    """优先从 `aw.ticket` 子协议或 `?ticket=` 提取一次性 WS Ticket。"""
+    raw = websocket.headers.get("sec-websocket-protocol")
+    if raw:
+        parts = [part.strip() for part in raw.split(",")]
+        if len(parts) >= 2 and parts[0] == _TICKET_SUBPROTOCOL:
+            return parts[1], _TICKET_SUBPROTOCOL
+    q_ticket = websocket.query_params.get("ticket")
+    if q_ticket:
+        return q_ticket.strip(), None
+    return None, None
+
+
+async def _authenticate_ws(
+    websocket: WebSocket, *, expected_scope: str
+) -> tuple[str | None, int | None, str | None]:
+    """统一 WS 鉴权入口：优先一次性 Ticket（aw.ticket / ?ticket=），兼容 aw.bearer 与受控 ?token=。"""
+    ticket, ticket_subproto = _ticket_credential(websocket)
+    if ticket is not None:
+        consumed = await consume_ws_ticket(ticket, expected_scope=expected_scope)
+        if consumed is None:
+            return None, None, ticket_subproto
+        user_id, tv = consumed
+        if not _is_valid_uuid(user_id):
+            return None, None, ticket_subproto
+        return user_id, tv, ticket_subproto
+
+    token, subprotocol = _credential(websocket)
+    user_id = _authorize(token)
+    tv = _extract_token_version(token)
+    return user_id, tv, subprotocol
 
 
 def _authorize(token: str | None) -> str | None:
@@ -281,9 +319,9 @@ async def _serve_ws_stream(
 @router.websocket("/ws/requests/{request_id}")
 async def ws_request_events(websocket: WebSocket, request_id: str) -> None:
     """订阅 request:{request_id} 频道并转发分派类事件（007）。"""
-    token, subprotocol = _credential(websocket)
-    user_id = _authorize(token)
-    tv = _extract_token_version(token)
+    user_id, tv, subprotocol = await _authenticate_ws(
+        websocket, expected_scope=f"request:{request_id}"
+    )
     if user_id is None:
         await websocket.close(*_CLOSE_UNAUTHORIZED)
         return
@@ -312,9 +350,9 @@ async def ws_request_events(websocket: WebSocket, request_id: str) -> None:
 @router.websocket("/ws/runs/{run_id}")
 async def ws_run_events(websocket: WebSocket, run_id: str) -> None:
     """订阅 run:{run_id} 频道并转发事件；ping → pong 保活。"""
-    token, subprotocol = _credential(websocket)
-    user_id = _authorize(token)
-    tv = _extract_token_version(token)
+    user_id, tv, subprotocol = await _authenticate_ws(
+        websocket, expected_scope=f"run:{run_id}"
+    )
     if user_id is None:
         await websocket.close(*_CLOSE_UNAUTHORIZED)
         return
@@ -347,9 +385,9 @@ async def ws_run_events(websocket: WebSocket, run_id: str) -> None:
 @router.websocket("/ws/notifications")
 async def ws_notifications(websocket: WebSocket) -> None:
     """订阅 user:{id}:notifications 频道，实时下发站内通知（015）。"""
-    token, subprotocol = _credential(websocket)
-    user_id = _authorize(token)
-    tv = _extract_token_version(token)
+    user_id, tv, subprotocol = await _authenticate_ws(
+        websocket, expected_scope="notifications"
+    )
     if user_id is None or not await _is_active_user(user_id, token_version=tv):
         await websocket.close(*_CLOSE_UNAUTHORIZED)
         return

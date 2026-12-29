@@ -9,8 +9,8 @@ import { useEffect, useRef } from 'react'
 import { refreshAccessToken } from '../api/client'
 import { useAuthStore } from '../stores/authStore'
 import { isWsForbiddenClose, isWsUnauthorizedClose, type WsCloseInfo } from './wsAuthClose'
+import { BEARER_PROTOCOL, resolveWsProtocols, shouldUseWsTicket } from './wsTicket'
 
-const BEARER_PROTOCOL = 'aw.bearer'
 const MAX_RETRIES = 3
 const BASE_DELAY_MS = 1000
 const HEARTBEAT_MS = 25_000
@@ -66,10 +66,10 @@ export function useRequestSocket(
       }
     }
 
-    const connect = () => {
-      if (closed || !tokenRef.current) return
+    const openSocket = (protocols: [string, string]) => {
+      if (closed) return
       try {
-        socket = new WebSocket(wsUrl(requestId), [BEARER_PROTOCOL, tokenRef.current])
+        socket = new WebSocket(wsUrl(requestId), protocols)
       } catch {
         return
       }
@@ -122,6 +122,18 @@ export function useRequestSocket(
         }
         scheduleRetry()
       }
+    }
+
+    const connect = () => {
+      if (closed || !tokenRef.current) return
+      const currentToken = tokenRef.current
+      if (shouldUseWsTicket()) {
+        void resolveWsProtocols(currentToken, `request:${requestId}`).then((protocols) => {
+          openSocket(protocols)
+        })
+        return
+      }
+      openSocket([BEARER_PROTOCOL, currentToken])
     }
 
     connect()
