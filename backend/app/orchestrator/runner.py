@@ -22,6 +22,7 @@ from typing import Any
 
 from app.core import guardrails
 from app.core.config import settings
+from app.executors.ask_user_tool import ASK_USER_TOOL, build_pending_question
 from app.executors.base import DeniedToolResult
 from app.executors.catalog import CATALOG
 from app.executors.external_tool import ExternalToolExecutionError
@@ -1056,6 +1057,7 @@ class ReActRunner:
                         "pending_approval",
                         "_pending_approval_call",
                         "_approved_pending_call",
+                        "pending_question",
                         "resume_messages",
                         "_last_resume_kind",
                     }
@@ -1447,6 +1449,63 @@ class ReActRunner:
                 # 改成写 `self._tool_schemas`，由循环每轮重新读取。
                 self._tool_schemas = [item.schema() for item in self.executors.values()]
                 executor = None
+            if executor is not None and tc.name == ASK_USER_TOOL:
+                # 一等公民结构化提问工具：保存上下文检查点与结构化问题，挂起等待用户 reply 恢复
+                pending_q = build_pending_question(tc.arguments, step_seq=seq)
+                checkpoint_msgs = list(messages)
+                if assistant_tool_calls:
+                    checkpoint_msgs.append(
+                        {
+                            "role": "assistant",
+                            "content": resp.content or "",
+                            "tool_calls": list(assistant_tool_calls),
+                        }
+                    )
+                    checkpoint_msgs.extend(tool_messages)
+                opt_hint = (
+                    f"（候选项：{' / '.join(pending_q['options'])}）"
+                    if pending_q["options"]
+                    else ""
+                )
+                question_note = f"[向用户提问]{pending_q['question']}{opt_hint}"
+                if resp.content and not assistant_tool_calls:
+                    question_note = f"{resp.content}\n{question_note}"
+                checkpoint_msgs.append({"role": "assistant", "content": question_note})
+                existing_result = (
+                    dict(run.result) if isinstance(run.result, dict) else {}
+                )
+                run.result = {
+                    **existing_result,
+                    "pending_question": pending_q,
+                    "resume_messages": _snapshot_resume_messages(
+                        checkpoint_msgs,
+                        self.max_context_chars,
+                        base_index=resume_base_index,
+                    ),
+                }
+                await publish_event(
+                    {
+                        "type": "step_update",
+                        "step": {
+                            "id": f"pending-tool-{seq}",
+                            "seq": seq,
+                            "kind": "tool",
+                            "status": "waiting_input",
+                            "tool_name": tc.name,
+                            "duration_ms": 0,
+                            "cost_cents": 0,
+                            "created_at": tool_created_at,
+                        },
+                    }
+                )
+                await settle(
+                    RunStatus.NEEDS_INPUT,
+                    event_type="needs_input",
+                    message=pending_q["question"],
+                    pending_question=pending_q,
+                )
+                raise NeedsInput(pending_q["question"])
+
             if (
                 executor is not None
                 and tc.name in self.approval_required
