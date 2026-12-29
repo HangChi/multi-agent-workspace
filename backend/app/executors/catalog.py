@@ -39,6 +39,7 @@ class ToolSpec:
     kind: ToolKind
     param_schema: dict[str, Any]
     timeout_seconds: int
+    read_only: bool = False
 
 
 def _openai_schema(spec: ToolSpec) -> dict[str, Any]:
@@ -71,6 +72,7 @@ CATALOG: dict[str, ToolSpec] = {
             "required": ["query"],
         },
         timeout_seconds=30,
+        read_only=True,
     ),
     "read_url": ToolSpec(
         name="read_url",
@@ -91,6 +93,7 @@ CATALOG: dict[str, ToolSpec] = {
             "required": ["url"],
         },
         timeout_seconds=30,
+        read_only=True,
     ),
     "calculate": ToolSpec(
         name="calculate",
@@ -112,6 +115,7 @@ CATALOG: dict[str, ToolSpec] = {
             "required": ["expression"],
         },
         timeout_seconds=10,
+        read_only=True,
     ),
     "run_python": ToolSpec(
         name="run_python",

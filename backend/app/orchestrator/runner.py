@@ -1276,21 +1276,37 @@ class ReActRunner:
         assistant_tool_calls: list[dict[str, Any]] = []
         tool_messages: list[dict[str, Any]] = []
 
-        # P1：当单轮返回多个独立只读工具调用且无需审批时，并发预执行以压降多路 IO 延迟，
-        # 下方仍按严格确定顺序落库与拼装 tool_messages。
-        readonly_names = {
-            "web_search",
-            "read_url",
-            "calculate",
-            "search_project_knowledge",
-        }
+        # P2：基于工具元数据声明式并行执行（替代硬编码 4 个工具名），覆盖只读内置/检索/记忆/
+        # 技能读取及支持隔离会话的并发专家委派，显著压降多路 IO 与多专家协作延迟。
+        _BUILTIN_PARALLEL_SAFE = frozenset(
+            {
+                "web_search",
+                "read_url",
+                "calculate",
+                "search_project_knowledge",
+                "memory_search",
+                "blackboard_read",
+                "load_skill",
+                "read_skill_resource",
+            }
+        )
+
+        def _is_parallel_safe(name: str, ex: Any) -> bool:
+            if getattr(ex, "parallel_safe", False) or getattr(ex, "read_only", False):
+                return True
+            spec = CATALOG.get(name)
+            if spec is not None and getattr(spec, "read_only", False):
+                return True
+            return name in _BUILTIN_PARALLEL_SAFE
+
         precomputed: dict[int, tuple[Any, int]] = {}
         if len(resp.tool_calls) > 1:
             batch_indices: list[int] = []
             for idx, candidate in enumerate(resp.tool_calls):
+                cand_ex = self.executors.get(candidate.name)
                 if (
-                    candidate.name in readonly_names
-                    and candidate.name in self.executors
+                    cand_ex is not None
+                    and _is_parallel_safe(candidate.name, cand_ex)
                     and not (
                         candidate.name in self.approval_required
                         and candidate.name not in self.approved_tools
@@ -1304,15 +1320,30 @@ class ReActRunner:
                     )
                     is None
                 ):
+                    # 若启用了参数 Schema 校验且参数明显非法，交由下方中间件回喂自愈而非并发执行
+                    if self.middleware_chain.enabled:
+                        from app.orchestrator.middleware import (
+                            validate_tool_arguments,
+                        )
+
+                        fn_schema = (
+                            cand_ex.schema().get("function", {}).get("parameters")
+                            if callable(getattr(cand_ex, "schema", None))
+                            and isinstance(cand_ex.schema(), dict)
+                            else None
+                        )
+                        if validate_tool_arguments(candidate.arguments, fn_schema):
+                            continue
                     batch_indices.append(idx)
             if len(batch_indices) > 1:
 
-                async def _run_readonly(idx: int) -> tuple[int, Any, int]:
+                async def _run_parallel_tool(idx: int) -> tuple[int, Any, int]:
                     call = resp.tool_calls[idx]
                     ex = self.executors[call.name]
                     spec = CATALOG.get(call.name)
                     per_timeout = (
-                        float(spec.timeout_seconds) if spec is not None else 30.0
+                        float(getattr(ex, "timeout_seconds", 0) or 0)
+                        or (float(spec.timeout_seconds) if spec is not None else 60.0)
                     )
                     t0 = time.monotonic()
                     try:
@@ -1329,7 +1360,7 @@ class ReActRunner:
                     return idx, out, int((time.monotonic() - t0) * 1000)
 
                 gathered = await asyncio.gather(
-                    *(_run_readonly(i) for i in batch_indices)
+                    *(_run_parallel_tool(i) for i in batch_indices)
                 )
                 for idx, out, dur_ms in gathered:
                     precomputed[idx] = (out, dur_ms)

@@ -84,6 +84,7 @@ from app.orchestrator.graph_engine import (
 )
 from app.orchestrator.middleware import (
     DoomLoopMiddleware,
+    ToolSchemaValidationMiddleware,
     VerificationGateMiddleware,
 )
 from app.orchestrator.retry_policy import (
@@ -331,6 +332,7 @@ def _build_runner(
             on_sandbox_result=on_sandbox_result,
             on_external_started=on_external_started,
             middlewares=[
+                ToolSchemaValidationMiddleware(),
                 DoomLoopMiddleware(),
                 VerificationGateMiddleware(),
             ],

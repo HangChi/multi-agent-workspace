@@ -312,3 +312,90 @@ class VerificationGateMiddleware(HarnessMiddleware):
                 "请先修复问题并重新运行验证；若确认无法修复，请在最终答复中明确说明失败原因与已尝试的排查步骤。"
             )
         return None
+
+
+_JSON_SCHEMA_TYPES: dict[str, type | tuple[type, ...]] = {
+    "string": str,
+    "integer": int,
+    "number": (int, float),
+    "boolean": bool,
+    "array": list,
+    "object": dict,
+}
+
+
+def validate_tool_arguments(
+    arguments: Any, param_schema: dict[str, Any] | None
+) -> list[str]:
+    """按工具 JSON Schema 预校验 LLM 产出的参数，返回人类与模型均可读的纠错列表。"""
+    if not isinstance(param_schema, dict):
+        return []
+    if not isinstance(arguments, dict):
+        return ["参数必须为 JSON 对象（object）"]
+
+    errors: list[str] = []
+    required = param_schema.get("required")
+    if isinstance(required, list):
+        for req_key in required:
+            if req_key not in arguments or arguments[req_key] is None:
+                errors.append(f"缺少必填参数 `{req_key}`")
+
+    props = param_schema.get("properties")
+    if isinstance(props, dict):
+        for key, val in arguments.items():
+            if val is None or key not in props or not isinstance(props[key], dict):
+                continue
+            prop_spec = props[key]
+            expected_type = prop_spec.get("type")
+            if isinstance(expected_type, str) and expected_type in _JSON_SCHEMA_TYPES:
+                py_type = _JSON_SCHEMA_TYPES[expected_type]
+                if expected_type == "integer" and isinstance(val, bool):
+                    errors.append(f"参数 `{key}` 期望 integer，收到 boolean")
+                elif expected_type == "number" and isinstance(val, bool):
+                    errors.append(f"参数 `{key}` 期望 number，收到 boolean")
+                elif not isinstance(val, py_type):
+                    errors.append(
+                        f"参数 `{key}` 类型不匹配：期望 {expected_type}，收到 {type(val).__name__}"
+                    )
+            enum_vals = prop_spec.get("enum")
+            if isinstance(enum_vals, list) and enum_vals and val not in enum_vals:
+                errors.append(
+                    f"参数 `{key}` 的值 {val!r} 不在允许枚举 {enum_vals} 中"
+                )
+    return errors
+
+
+class ToolSchemaValidationMiddleware(HarnessMiddleware):
+    """工具参数 JSON Schema 预校验中间件：拦截缺参/类型错并回喂结构化自愈提示。"""
+
+    name = "tool_schema_validation"
+
+    async def before_tool(
+        self,
+        ctx: HarnessContext,
+        tool_name: str,
+        arguments: dict[str, Any],
+    ) -> ToolInterceptResult | None:
+        executor = ctx.executors.get(tool_name)
+        if executor is None or not callable(getattr(executor, "schema", None)):
+            return None
+        try:
+            raw_schema = executor.schema()
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(raw_schema, dict):
+            return None
+        fn = raw_schema.get("function")
+        param_schema = fn.get("parameters") if isinstance(fn, dict) else None
+        errors = validate_tool_arguments(arguments, param_schema)
+        if not errors:
+            return None
+        return ToolInterceptResult(
+            short_circuit=True,
+            output={
+                "error": f"工具 `{tool_name}` 参数校验失败：" + "；".join(errors),
+                "schema_errors": errors,
+                "hint": "请对照工具参数定义修正参数类型与必填项后重试。",
+            },
+            log_warning=f"tool_schema_invalid tool={tool_name} errors={len(errors)}",
+        )

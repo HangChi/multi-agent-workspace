@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -117,9 +118,11 @@ def build_supervisor_system_appendix(
 
 
 class DelegateSpecialistExecutor:
-    """将专家 Agent 封装为标准工具供 Supervisor ReAct 循环动态调用。"""
+    """将专家 Agent 封装为标准工具供 Supervisor ReAct 循环动态调用（支持多专家并发委派）。"""
 
     name: str = DELEGATE_SPECIALIST_TOOL
+    parallel_safe: bool = True
+    timeout_seconds: int = 300
 
     def __init__(
         self,
@@ -149,6 +152,8 @@ class DelegateSpecialistExecutor:
         self._fast_abort_check = fast_abort_check
         self._max_delegations = max_delegations
         self._delegation_count = 0
+        # 保护共享 AsyncSession 的并发读写：LLM/工具执行在锁外并发推进，DB 提交在锁内串行化
+        self._db_lock = asyncio.Lock()
 
     def schema(self) -> dict[str, Any]:
         names = list(self._specialists.keys())
@@ -202,72 +207,78 @@ class DelegateSpecialistExecutor:
                 "error": f"已达单次运行最大委派次数上限（{self._max_delegations} 次），请基于已有结果汇总交付",
             }
 
-        # 组级总成本上限检查 + 租户月配额检查
-        max_group_cost = getattr(self._group, "max_total_cost_cents", None)
-        if max_group_cost is not None:
-            current_micros = int(getattr(self._parent_run, "cost_micros", 0) or 0)
-            if current_micros >= int(max_group_cost) * 1_000_000:
+        # 组级总成本上限检查 + 租户月配额检查 + 子 Run 预创建（在 _db_lock 内原子串行）
+        async with self._db_lock:
+            if self._delegation_count >= self._max_delegations:
                 return {
                     "ok": False,
-                    "error": f"已达工作流组总成本上限（{max_group_cost} 分），无法继续委派子专家",
+                    "error": f"已达单次运行最大委派次数上限（{self._max_delegations} 次），请基于已有结果汇总交付",
                 }
-        try:
-            await assert_user_quota(self._db, self._parent_run.owner_id)
-            await assert_scoped_budgets(
-                self._db,
-                self._parent_run.owner_id,
-                getattr(self._request, "project_id", None),
-            )
-        except QuotaExceeded as exc:
-            return {"ok": False, "error": exc.message or "配额已用尽，无法委派"}
+            max_group_cost = getattr(self._group, "max_total_cost_cents", None)
+            if max_group_cost is not None:
+                current_micros = int(getattr(self._parent_run, "cost_micros", 0) or 0)
+                if current_micros >= int(max_group_cost) * 1_000_000:
+                    return {
+                        "ok": False,
+                        "error": f"已达工作流组总成本上限（{max_group_cost} 分），无法继续委派子专家",
+                    }
+            try:
+                await assert_user_quota(self._db, self._parent_run.owner_id)
+                await assert_scoped_budgets(
+                    self._db,
+                    self._parent_run.owner_id,
+                    getattr(self._request, "project_id", None),
+                )
+            except QuotaExceeded as exc:
+                return {"ok": False, "error": exc.message or "配额已用尽，无法委派"}
 
-        self._delegation_count += 1
-        agent = spec.agent
-        enabled_tools = [s.name for s in await enabled_tool_specs(self._db)]
-        grants = list(reconcile_agent_grants(agent, enabled_tools))
+            self._delegation_count += 1
+            agent = spec.agent
+            enabled_tools = [s.name for s in await enabled_tool_specs(self._db)]
+            grants = list(reconcile_agent_grants(agent, enabled_tools))
 
-        next_seq = (
-            int(
-                (
-                    await self._db.execute(
-                        select(func.coalesce(func.max(Run.sequence), 0)).where(
-                            Run.parent_run_id == self._parent_run.id
+            next_seq = (
+                int(
+                    (
+                        await self._db.execute(
+                            select(func.coalesce(func.max(Run.sequence), 0)).where(
+                                Run.parent_run_id == self._parent_run.id
+                            )
                         )
-                    )
-                ).scalar_one()
-                or 0
+                    ).scalar_one()
+                    or 0
+                )
+                + 1
             )
-            + 1
-        )
 
-        child = Run(
-            request_id=self._parent_run.request_id,
-            parent_run_id=self._parent_run.id,
-            owner_id=self._parent_run.owner_id,
-            assignee_type="agent",
-            assignee_id=agent.id,
-            strategy="supervisor",
-            sequence=next_seq,
-            status="queued",
-            model=agent.model,
-            tool_grants_snapshot=grants,
-        )
-        self._db.add(child)
-        await self._db.flush()
-        await ensure_external_snapshots(
-            self._db,
-            run_id=child.id,
-            owner_id=child.owner_id,
-            agent_id=agent.id,
-        )
-        await self._db.commit()
+            child = Run(
+                request_id=self._parent_run.request_id,
+                parent_run_id=self._parent_run.id,
+                owner_id=self._parent_run.owner_id,
+                assignee_type="agent",
+                assignee_id=agent.id,
+                strategy="supervisor",
+                sequence=next_seq,
+                status="queued",
+                model=agent.model,
+                tool_grants_snapshot=grants,
+            )
+            self._db.add(child)
+            await self._db.flush()
+            await ensure_external_snapshots(
+                self._db,
+                run_id=child.id,
+                owner_id=child.owner_id,
+                agent_id=agent.id,
+            )
+            await self._db.commit()
 
-        ext_executors = await build_external_executors(
-            self._db,
-            run_id=child.id,
-            owner_id=child.owner_id,
-            abort_check=self._should_abort,
-        )
+            ext_executors = await build_external_executors(
+                self._db,
+                run_id=child.id,
+                owner_id=child.owner_id,
+                abort_check=self._should_abort,
+            )
         merged_extra = {**self._shared_extra_executors, **ext_executors}
         # 确保专家不持有 delegate_to_specialist，硬约束最大委派深度 ≤ 2
         merged_extra.pop(DELEGATE_SPECIALIST_TOOL, None)
@@ -284,27 +295,29 @@ class DelegateSpecialistExecutor:
         )
 
         async def _save_child_step(step: dict[str, Any]) -> None:
-            row = Step(
-                run_id=child.id,
-                seq=int(step["seq"]),
-                kind=step["kind"],
-                status=step["status"],
-                input=step.get("input"),
-                output=step.get("output"),
-                tool_name=step.get("tool_name"),
-                cost_cents=int(step.get("cost_cents") or 0),
-                duration_ms=int(step.get("duration_ms") or 0),
-            )
-            self._db.add(row)
-            if int(step["seq"]) > (child.current_step or 0):
-                child.current_step = int(step["seq"])
-            await self._db.commit()
+            async with self._db_lock:
+                row = Step(
+                    run_id=child.id,
+                    seq=int(step["seq"]),
+                    kind=step["kind"],
+                    status=step["status"],
+                    input=step.get("input"),
+                    output=step.get("output"),
+                    tool_name=step.get("tool_name"),
+                    cost_cents=int(step.get("cost_cents") or 0),
+                    duration_ms=int(step.get("duration_ms") or 0),
+                )
+                self._db.add(row)
+                if int(step["seq"]) > (child.current_step or 0):
+                    child.current_step = int(step["seq"])
+                await self._db.commit()
 
         async def _pub_child_event(event: dict[str, Any]) -> None:
             run_events._publish(child.id, event)
 
         async def _commit_cb(_val: Any) -> None:
-            await self._db.commit()
+            async with self._db_lock:
+                await self._db.commit()
 
         prompt_parts = [f"## 主控委派子任务\n{task_text}"]
         if context_notes:
@@ -326,33 +339,37 @@ class DelegateSpecialistExecutor:
                 should_abort=self._should_abort,
                 fast_abort_check=self._fast_abort_check,
             )
-            await self._db.commit()
+            async with self._db_lock:
+                await self._db.commit()
         except (
             MaxStepsExceeded,
             ExecutionTimeout,
             CostLimitExceeded,
             NeedsInput,
         ) as exc:
-            await self._db.commit()
+            async with self._db_lock:
+                await self._db.commit()
             final_status = child.status
             child.error = child.error or str(exc)
         except Exception as exc:  # noqa: BLE001
             if child.status not in {"completed", "failed", "cancelled", "timeout"}:
                 transition(child, RunStatus.FAILED)
             child.error = str(exc)[:500]
-            await self._db.commit()
+            async with self._db_lock:
+                await self._db.commit()
             final_status = "failed"
 
         # 实时将子专家成本聚合到父 Run，确保组级总预算与看板成本口径一致
         child_micros = int(getattr(child, "cost_micros", 0) or 0)
         if child_micros > 0:
-            self._parent_run.cost_micros = (
-                int(getattr(self._parent_run, "cost_micros", 0) or 0) + child_micros
-            )
-            self._parent_run.cost_cents = round(
-                self._parent_run.cost_micros / 1_000_000
-            )
-            await self._db.commit()
+            async with self._db_lock:
+                self._parent_run.cost_micros = (
+                    int(getattr(self._parent_run, "cost_micros", 0) or 0) + child_micros
+                )
+                self._parent_run.cost_cents = round(
+                    self._parent_run.cost_micros / 1_000_000
+                )
+                await self._db.commit()
             run_events.cost_update(
                 self._parent_run.id,
                 self._parent_run.cost_cents,
