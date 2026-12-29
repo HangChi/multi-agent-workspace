@@ -118,6 +118,9 @@ class RetentionRunOut(BaseModel):
     pruned_steps: int
     pruned_artifacts: int
     pruned_audit_logs: int
+    pruned_webhook_logs: int = 0
+    pruned_notification_deliveries: int = 0
+    pruned_external_invocations: int = 0
     executed_at: datetime
 
 

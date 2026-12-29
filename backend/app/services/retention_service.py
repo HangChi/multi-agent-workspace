@@ -21,7 +21,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.audit import write_audit
 from app.models.artifact import Artifact
 from app.models.audit_log import AuditLog
+from app.models.external_invocation import ExternalToolInvocation
 from app.models.governance import DataRetentionPolicy
+from app.models.notification_channel import NotificationDelivery
+from app.models.open_ecosystem import InboundWebhookLog
 from app.models.run import Run
 from app.models.step import Step
 from app.models.user import User
@@ -171,9 +174,41 @@ async def run_retention_cleanup(
         ).scalar_one()
     )
 
+    # 4. 超期高频日志表（Webhook 入站日志、通知投递历史按 step 留存期；外部工具调用审计按 audit 留存期）
+    expired_webhook_logs_count = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(InboundWebhookLog)
+                .where(InboundWebhookLog.created_at < step_cutoff)
+            )
+        ).scalar_one()
+    )
+    expired_deliveries_count = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(NotificationDelivery)
+                .where(NotificationDelivery.created_at < step_cutoff)
+            )
+        ).scalar_one()
+    )
+    expired_ext_invocations_count = int(
+        (
+            await db.execute(
+                select(func.count())
+                .select_from(ExternalToolInvocation)
+                .where(ExternalToolInvocation.created_at < audit_cutoff)
+            )
+        ).scalar_one()
+    )
+
     pruned_steps = len(to_prune_steps)
     pruned_artifacts = expired_artifacts_count
     pruned_audits = expired_audit_count
+    pruned_webhook_logs = expired_webhook_logs_count
+    pruned_deliveries = expired_deliveries_count
+    pruned_ext_invocations = expired_ext_invocations_count
 
     if not dry_run:
         archived_iso = now_dt.isoformat()
@@ -209,11 +244,32 @@ async def run_retention_cleanup(
             )
         if expired_audit_count > 0:
             await db.execute(delete(AuditLog).where(AuditLog.created_at < audit_cutoff))
+        if expired_webhook_logs_count > 0:
+            await db.execute(
+                delete(InboundWebhookLog).where(
+                    InboundWebhookLog.created_at < step_cutoff
+                )
+            )
+        if expired_deliveries_count > 0:
+            await db.execute(
+                delete(NotificationDelivery).where(
+                    NotificationDelivery.created_at < step_cutoff
+                )
+            )
+        if expired_ext_invocations_count > 0:
+            await db.execute(
+                delete(ExternalToolInvocation).where(
+                    ExternalToolInvocation.created_at < audit_cutoff
+                )
+            )
 
         summary = {
             "pruned_steps": pruned_steps,
             "pruned_artifacts": pruned_artifacts,
             "pruned_audit_logs": pruned_audits,
+            "pruned_webhook_logs": pruned_webhook_logs,
+            "pruned_notification_deliveries": pruned_deliveries,
+            "pruned_external_invocations": pruned_ext_invocations,
             "executed_at": archived_iso,
         }
         policy.last_run_at = now_dt
@@ -236,6 +292,9 @@ async def run_retention_cleanup(
         pruned_steps=pruned_steps,
         pruned_artifacts=pruned_artifacts,
         pruned_audit_logs=pruned_audits,
+        pruned_webhook_logs=pruned_webhook_logs,
+        pruned_notification_deliveries=pruned_deliveries,
+        pruned_external_invocations=pruned_ext_invocations,
         executed_at=now_dt,
     )
 
