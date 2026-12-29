@@ -1,0 +1,23 @@
+{{- if .Values.worker.keda.enabled }}
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ include "agent-workbench.fullname" . }}-worker-queue
+  labels:
+    {{- include "agent-workbench.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  scaleTargetRef:
+    name: {{ include "agent-workbench.fullname" . }}-worker
+  pollingInterval: {{ .Values.worker.keda.pollingInterval | default 15 }}
+  cooldownPeriod: {{ .Values.worker.keda.cooldownPeriod | default 120 }}
+  minReplicaCount: {{ .Values.worker.keda.minReplicaCount | default 2 }}
+  maxReplicaCount: {{ .Values.worker.keda.maxReplicaCount | default 24 }}
+  triggers:
+    - type: redis
+      metadata:
+        address: {{ .Values.worker.keda.redisAddress | quote }}
+        databaseIndex: {{ .Values.worker.keda.redisDatabaseIndex | default 1 | quote }}
+        listName: {{ .Values.worker.keda.queueName | default "celery" | quote }}
+        listLength: {{ .Values.worker.keda.queueLengthThreshold | default 4 | quote }}
+{{- end }}

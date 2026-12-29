@@ -224,3 +224,33 @@ async def test_stats_overview_uses_shared_redis_cache(
         res = await stats_service.overview(_FailDB(), "user-s1", cache=True)  # type: ignore[arg-type]
     assert res["running"] == 3
     assert res["cost_today_cents"] == 42
+
+
+def test_celery_routes_separate_system_tasks_from_execute_run() -> None:
+    from pathlib import Path
+
+    import yaml
+
+    from app.tasks.celery_app import celery_app
+
+    assert celery_app.conf.result_expires == 3600
+    routes = celery_app.conf.task_routes
+    assert routes["app.tasks.execute_run.*"]["queue"] == "celery"
+    for pattern in (
+        "app.tasks.maintenance.*",
+        "app.tasks.schedule.*",
+        "app.tasks.deliver_notification.*",
+        "app.tasks.batch_runner.*",
+        "app.tasks.auto_start_request.*",
+        "app.tasks.index_knowledge.*",
+    ):
+        assert routes[pattern]["queue"] == "system"
+
+    repo_root = Path(__file__).resolve().parents[3]
+    helm_dir = repo_root / "deploy" / "helm" / "agent-workbench"
+    values = yaml.safe_load((helm_dir / "values.yaml").read_text(encoding="utf-8"))
+    assert values["worker"]["queues"] == "celery"
+    assert values["workerSystem"]["enabled"] is True
+    assert values["workerSystem"]["queues"] == "system"
+    assert "keda" in values["worker"]
+    assert (helm_dir / "templates" / "keda-scaledobject.yaml").exists()

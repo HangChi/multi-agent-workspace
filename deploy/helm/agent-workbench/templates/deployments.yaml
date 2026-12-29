@@ -93,6 +93,8 @@ spec:
             - -A
             - app.tasks.celery_app:celery_app
             - worker
+            - -Q
+            - {{ .Values.worker.queues | default "celery" | quote }}
             - --concurrency={{ .Values.worker.concurrency }}
           env:
             - name: DB_POOL
@@ -108,6 +110,58 @@ spec:
                 name: {{ .Values.existingSecretName }}
           resources:
             {{- toYaml .Values.worker.resources | nindent 12 }}
+{{- if .Values.workerSystem.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agent-workbench.fullname" . }}-worker-system
+  labels:
+    {{- include "agent-workbench.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker-system
+spec:
+  replicas: {{ .Values.workerSystem.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: worker-system
+  template:
+    metadata:
+      labels:
+        {{- include "agent-workbench.labels" . | nindent 8 }}
+        app.kubernetes.io/component: worker-system
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: worker-system
+          image: "{{ .Values.worker.image.repository }}:{{ .Values.worker.image.tag }}"
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          command:
+            - celery
+            - -A
+            - app.tasks.celery_app:celery_app
+            - worker
+            - -Q
+            - {{ .Values.workerSystem.queues | default "system" | quote }}
+            - --concurrency={{ .Values.workerSystem.concurrency }}
+          env:
+            - name: DB_POOL
+              value: "null"
+          envFrom:
+            - configMapRef:
+                name: {{ include "agent-workbench.fullname" . }}-config
+            - secretRef:
+                name: {{ .Values.existingSecretName }}
+          resources:
+            {{- toYaml .Values.workerSystem.resources | nindent 12 }}
+{{- end }}
 {{- if .Values.beat.enabled }}
 ---
 apiVersion: apps/v1

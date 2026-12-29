@@ -49,6 +49,10 @@ services:
         mkdir -p /wal-archive
         chown postgres:postgres /wal-archive
         exec docker-entrypoint.sh postgres \
+          -c max_connections=${POSTGRES_MAX_CONNECTIONS:-200} \
+          -c shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB} \
+          -c effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-768MB} \
+          -c work_mem=${POSTGRES_WORK_MEM:-4MB} \
           -c wal_level=replica \
           -c archive_mode=on \
           -c "archive_command=test ! -f /wal-archive/%f && cp %p /wal-archive/%f" \
@@ -74,6 +78,15 @@ services:
     image: redis:7-alpine
     container_name: ${AW_CONTAINER_PREFIX:-aw}-redis
     restart: unless-stopped
+    # volatile-lru：仅在内存接近上限时淘汰带 TTL 的缓存/指标键，绝不误删无 TTL 的 Celery 队列消息
+    command:
+      - redis-server
+      - --appendonly
+      - 'yes'
+      - --maxmemory
+      - '${REDIS_MAXMEMORY:-200mb}'
+      - --maxmemory-policy
+      - volatile-lru
     ports:
       - '127.0.0.1:${AW_REDIS_PORT:-6379}:6379'
     volumes:
@@ -284,8 +297,8 @@ services:
     image: ${AW_API_IMAGE:-aw-api}
     container_name: ${AW_CONTAINER_PREFIX:-aw}-worker
     restart: unless-stopped
-    # 并发度可配：每个任务会调 LLM + 工具，过高会同时打满 API 限流与内存
-    command: celery -A app.tasks.celery_app:celery_app worker --loglevel=${LOG_LEVEL:-info} --concurrency=${WORKER_CONCURRENCY:-2}
+    # 并发度可配：专注消费长耗时 execute_run 队列（celery），与轻量 system 队列彻底隔离
+    command: celery -A app.tasks.celery_app:celery_app worker -Q ${CELERY_QUEUE_NAME:-celery} --loglevel=${LOG_LEVEL:-info} --concurrency=${WORKER_CONCURRENCY:-4}
     # Celery worker 用 asyncio.run 每次新建事件循环：DB 连接池会跨 loop 复用报错，
     # 因此强制 NullPool（每个连接独立，天然适配任意 loop）。
     environment:
@@ -338,6 +351,36 @@ services:
         condition: service_healthy
       docker-proxy:
         condition: service_started
+    healthcheck:
+      test: ['CMD-SHELL', 'celery -A app.tasks.celery_app:celery_app inspect ping 2>&1 | grep -q "pong"']
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 30s
+
+  # 轻量系统队列 Worker：专责消费定时调度、僵尸回收、API Key 计数刷库、通知投递与批量巡检，
+  # 避免高并发长耗时 Agent Run 占满主 Worker 槽位导致控制面任务饿死。
+  worker-system:
+    image: ${AW_API_IMAGE:-aw-api}
+    container_name: ${AW_CONTAINER_PREFIX:-aw}-worker-system
+    restart: unless-stopped
+    command: celery -A app.tasks.celery_app:celery_app worker -Q ${CELERY_SYSTEM_QUEUE_NAME:-system} --loglevel=${LOG_LEVEL:-info} --concurrency=${SYSTEM_WORKER_CONCURRENCY:-2}
+    environment:
+      <<: *app_env
+      DB_POOL: 'null'
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512m
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     healthcheck:
       test: ['CMD-SHELL', 'celery -A app.tasks.celery_app:celery_app inspect ping 2>&1 | grep -q "pong"']
       interval: 30s

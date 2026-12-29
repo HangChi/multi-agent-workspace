@@ -25,3 +25,5 @@ data:
   GUARDRAILS_BLOCK_DANGEROUS_TOOLS: {{ .Values.config.guardrailsBlockDangerousTools | quote }}
   GUARDRAILS_SCAN_OUTPUT: {{ .Values.config.guardrailsScanOutput | quote }}
   PGVECTOR_ENABLED: {{ .Values.config.pgvectorEnabled | quote }}
+  DB_POOL_SIZE: {{ .Values.config.dbPoolSize | default "8" | quote }}
+  DB_MAX_OVERFLOW: {{ .Values.config.dbMaxOverflow | default "12" | quote }}

@@ -21,12 +21,33 @@ celery_app.conf.update(
     task_serializer="json",
     result_serializer="json",
     accept_content=["json"],
+    # 防止 Celery result backend 在 Redis db 2 无限堆积撑爆内存
+    result_expires=3600,
     task_track_started=True,
     task_acks_late=True,
     # Worker 被杀时把任务退回队列（配合 acks_late；execute_run 有 Redis 锁防重复执行）
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,
     broker_connection_retry_on_startup=True,
+    # 队列隔离：重型长耗时 execute_run 走默认队列，轻量定时/维护/通知/批量巡检走 system 队列，
+    # 彻底消除高并发 Run 填满槽位时饿死 Beat 调度与僵尸回收的队头阻塞。
+    task_default_queue=settings.celery_queue_name,
+    task_routes={
+        "app.tasks.execute_run.*": {"queue": settings.celery_queue_name},
+        "app.tasks.maintenance.*": {"queue": settings.celery_system_queue_name},
+        "app.tasks.schedule.*": {"queue": settings.celery_system_queue_name},
+        "app.tasks.deliver_notification.*": {
+            "queue": settings.celery_system_queue_name
+        },
+        "app.tasks.batch_runner.*": {"queue": settings.celery_system_queue_name},
+        "app.tasks.auto_start_request.*": {
+            "queue": settings.celery_system_queue_name
+        },
+        "app.tasks.index_knowledge.*": {"queue": settings.celery_system_queue_name},
+        "app.tasks.validate_external_server.*": {
+            "queue": settings.celery_system_queue_name
+        },
+    },
     # 任务硬上限：Agent 的 max_run_seconds 默认 1800，这里留一倍余量。
     # 没有它时，任何卡死的任务（如 LLM 挂起）会永久占住一个 Worker 槽位。
     # 软上限先抛 SoftTimeLimitExceeded 给任务一次收尾机会，硬上限强杀；

@@ -124,7 +124,7 @@ services:
       retries: 30
   worker: &worker
     image: aw-worker:latest
-    command: celery -A app.tasks.celery_app:celery_app worker --loglevel=warning --concurrency=${AW_VERIFY_WORKERS:-2} --prefetch-multiplier=1
+    command: celery -A app.tasks.celery_app:celery_app worker -Q celery,system --loglevel=warning --concurrency=${AW_VERIFY_WORKERS:-2} --prefetch-multiplier=1
     environment: &worker-env
       <<: *app-env
       # Tasks create a fresh asyncio loop; only Workers must disable pooling.

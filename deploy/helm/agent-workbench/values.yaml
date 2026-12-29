@@ -22,7 +22,8 @@ api:
 
 worker:
   replicaCount: 2
-  concurrency: 2
+  concurrency: 4
+  queues: "celery"
   image:
     repository: aw-api
     tag: "0.55.0"
@@ -41,6 +42,30 @@ worker:
     minReplicas: 2
     maxReplicas: 16
     targetCPUUtilizationPercentage: 75
+  # 推荐生产开启 KEDA 按 Celery 队列深度扩缩容（I/O 密集型 LLM 等待几乎不消耗 CPU，纯 CPU HPA 无法及时扩容）
+  keda:
+    enabled: false
+    minReplicaCount: 2
+    maxReplicaCount: 24
+    queueName: "celery"
+    queueLengthThreshold: 4
+    redisAddress: "redis:6379"
+    redisDatabaseIndex: 1
+    pollingInterval: 15
+    cooldownPeriod: 120
+
+workerSystem:
+  enabled: true
+  replicaCount: 1
+  concurrency: 2
+  queues: "system"
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: "0.5"
+      memory: 512Mi
 
 # 055：Kubernetes 原生 Pod 沙箱配置（摆脱 docker.sock 依赖，适配 containerd/CRI-O 集群）
 sandbox:
@@ -153,6 +178,9 @@ config:
   guardrailsBlockDangerousTools: "true"
   guardrailsScanOutput: "true"
   pgvectorEnabled: "true"
+  # 多副本 API 建议收紧单 worker 连接池（或前置 PgBouncer），避免 HPA 扩容打爆 PG max_connections
+  dbPoolSize: "8"
+  dbMaxOverflow: "12"
 
 # 生产环境建议使用 External Secrets / Sealed Secrets 注入
 existingSecretName: "agent-workbench-secrets"

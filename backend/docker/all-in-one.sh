@@ -28,6 +28,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2 --no-access-log &
 api_pid=$!
 
 celery -A app.tasks.celery_app:celery_app worker \
+  -Q celery,system \
   --loglevel="$LOG_LEVEL" --concurrency="$WORKER_CONCURRENCY" &
 worker_pid=$!
 
