@@ -68,6 +68,43 @@ export function parsePendingApproval(run: api.RunDetail): PendingApproval | null
     : null
 }
 
+export interface PendingQuestion {
+  question: string
+  options: string[]
+  allow_free_text: boolean
+  reason: string | null
+  step_seq?: number
+}
+
+/** 等待回答的结构化提问（ask_user 产出，仅 needs_input 且带 pending_question 时有值）。 */
+export function parsePendingQuestion(run: api.RunDetail): PendingQuestion | null {
+  if (run.status !== 'needs_input') return null
+  const raw =
+    (run.result?.pending_question && typeof run.result.pending_question === 'object'
+      ? run.result.pending_question
+      : run.pending_question) ?? null
+  if (!raw || typeof raw !== 'object') return null
+  const rec = raw as Record<string, unknown>
+  const question = typeof rec.question === 'string' ? rec.question.trim() : ''
+  if (!question) return null
+  const options = Array.isArray(rec.options)
+    ? rec.options
+        .map((item) => (typeof item === 'string' ? item.trim() : ''))
+        .filter((item, idx, arr) => Boolean(item) && arr.indexOf(item) === idx)
+    : []
+  const allowFreeText =
+    typeof rec.allow_free_text === 'boolean' ? rec.allow_free_text : true
+  const reason = typeof rec.reason === 'string' && rec.reason.trim() ? rec.reason.trim() : null
+  const stepSeq = typeof rec.step_seq === 'number' ? rec.step_seq : undefined
+  return {
+    question,
+    options,
+    allow_free_text: allowFreeText,
+    reason,
+    step_seq: stepSeq,
+  }
+}
+
 /** 多轮追问的对话轮次（过滤掉形状不合法或空内容的条目）。 */
 export function parseConversationTurns(result: Record<string, unknown> | null): api.RunTurn[] {
   return Array.isArray(result?.turns)

@@ -201,7 +201,19 @@ async def list_runs(
             and isinstance(raw_res.get("pending_approval"), dict)
             else None
         )
-        items.append(RunSummaryOut(**data, pending_approval=pending))
+        pending_question = (
+            raw_res.get("pending_question")
+            if isinstance(raw_res, dict)
+            and isinstance(raw_res.get("pending_question"), dict)
+            else None
+        )
+        items.append(
+            RunSummaryOut(
+                **data,
+                pending_approval=pending,
+                pending_question=pending_question,
+            )
+        )
     return RunSummaryList(items=items, total=total)
 
 
@@ -847,6 +859,55 @@ async def upsert_run_feedback(
     return RunFeedbackOut.model_validate(row)
 
 
+def prepare_reply_submission(
+    run: Any, raw_message: str
+) -> tuple[str, dict[str, Any] | None, str | None]:
+    """校验 needs_input 回复（兼容结构化 `pending_question` 选项约束）并清理已回答的提问状态。
+
+    返回 `(normalized_message, updated_result_or_none, selected_option)`。
+    """
+    if run.status != "needs_input":
+        raise _conflict("仅 needs_input 状态可回复")
+    existing_result = run.result if isinstance(run.result, dict) else None
+    if existing_result and existing_result.get("pending_approval"):
+        raise _conflict("该运行正等待工具审批，请使用审批接口批准或拒绝")
+
+    message = (raw_message or "").strip()
+    if not message:
+        raise _conflict("回复内容不能为空")
+
+    selected_option: str | None = None
+    updated_result: dict[str, Any] | None = None
+    pending_q = (
+        existing_result.get("pending_question")
+        if existing_result
+        and isinstance(existing_result.get("pending_question"), dict)
+        else None
+    )
+    if pending_q is not None:
+        raw_opts = pending_q.get("options")
+        options = (
+            [str(o).strip() for o in raw_opts if str(o or "").strip()]
+            if isinstance(raw_opts, list)
+            else []
+        )
+        allow_free_text = (
+            bool(pending_q["allow_free_text"])
+            if "allow_free_text" in pending_q
+            and pending_q["allow_free_text"] is not None
+            else True
+        )
+        if options:
+            if message in options:
+                selected_option = message
+            elif not allow_free_text:
+                raise _conflict("当前问题仅允许从候选项中选择，请勿输入自定义文本")
+        updated_result = dict(existing_result or {})
+        updated_result.pop("pending_question", None)
+
+    return message, updated_result, selected_option
+
+
 @router.post("/{run_id}/reply")
 async def reply_run(
     run_id: ResourceId,
@@ -859,30 +920,30 @@ async def reply_run(
     """回复运行（FR-021）：needs_input → running（继续执行）；其余 409。
 
     用户回复内容保存到 run.user_reply，恢复执行时注入对话上下文（缺陷 A 修复）。
+    当运行因结构化 `ask_user` 挂起时，自动校验候选项约束并清除已消费的 `pending_question`。
     """
     await api_key_service.assert_api_key_quota(db, api_key)
     run = await _get_owned_run(db, run_id, user, require_write=True, for_update=True)
     from_status = run.status
-    # 幂等分支会吞掉 running→running，必须显式校验前置状态（FR-021）
-    if run.status != "needs_input":
-        raise _conflict("仅 needs_input 状态可回复")
-    if isinstance(run.result, dict) and run.result.get("pending_approval"):
-        raise _conflict("该运行正等待工具审批，请使用审批接口批准或拒绝")
-    # schema 已挡掉空串；全空白仍需业务层判定（" " 通过 min_length）
-    message = payload.message.strip()
-    if not message:
-        raise _conflict("回复内容不能为空")
+    message, updated_result, selected_option = prepare_reply_submission(
+        run, payload.message
+    )
     # 保存用户回复（FR-021）：供恢复执行时注入对话上下文
     run.user_reply = message
+    if updated_result is not None:
+        run.result = updated_result
     transition(run, RunStatus.RUNNING)
 
+    audit_detail: dict[str, Any] = {"from_status": from_status, "message": message}
+    if selected_option is not None:
+        audit_detail["selected_option"] = selected_option
     await write_audit(
         db,
         user_id=user.id,
         action="run_reply",
         target_type="run",
         target_id=run.id,
-        detail={"from_status": from_status, "message": message},
+        detail=audit_detail,
     )
     await db.commit()
     try:

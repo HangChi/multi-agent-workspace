@@ -279,20 +279,34 @@ export function useRunLiveState(runId: string | undefined) {
           }
         })
         break
-      case 'needs_input':
-        if (typeof event.message === 'string' && event.message.trim()) {
-          setNeedsInputPrompt(event.message.trim())
+      case 'needs_input': {
+        const pendingQ =
+          event.pending_question && typeof event.pending_question === 'object'
+            ? (event.pending_question as Record<string, unknown>)
+            : undefined
+        const questionText =
+          typeof pendingQ?.question === 'string' && pendingQ.question.trim()
+            ? pendingQ.question.trim()
+            : typeof event.message === 'string' && event.message.trim()
+              ? event.message.trim()
+              : null
+        if (questionText) {
+          setNeedsInputPrompt(questionText)
         }
         setRun((prev) => {
           if (!prev) return prev
           const pending = event.pending_approval as Record<string, unknown> | undefined
+          const nextResult: Record<string, unknown> = { ...(prev.result ?? {}) }
+          if (pending) nextResult.pending_approval = pending
+          if (pendingQ) nextResult.pending_question = pendingQ
           return {
             ...prev,
             status: 'needs_input',
-            result: pending ? { ...(prev.result ?? {}), pending_approval: pending } : prev.result,
+            result: pending || pendingQ ? nextResult : prev.result,
           }
         })
         break
+      }
       case 'run_retrying':
         setRun((prev) =>
           prev

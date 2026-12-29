@@ -118,6 +118,23 @@ describe('useRunLiveState', () => {
     expect(result.current.run?.status).toBe('needs_input')
     expect(result.current.run?.result?.pending_approval).toEqual({ tool: 'run_python' })
     expect(result.current.needsInputPrompt).toBe('请确认')
+
+    act(() => {
+      result.current.onEvent({
+        type: 'needs_input',
+        pending_question: {
+          question: '选择环境',
+          options: ['staging', 'prod'],
+          allow_free_text: false,
+        },
+      })
+    })
+    expect(result.current.run?.result?.pending_question).toEqual({
+      question: '选择环境',
+      options: ['staging', 'prod'],
+      allow_free_text: false,
+    })
+    expect(result.current.needsInputPrompt).toBe('选择环境')
   })
 
   it('log_line 最多保留 200 条；切换 runId 清空日志与流式缓冲', () => {

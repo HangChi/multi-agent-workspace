@@ -253,6 +253,14 @@ export interface RunExternalToolInvocation {
   created_at: string
 }
 
+export interface PendingQuestion {
+  question: string
+  options?: string[]
+  allow_free_text?: boolean
+  reason?: string | null
+  step_seq?: number
+}
+
 export interface RunDetail {
   id: string
   request_id: string
@@ -278,6 +286,7 @@ export interface RunDetail {
     arguments_preview?: Record<string, unknown>
     argument_keys?: string[]
   } | null
+  pending_question?: PendingQuestion | null
   cost_cents: number
   /** 精确成本（1 分 = 1e6 微分）；老数据可能没有 */
   cost_micros?: number
@@ -313,6 +322,7 @@ export interface RunSummary {
     arguments_preview?: Record<string, unknown>
     argument_keys?: string[]
   } | null
+  pending_question?: PendingQuestion | null
   cost_cents: number
   cost_micros?: number
   started_at: string | null

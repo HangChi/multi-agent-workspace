@@ -30,6 +30,7 @@ import {
   lastFinalSeqOf,
   parseConversationTurns,
   parsePendingApproval,
+  parsePendingQuestion,
   parsePipelineStages,
   parseRoutingDecision,
   pickCopyableOutput,
@@ -332,15 +333,22 @@ export function RunDetailPage() {
     }
   }
 
-  const handleReply = async () => {
-    if (!runId || !replyMessage.trim()) return
+  const handleReply = async (overrideMessage?: string) => {
+    const content = (overrideMessage ?? replyMessage).trim()
+    if (!runId || !content) return
     setActionError(null)
     setReplying(true)
     try {
-      await api.replyRun(runId, replyMessage.trim())
-      setRun((prev) => (prev ? { ...prev, status: 'running' } : prev))
+      await api.replyRun(runId, content)
+      setRun((prev) => {
+        if (!prev) return prev
+        const rest = { ...(prev.result ?? {}) }
+        delete rest.pending_question
+        return { ...prev, status: 'running', pending_question: null, result: rest }
+      })
       setReplyMessage('')
       setNeedsInputPrompt(null)
+      reconnect()
       invalidateRunLists()
       toast.success('已提交补充信息，继续执行')
     } catch (e) {
@@ -542,6 +550,7 @@ export function RunDetailPage() {
     selectedSeq !== null ? (run.steps.find((s) => s.seq === selectedSeq) ?? null) : null
   const finalAnswer = extractResultAnswer(run.result)
   const pendingApproval = parsePendingApproval(run)
+  const pendingQuestion = parsePendingQuestion(run)
   const conversationTurns = parseConversationTurns(run.result)
   const canFollowup = canFollowupRun(run)
 
@@ -601,10 +610,11 @@ export function RunDetailPage() {
       {!isViewer && run.status === 'needs_input' && !pendingApproval && (
         <RunNeedsInputCard
           prompt={needsInputPrompt}
+          pendingQuestion={pendingQuestion}
           message={replyMessage}
           onMessageChange={setReplyMessage}
           replying={replying}
-          onSubmit={() => void handleReply()}
+          onSubmit={(overrideMessage) => void handleReply(overrideMessage)}
         />
       )}
 

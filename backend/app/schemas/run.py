@@ -159,6 +159,7 @@ class RunSummaryOut(BaseModel):
     next_retry_at: datetime | None = None
     error: str | None = None
     pending_approval: dict[str, Any] | None = None
+    pending_question: dict[str, Any] | None = None
     cost_cents: int = 0
     cost_micros: int = 0
     started_at: datetime | None = None

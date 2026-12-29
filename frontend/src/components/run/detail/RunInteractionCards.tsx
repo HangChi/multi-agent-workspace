@@ -10,7 +10,11 @@ import { Button } from '../../ui/Button'
 import { Card, IconTile } from '../../ui/Card'
 import { Input, Textarea } from '../../ui/Field'
 import { Icon } from '../../ui/Icons'
-import { formatJsonCompact, type PendingApproval } from './runDetailUtils'
+import {
+  formatJsonCompact,
+  type PendingApproval,
+  type PendingQuestion,
+} from './runDetailUtils'
 
 interface ApprovalCardProps {
   pending: PendingApproval
@@ -137,19 +141,31 @@ export function RunApprovalCard({
 
 interface NeedsInputCardProps {
   prompt: string | null
+  pendingQuestion?: PendingQuestion | null
   message: string
   onMessageChange: (value: string) => void
   replying: boolean
-  onSubmit: () => void
+  onSubmit: (overrideMessage?: string) => void
 }
 
 export function RunNeedsInputCard({
   prompt,
+  pendingQuestion,
   message,
   onMessageChange,
   replying,
   onSubmit,
 }: NeedsInputCardProps) {
+  const options = pendingQuestion?.options ?? []
+  const hasOptions = options.length > 0
+  const allowFreeText = pendingQuestion ? pendingQuestion.allow_free_text : true
+  const strictChoiceOnly = hasOptions && !allowFreeText
+  const displayQuestion = pendingQuestion?.question || prompt
+  const trimmedMessage = message.trim()
+  const canSubmit = strictChoiceOnly
+    ? options.includes(trimmedMessage)
+    : Boolean(trimmedMessage)
+
   return (
     <Card tone="amber">
       <div className="flex items-start gap-2.5">
@@ -157,40 +173,96 @@ export function RunNeedsInputCard({
           <Icon name="alert-circle" className="h-3.5 w-3.5" />
         </IconTile>
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-ink">Agent 请求补充信息以继续执行</p>
-          {prompt ? (
-            <p className="mt-1 rounded-md bg-surface/80 px-3 py-2 text-ui text-ink ring-1 ring-inset ring-signal/30">
-              {prompt}
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-sm font-semibold text-ink">Agent 请求补充信息以继续执行</p>
+            {strictChoiceOnly && (
+              <span className="rounded bg-signal/15 px-1.5 py-0.5 text-[11px] font-medium text-signal-ink">
+                请从候选项中选择
+              </span>
+            )}
+          </div>
+          {displayQuestion ? (
+            <p className="mt-1 whitespace-pre-wrap rounded-md bg-surface/80 px-3 py-2 text-ui text-ink ring-1 ring-inset ring-signal/30">
+              {displayQuestion}
             </p>
           ) : (
             <p className="mt-0.5 text-xs text-signal-ink">
               填写补充要求后点击「回复并继续」，运行将从当前上下文接着执行。
             </p>
           )}
-          <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
-            <Input
-              value={message}
-              onChange={(e) => onMessageChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                  e.preventDefault()
-                  onSubmit()
-                }
-              }}
-              placeholder="输入补充说明并回车继续…"
-              wrapperClassName="flex-1"
-              aria-label="补充信息"
-            />
-            <Button
-              variant="warning"
-              leftIcon="send"
-              loading={replying}
-              disabled={!message.trim()}
-              onClick={onSubmit}
+          {pendingQuestion?.reason && (
+            <p className="mt-1.5 text-xs text-signal-ink">
+              <span className="font-medium">原因说明：</span>
+              {pendingQuestion.reason}
+            </p>
+          )}
+          {hasOptions && (
+            <div
+              className="mt-2.5 flex flex-wrap gap-2"
+              role="group"
+              aria-label="候选回复选项"
             >
-              回复并继续
-            </Button>
-          </div>
+              {options.map((option) => {
+                const selected = trimmedMessage === option
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    aria-pressed={selected}
+                    disabled={replying}
+                    onClick={() => onMessageChange(option)}
+                    className={`rounded-md px-3 py-1.5 text-left text-xs font-medium transition-colors ${
+                      selected
+                        ? 'bg-signal text-white ring-1 ring-signal shadow-xs'
+                        : 'bg-surface text-ink ring-1 ring-inset ring-signal/35 hover:bg-signal/10'
+                    } disabled:cursor-not-allowed disabled:opacity-60`}
+                  >
+                    {option}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+          {strictChoiceOnly ? (
+            <div className="mt-3 flex items-center justify-end gap-2">
+              <Button
+                variant="warning"
+                leftIcon="send"
+                loading={replying}
+                disabled={!canSubmit}
+                onClick={() => onSubmit(trimmedMessage)}
+              >
+                确认选择并继续
+              </Button>
+            </div>
+          ) : (
+            <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+              <Input
+                value={message}
+                onChange={(e) => onMessageChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && canSubmit) {
+                    e.preventDefault()
+                    onSubmit()
+                  }
+                }}
+                placeholder={
+                  hasOptions ? '可点选上方选项，或输入自定义补充说明并回车继续…' : '输入补充说明并回车继续…'
+                }
+                wrapperClassName="flex-1"
+                aria-label="补充信息"
+              />
+              <Button
+                variant="warning"
+                leftIcon="send"
+                loading={replying}
+                disabled={!canSubmit}
+                onClick={() => onSubmit()}
+              >
+                回复并继续
+              </Button>
+            </div>
+          )}
         </div>
       </div>
     </Card>
