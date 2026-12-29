@@ -9,7 +9,6 @@ import pytest
 
 from app.executors.http import WebSearchExecutor
 
-
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 
