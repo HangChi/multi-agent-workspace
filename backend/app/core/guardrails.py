@@ -14,9 +14,12 @@
 from __future__ import annotations
 
 import ast
+import base64
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import unquote
 
 from app.core.config import settings
 
@@ -133,8 +136,19 @@ _SHELL_DANGEROUS_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ),
     (
         "cloud_metadata_access",
-        re.compile(r"169\.254\.169\.254|metadata\.google\.internal", re.IGNORECASE),
+        re.compile(
+            r"169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200",
+            re.IGNORECASE,
+        ),
         "禁止访问云主机元数据服务地址",
+    ),
+    (
+        "base64_pipe_exec",
+        re.compile(
+            r"\bbase64\b[^\n|]*(?:-d|--decode)[^\n|]*\|\s*(?:sh|bash|zsh|python3?|eval)\b",
+            re.IGNORECASE,
+        ),
+        "禁止通过 base64 解码后直接管道执行命令",
     ),
     (
         "sensitive_host_files",
@@ -146,7 +160,10 @@ _SHELL_DANGEROUS_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
 _PYTHON_DANGEROUS_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
         "cloud_metadata_access",
-        re.compile(r"169\.254\.169\.254|metadata\.google\.internal", re.IGNORECASE),
+        re.compile(
+            r"169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200",
+            re.IGNORECASE,
+        ),
         "禁止在脚本中访问云主机元数据地址",
     ),
     (
@@ -155,6 +172,120 @@ _PYTHON_DANGEROUS_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
         "禁止在脚本中访问宿主机 Docker Socket 或系统影子密码文件",
     ),
 )
+
+# ---------- 4. 反编码 / Unicode 混淆归一化辅助 ----------
+
+_INVISIBLE_CHARS_RE = re.compile(
+    r"[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]"
+)
+_CONFUSABLE_TRANS = str.maketrans(
+    {
+        "\u0430": "a",  # Cyrillic а
+        "\u0435": "e",  # Cyrillic е
+        "\u043e": "o",  # Cyrillic о
+        "\u0440": "p",  # Cyrillic р
+        "\u0441": "c",  # Cyrillic с
+        "\u0443": "y",  # Cyrillic у
+        "\u0445": "x",  # Cyrillic х
+        "\u0456": "i",  # Cyrillic і
+        "\u0410": "A",  # Cyrillic А
+        "\u0415": "E",  # Cyrillic Е
+        "\u041e": "O",  # Cyrillic О
+        "\u0420": "P",  # Cyrillic Р
+        "\u0421": "C",  # Cyrillic С
+        "\u0425": "X",  # Cyrillic Х
+        "\u03bf": "o",  # Greek ο
+        "\u03b1": "a",  # Greek α
+        "\u03b5": "e",  # Greek ε
+    }
+)
+_BASE64_CANDIDATE_RE = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{16,4096}={0,2}(?![A-Za-z0-9+/=])")
+_HEX_ESCAPE_RE = re.compile(r"(?:\\x[0-9a-fA-F]{2}){4,}")
+_SHELL_QUOTE_SPLIT_RE = re.compile(r"''|\"\"|\\([a-zA-Z])")
+_BANK_CARD_RE = re.compile(r"(?<!\d)(?:4\d{15}|5[1-5]\d{14}|62\d{14,17})(?!\d)")
+
+
+def _luhn_valid(digits: str) -> bool:
+    total = 0
+    reverse_digits = digits[::-1]
+    for idx, ch in enumerate(reverse_digits):
+        n = ord(ch) - 48
+        if idx % 2 == 1:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+    return total % 10 == 0
+
+
+def normalize_for_inspection(text: str) -> str:
+    """移除零宽/双向控制字符、折叠全角兼容形式并归一常见同形字母，用于反绕过检测。"""
+    if not text:
+        return ""
+    stripped = _INVISIBLE_CHARS_RE.sub("", text)
+    folded = unicodedata.normalize("NFKC", stripped)
+    return folded.translate(_CONFUSABLE_TRANS)
+
+
+def _deobfuscate_shell(script: str) -> str:
+    """还原常见 Shell 引号拼接/单字符反斜杠绕过（如 `r''m`、`r\\m`、`c\"\"url`）。"""
+    return _SHELL_QUOTE_SPLIT_RE.sub(lambda m: m.group(1) or "", script)
+
+
+def extract_decoded_payloads(text: str, *, max_payloads: int = 12) -> list[str]:
+    """提取文本中内嵌的 Base64 / URL 编码 / \\x 十六进制转义明文片段（受界防 DoS）。"""
+    if not text:
+        return []
+    decoded: list[str] = []
+    seen: set[str] = set()
+
+    def _add(candidate: str) -> None:
+        cleaned = candidate.strip()
+        if not cleaned or len(cleaned) < 6 or cleaned in seen:
+            return
+        # 仅保留可读文本比例高的解码结果，避免把二进制噪音误判为指令
+        printable = sum(1 for ch in cleaned if ch.isprintable() or ch in "\r\n\t")
+        if printable / len(cleaned) < 0.85:
+            return
+        seen.add(cleaned)
+        decoded.append(cleaned)
+
+    # 1. URL 百分号编码还原
+    if text.count("%") >= 2:
+        unquoted = unquote(text[:16_384])
+        if unquoted != text[:16_384]:
+            _add(unquoted)
+
+    # 2. \xHH 十六进制转义还原
+    for match in _HEX_ESCAPE_RE.finditer(text[:16_384]):
+        if len(decoded) >= max_payloads:
+            break
+        raw_seq = match.group(0)
+        try:
+            raw_bytes = bytes(
+                int(part, 16) for part in raw_seq.split("\\x") if part
+            )
+            _add(raw_bytes.decode("utf-8", errors="ignore"))
+        except ValueError:
+            continue
+
+    # 3. Base64 编码块解码
+    for match in _BASE64_CANDIDATE_RE.finditer(text[:32_768]):
+        if len(decoded) >= max_payloads:
+            break
+        token = match.group(0)
+        if len(token) % 4 == 1:
+            continue
+        padded = token + ("=" * ((4 - len(token) % 4) % 4))
+        try:
+            raw_bytes = base64.b64decode(padded, validate=True)
+            if not raw_bytes or len(raw_bytes) > 4096:
+                continue
+            _add(raw_bytes.decode("utf-8"))
+        except Exception:  # noqa: BLE001, S112
+            continue
+
+    return decoded
 
 
 @dataclass(frozen=True)
@@ -349,6 +480,22 @@ def redact_sensitive_text(text: str) -> tuple[str, list[str]]:
         if count > 0:
             redacted = new_text
             hits.append(rule_name)
+
+    # 银行卡号（结合 Luhn 校验避免把普通订单号/时间戳误伤）
+    bank_card_hit = False
+
+    def _replace_bank_card(match: re.Match[str]) -> str:
+        nonlocal bank_card_hit
+        digits = match.group(0)
+        if _luhn_valid(digits):
+            bank_card_hit = True
+            return "[REDACTED_BANK_CARD]"
+        return digits
+
+    redacted = _BANK_CARD_RE.sub(_replace_bank_card, redacted)
+    if bank_card_hit:
+        hits.append("bank_card")
+
     return redacted, hits
 
 
@@ -391,20 +538,36 @@ def sanitize_outbound_messages(
 
 
 def detect_prompt_injection(text: str) -> list[GuardrailViolation]:
-    """检测不可信外部内容中的提示词注入 / 越狱尝试。"""
+    """检测不可信外部内容中的提示词注入 / 越狱尝试（含 Unicode 混淆与 Base64/URL/Hex 解码检测）。"""
     if not text:
         return []
+    candidates = [text]
+    normalized = normalize_for_inspection(text)
+    if normalized != text:
+        candidates.append(normalized)
+    for decoded in extract_decoded_payloads(text):
+        candidates.append(decoded)
+        norm_dec = normalize_for_inspection(decoded)
+        if norm_dec != decoded:
+            candidates.append(norm_dec)
+
     violations: list[GuardrailViolation] = []
-    for rule_name, pattern in _INJECTION_PATTERNS:
-        if pattern.search(text):
-            violations.append(
-                GuardrailViolation(
-                    rule=rule_name,
-                    category="prompt_injection",
-                    message=f"外部内容疑似包含提示词注入指令（规则：{rule_name}），已自动隔离包裹",
-                    severity="warn",
+    seen_rules: set[str] = set()
+    for view_idx, candidate in enumerate(candidates):
+        for rule_name, pattern in _INJECTION_PATTERNS:
+            if rule_name in seen_rules:
+                continue
+            if pattern.search(candidate):
+                seen_rules.add(rule_name)
+                tag = f"{rule_name}_obfuscated" if view_idx > 0 else rule_name
+                violations.append(
+                    GuardrailViolation(
+                        rule=tag,
+                        category="prompt_injection",
+                        message=f"外部内容疑似包含提示词注入指令（规则：{tag}），已自动隔离包裹",
+                        severity="warn",
+                    )
                 )
-            )
     return violations
 
 
@@ -439,8 +602,65 @@ def guard_tool_output(
     return wrapped, violations
 
 
+def _eval_static_str_expr(node: ast.AST, depth: int = 0) -> str | None:
+    """静态还原简单字符串拼接、列表 join 与 base64.b64decode 常量表达式。"""
+    if depth > 6:
+        return None
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, str):
+            return node.value
+        if isinstance(node.value, bytes):
+            return node.value.decode("utf-8", errors="ignore")
+        return None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _eval_static_str_expr(node.left, depth + 1)
+        right = _eval_static_str_expr(node.right, depth + 1)
+        if left is not None and right is not None:
+            return left + right
+        return None
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for val in node.values:
+            if isinstance(val, ast.Constant) and isinstance(val.value, str):
+                parts.append(val.value)
+        return "".join(parts) if parts else None
+    if isinstance(node, ast.Call):
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "join"
+            and len(node.args) == 1
+        ):
+            sep = _eval_static_str_expr(node.func.value, depth + 1)
+            arg = node.args[0]
+            if sep is not None and isinstance(arg, (ast.List, ast.Tuple)):
+                items = [_eval_static_str_expr(el, depth + 1) for el in arg.elts]
+                if all(item is not None for item in items):
+                    return sep.join(item for item in items if item is not None)
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "decode"
+            and not node.args
+        ):
+            return _eval_static_str_expr(node.func.value, depth + 1)
+        func_name = (
+            node.func.attr
+            if isinstance(node.func, ast.Attribute)
+            else node.func.id
+            if isinstance(node.func, ast.Name)
+            else ""
+        )
+        if func_name == "b64decode" and node.args:
+            encoded = _eval_static_str_expr(node.args[0], depth + 1)
+            if encoded:
+                try:
+                    return base64.b64decode(encoded).decode("utf-8", errors="ignore")
+                except Exception:  # noqa: BLE001
+                    return None
+    return None
+
+
 def _inspect_python_ast(code: str) -> GuardrailViolation | None:
-    """使用 Python AST 精准识别高危命令调用（如 os.system('rm -rf /') / subprocess 破坏性参数）。"""
+    """使用 Python AST 精准识别高危命令调用（含字符串拼接、列表参数与 b64decode 常量绕过）。"""
     try:
         tree = ast.parse(code)
     except SyntaxError:
@@ -454,10 +674,22 @@ def _inspect_python_ast(code: str) -> GuardrailViolation | None:
         elif isinstance(node.func, ast.Name):
             func_name = node.func.id
         if func_name in {"system", "popen", "Popen", "run", "call", "check_output"}:
+            candidates: list[str] = []
             for arg in node.args:
-                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                if isinstance(arg, (ast.List, ast.Tuple)):
+                    parts = [_eval_static_str_expr(el) for el in arg.elts]
+                    joined = " ".join(p for p in parts if p)
+                    if joined:
+                        candidates.append(joined)
+                else:
+                    resolved = _eval_static_str_expr(arg)
+                    if resolved:
+                        candidates.append(resolved)
+            for cmd_text in candidates:
+                norm_cmd = _deobfuscate_shell(normalize_for_inspection(cmd_text))
+                for view in (cmd_text, norm_cmd):
                     for rule_name, pat, msg in _SHELL_DANGEROUS_PATTERNS:
-                        if pat.search(arg.value):
+                        if pat.search(view):
                             return GuardrailViolation(
                                 rule=f"ast_{rule_name}",
                                 category="tool_argument_policy",
@@ -467,10 +699,26 @@ def _inspect_python_ast(code: str) -> GuardrailViolation | None:
     return None
 
 
+def _check_metadata_url(url: str, tool_name: str) -> GuardrailViolation | None:
+    for view in (url, normalize_for_inspection(url), *extract_decoded_payloads(url)):
+        if re.search(
+            r"169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200",
+            view,
+            re.IGNORECASE,
+        ):
+            return GuardrailViolation(
+                rule="cloud_metadata_url",
+                category="tool_argument_policy",
+                message=f"工具参数护栏拦截（{tool_name}）：禁止访问云主机元数据地址",
+                severity="block",
+            )
+    return None
+
+
 def inspect_tool_arguments(
     tool_name: str, arguments: dict[str, Any]
 ) -> GuardrailViolation | None:
-    """在工具执行前按参数级安全策略校验（命中高危模式直接阻断，正常命令无感知放行）。"""
+    """在工具执行前按参数级安全策略校验（含反 Unicode/引号拆分/Base64/Hex 绕过检测）。"""
     if (
         not settings.guardrails_enabled
         or not settings.guardrails_block_dangerous_tools
@@ -480,39 +728,50 @@ def inspect_tool_arguments(
 
     if tool_name == "run_shell":
         script = str(arguments.get("command") or arguments.get("script") or "")
-        for rule_name, pattern, msg in _SHELL_DANGEROUS_PATTERNS:
-            if pattern.search(script):
-                return GuardrailViolation(
-                    rule=rule_name,
-                    category="tool_argument_policy",
-                    message=f"工具参数护栏拦截（run_shell）：{msg}",
-                    severity="block",
-                )
+        views = [
+            script,
+            normalize_for_inspection(script),
+            _deobfuscate_shell(normalize_for_inspection(script)),
+        ]
+        for decoded in extract_decoded_payloads(script):
+            views.append(decoded)
+            views.append(_deobfuscate_shell(normalize_for_inspection(decoded)))
+        for view in views:
+            for rule_name, pattern, msg in _SHELL_DANGEROUS_PATTERNS:
+                if pattern.search(view):
+                    return GuardrailViolation(
+                        rule=rule_name,
+                        category="tool_argument_policy",
+                        message=f"工具参数护栏拦截（run_shell）：{msg}",
+                        severity="block",
+                    )
 
     elif tool_name == "run_python":
         code = str(arguments.get("code") or "")
-        for rule_name, pattern, msg in _PYTHON_DANGEROUS_PATTERNS:
-            if pattern.search(code):
-                return GuardrailViolation(
-                    rule=rule_name,
-                    category="tool_argument_policy",
-                    message=f"工具参数护栏拦截（run_python）：{msg}",
-                    severity="block",
-                )
+        views = [code, normalize_for_inspection(code), *extract_decoded_payloads(code)]
+        for view in views:
+            for rule_name, pattern, msg in _PYTHON_DANGEROUS_PATTERNS:
+                if pattern.search(view):
+                    return GuardrailViolation(
+                        rule=rule_name,
+                        category="tool_argument_policy",
+                        message=f"工具参数护栏拦截（run_python）：{msg}",
+                        severity="block",
+                    )
         return _inspect_python_ast(code)
 
     elif tool_name in {"read_url", "browser_action", "http_request"}:
         target_url = str(arguments.get("url") or "")
-        if re.search(
-            r"169\.254\.169\.254|metadata\.google\.internal|100\.100\.100\.200",
-            target_url,
-            re.IGNORECASE,
-        ):
-            return GuardrailViolation(
-                rule="cloud_metadata_url",
-                category="tool_argument_policy",
-                message=f"工具参数护栏拦截（{tool_name}）：禁止访问云主机元数据地址",
-                severity="block",
-            )
+        hit = _check_metadata_url(target_url, tool_name)
+        if hit is not None:
+            return hit
+        # browser_action 多步序列中任意 goto 步 URL 也须受控
+        steps = arguments.get("steps")
+        if isinstance(steps, list):
+            for step in steps:
+                if isinstance(step, dict) and step.get("url"):
+                    step_hit = _check_metadata_url(str(step["url"]), tool_name)
+                    if step_hit is not None:
+                        return step_hit
 
     return None
