@@ -130,3 +130,97 @@ async def test_pubsub_hub_propagates_disconnect_and_closes_pubsub() -> None:
     with pytest.raises(ConnectionError, match="redis dropped"):
         await asyncio.wait_for(sub_task, timeout=2.0)
     assert fake_ps.closed is True
+
+
+@pytest.mark.asyncio
+async def test_quota_cache_hits_redis_and_invalidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import patch
+
+    from app.services import quota_service
+
+    monkeypatch.setenv("TESTING", "0")
+    store: dict[str, str] = {}
+
+    class _FakeRedis:
+        async def get(self, key: str) -> str | None:
+            return store.get(key)
+
+        async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+            store[key] = value
+            return True
+
+        async def delete(self, *keys: str) -> int:
+            for k in keys:
+                store.pop(k, None)
+            return len(keys)
+
+    db_calls = 0
+
+    class _FakeDB:
+        async def execute(self, _stmt):
+            nonlocal db_calls
+            db_calls += 1
+
+            class _Res:
+                def scalar_one(self) -> int:
+                    return 5_000_000 if db_calls % 2 == 1 else 0
+
+            return _Res()
+
+    with patch.object(quota_service, "get_redis", return_value=_FakeRedis()):
+        first = await quota_service.get_month_usage(_FakeDB(), "user-q1")  # type: ignore[arg-type]
+        second = await quota_service.get_month_usage(_FakeDB(), "user-q1")  # type: ignore[arg-type]
+        assert first == 5
+        assert second == 5
+        # 第二次命中 Redis，不查 DB
+        assert db_calls == 2
+
+        await quota_service.invalidate_quota_cache("user-q1")
+        assert store == {}
+
+
+@pytest.mark.asyncio
+async def test_stats_overview_uses_shared_redis_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import patch
+
+    from app.services import stats_service
+
+    monkeypatch.setenv("TESTING", "0")
+    stats_service._stats_cache.clear()
+    cached_payload = {
+        "running": 3,
+        "queued": 1,
+        "completed_today": 10,
+        "failed_today": 0,
+        "success_rate_7d": 1.0,
+        "cost_today_cents": 42,
+        "cost_today_micros": 42_000_000,
+        "cost_trend_7d": [0, 0, 0, 0, 0, 0, 42],
+        "cost_trend_7d_micros": [0, 0, 0, 0, 0, 0, 42_000_000],
+        "sandbox_runs_today": 2,
+        "sandbox_minutes_today": 0.5,
+        "cache_stats": {
+            "prompt_tokens": 1000,
+            "cached_tokens": 500,
+            "cache_hit_rate": 0.5,
+            "cache_saved_micros": 1000,
+            "cache_saved_cents": 0,
+        },
+    }
+
+    class _FakeRedis:
+        async def get(self, _key: str) -> str:
+            return json.dumps(cached_payload)
+
+    class _FailDB:
+        async def execute(self, _stmt):
+            raise AssertionError("Redis 命中时不应查询数据库")
+
+    with patch.object(stats_service, "get_redis", return_value=_FakeRedis()):
+        res = await stats_service.overview(_FailDB(), "user-s1", cache=True)  # type: ignore[arg-type]
+    assert res["running"] == 3
+    assert res["cost_today_cents"] == 42

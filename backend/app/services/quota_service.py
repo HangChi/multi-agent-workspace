@@ -11,6 +11,7 @@
 - 月份边界：UTC 自然月（run.created_at 使用 UTC 存储，对齐）
 """
 
+import os
 from datetime import UTC, datetime
 
 import structlog
@@ -19,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import AppError
 from app.core.config import settings
+from app.core.redis import get_redis
 from app.models.department import Department
 from app.models.project import Project
 from app.models.request import Request
@@ -37,6 +39,57 @@ def _month_start_utc() -> datetime:
     """当前 UTC 自然月月初（1 日 00:00:00.000000）。"""
     now = datetime.now(UTC)
     return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def _quota_cache_enabled() -> bool:
+    return os.getenv("TESTING") != "1" and settings.quota_cache_ttl_seconds > 0
+
+
+def _quota_month_key(scope: str, scope_id: str, month_start: datetime) -> str:
+    return f"aw:quota:{month_start.strftime('%Y%m')}:{scope}:{scope_id}"
+
+
+async def _get_cached_usage(key: str) -> int | None:
+    if not _quota_cache_enabled():
+        return None
+    try:
+        raw = await get_redis().get(key)
+        return int(raw) if raw is not None else None
+    except Exception:  # noqa: BLE001 - Redis 抖动 fail-open 走 DB
+        return None
+
+
+async def _set_cached_usage(key: str, usage_cents: int) -> None:
+    if not _quota_cache_enabled():
+        return
+    try:
+        await get_redis().set(
+            key, str(usage_cents), ex=max(1, settings.quota_cache_ttl_seconds)
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("quota_cache_write_skipped", error=type(exc).__name__)
+
+
+async def invalidate_quota_cache(
+    owner_id: str,
+    *,
+    project_id: str | None = None,
+    dept_paths: list[str] | None = None,
+) -> None:
+    """Run 结算扣费后主动失效对应用户/项目/部门配额缓存，避免超额窗口延迟。"""
+    if not _quota_cache_enabled():
+        return
+    month_start = _month_start_utc()
+    keys = [_quota_month_key("user", owner_id, month_start)]
+    if project_id:
+        keys.append(_quota_month_key("project", project_id, month_start))
+    for path in dept_paths or ():
+        if path:
+            keys.append(_quota_month_key("dept", path, month_start))
+    try:
+        await get_redis().delete(*keys)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("quota_cache_invalidate_skipped", error=type(exc).__name__)
 
 
 class QuotaExceeded(AppError):
@@ -76,6 +129,10 @@ async def get_month_usage(db: AsyncSession, owner_id: str) -> int:
     防止跨自然月追问历史任务绕过当月成本配额。
     """
     month_start = _month_start_utc()
+    cache_key = _quota_month_key("user", owner_id, month_start)
+    cached = await _get_cached_usage(cache_key)
+    if cached is not None:
+        return cached
     effective_micros = _effective_micros_expr()
     stmt = select(func.coalesce(func.sum(effective_micros), 0)).where(
         Run.owner_id == owner_id,
@@ -98,7 +155,9 @@ async def get_month_usage(db: AsyncSession, owner_id: str) -> int:
     cross_month_micros = int(
         (await db.execute(cross_month_steps_stmt)).scalar_one() or 0
     )
-    return round((current_runs_micros + cross_month_micros) / 1_000_000)
+    usage = round((current_runs_micros + cross_month_micros) / 1_000_000)
+    await _set_cached_usage(cache_key, usage)
+    return usage
 
 
 def assert_quota_available(usage_cents: int, quota_cents: int) -> None:
@@ -153,6 +212,10 @@ def _effective_micros_expr():
 async def get_department_subtree_month_usage(db: AsyncSession, dept_path: str) -> int:
     """统计某部门及其所有下级子部门成员在当月产生的有效成本（分，含跨月追问增量）。"""
     month_start = _month_start_utc()
+    cache_key = _quota_month_key("dept", dept_path, month_start)
+    cached = await _get_cached_usage(cache_key)
+    if cached is not None:
+        return cached
     effective_micros = _effective_micros_expr()
     stmt = (
         select(func.coalesce(func.sum(effective_micros), 0))
@@ -181,12 +244,18 @@ async def get_department_subtree_month_usage(db: AsyncSession, dept_path: str) -
         )
     )
     cross_micros = int((await db.execute(cross_stmt)).scalar_one() or 0)
-    return round((current_runs_micros + cross_micros) / 1_000_000)
+    usage = round((current_runs_micros + cross_micros) / 1_000_000)
+    await _set_cached_usage(cache_key, usage)
+    return usage
 
 
 async def get_project_month_usage(db: AsyncSession, project_id: str) -> int:
     """统计某项目名下需求在当月产生的有效成本（分，含跨月追问增量）。"""
     month_start = _month_start_utc()
+    cache_key = _quota_month_key("project", project_id, month_start)
+    cached = await _get_cached_usage(cache_key)
+    if cached is not None:
+        return cached
     effective_micros = _effective_micros_expr()
     stmt = (
         select(func.coalesce(func.sum(effective_micros), 0))
@@ -213,7 +282,9 @@ async def get_project_month_usage(db: AsyncSession, project_id: str) -> int:
         )
     )
     cross_micros = int((await db.execute(cross_stmt)).scalar_one() or 0)
-    return round((current_runs_micros + cross_micros) / 1_000_000)
+    usage = round((current_runs_micros + cross_micros) / 1_000_000)
+    await _set_cached_usage(cache_key, usage)
+    return usage
 
 
 async def _assert_department_budget(db: AsyncSession, owner_id: str) -> None:

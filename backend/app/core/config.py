@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     database_url: str = (
         "postgresql+asyncpg://aw:aw-dev-password@localhost:5432/agent_workbench"
     )
+    # 连接池容量可按副本数与 PgBouncer 拓扑调优，避免多副本 API 撑爆 PG max_connections
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
 
     # Redis
     redis_url: str = "redis://localhost:6379/0"
@@ -206,8 +209,10 @@ class Settings(BaseSettings):
         "application/vnd.openxmlformats-officedocument.presentationml.presentation"
     )
 
-    # 配额
+    # 配额与热点聚合缓存
     monthly_quota_cents: int = 1_000_000  # 用户月配额（分）
+    quota_cache_ttl_seconds: int = 15  # 0 = 禁用 Redis 配额读缓存
+    stats_cache_ttl_seconds: int = 15  # 仪表盘跨进程共享缓存 TTL（秒）
 
     # ===== 代码沙箱（002-sandboxed-tools，research R-01/R-06/R-08）=====
     # 镜像：只允许这里列出的 tag 被起容器（防止配置被改成任意镜像 = 绕过隔离）。
@@ -300,8 +305,9 @@ class Settings(BaseSettings):
     metrics_enabled: bool = True
     # 可选：设置后抓取必须带 `X-Metrics-Token`，避免同网络内的任意容器读到指标。
     metrics_token: str = ""
-    # Celery 默认队列名（读积压深度用）；改过 task_default_queue 时这里要同步
+    # Celery 默认队列（承载长耗时 execute_run；读积压深度用）与轻量系统队列
     celery_queue_name: str = "celery"
+    celery_system_queue_name: str = "system"
 
     # 僵尸 Run 回收阈值（Beat 周期任务）
     # queued 超过该分钟数仍未被执行 → 判定 Worker 未消费（消息丢失/Worker 未起）

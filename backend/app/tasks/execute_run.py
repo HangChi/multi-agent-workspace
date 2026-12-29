@@ -117,6 +117,7 @@ from app.services.quota_service import (
     QuotaExceeded,
     assert_scoped_budgets,
     assert_user_quota,
+    invalidate_quota_cache,
 )
 from app.services.request_service import settle_request_status
 from app.services.tool_service import (
@@ -2349,6 +2350,11 @@ async def _execute(
         except Exception:
             logger.exception("request_settle_failed", run_id=_run_id_for_log(run))
         # 053：批量任务行项终态联动（仅主 Run 终态时同步产出并补位派发下一批）
+        if run.status in {"completed", "failed", "cancelled", "timeout"}:
+            await invalidate_quota_cache(
+                run.owner_id,
+                project_id=getattr(request, "project_id", None),
+            )
         if run.parent_run_id is None and run.status in {
             "completed",
             "failed",

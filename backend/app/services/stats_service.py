@@ -5,6 +5,7 @@
 生产端点允许极短的有界仪表盘缓存，避免高频刷新拖慢执行状态写入。
 """
 
+import json
 import os
 from datetime import UTC, datetime, timedelta
 from time import monotonic
@@ -13,6 +14,8 @@ from sqlalchemy import and_, case, func, not_, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.errors import AppError
+from app.core.config import settings
+from app.core.redis import get_redis
 from app.models.agent import Agent
 from app.models.department import Department
 from app.models.project import Project
@@ -71,16 +74,46 @@ def _day_start(dt: datetime) -> datetime:
     return dt.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
+def _redis_stats_key(owner_id: str) -> str:
+    return f"aw:stats:overview:{owner_id}"
+
+
+async def _get_redis_stats_snapshot(owner_id: str) -> dict | None:
+    try:
+        raw = await get_redis().get(_redis_stats_key(owner_id))
+        if not raw:
+            return None
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:  # noqa: BLE001 - Redis 不可用时平滑回落至本地缓存/DB
+        return None
+
+
+async def _set_redis_stats_snapshot(owner_id: str, snapshot: dict) -> None:
+    try:
+        ttl = max(1, int(settings.stats_cache_ttl_seconds))
+        await get_redis().set(
+            _redis_stats_key(owner_id),
+            json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")),
+            ex=ttl,
+        )
+    except Exception:  # noqa: BLE001, S110 - Redis 不可用时降级为本地内存缓存
+        pass
+
+
 async def overview(db: AsyncSession, owner_id: str, *, cache: bool = False) -> dict:
     """Return one owner-scoped aggregate without loading run/execution payloads.
 
-    ``cache`` is reserved for the high-frequency dashboard endpoint. It is a
-    bounded 15-second snapshot and is disabled by test callers, which retain
-    exact read-after-write semantics.
+    ``cache`` is reserved for the high-frequency dashboard endpoint. It uses a
+    shared Redis 15-second snapshot (falling back to bounded per-process cache)
+    and is disabled by test callers, which retain exact read-after-write semantics.
     """
     use_cache = cache and os.getenv("TESTING") != "1"
     now = monotonic()
     if use_cache:
+        redis_hit = await _get_redis_stats_snapshot(owner_id)
+        if redis_hit is not None:
+            return redis_hit
         cached = _cached_snapshot(owner_id, now)
         if cached is not None:
             return cached
@@ -202,6 +235,7 @@ async def overview(db: AsyncSession, owner_id: str, *, cache: bool = False) -> d
     }
     if use_cache:
         _store_snapshot(owner_id, now, snapshot)
+        await _set_redis_stats_snapshot(owner_id, snapshot)
     return snapshot
 
 
