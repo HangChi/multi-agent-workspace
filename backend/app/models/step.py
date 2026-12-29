@@ -27,6 +27,8 @@ class Step(Base):
     __table_args__ = (
         UniqueConstraint("run_id", "seq", name="uq_run_seq"),
         Index("ix_steps_run", "run_id"),
+        Index("ix_steps_created", "created_at"),
+        Index("ix_steps_run_created", "run_id", "created_at"),
     )
 
     id: Mapped[str] = mapped_column(

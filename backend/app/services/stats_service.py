@@ -109,6 +109,16 @@ async def overview(db: AsyncSession, owner_id: str, *, cache: bool = False) -> d
         func.coalesce(func.sum(effective_micros).filter(today, billable), 0).label(
             "cost_today_micros"
         ),
+        # 高并发优化：直接在单条 SQL 聚合结构化列，彻底消除全量拉取 runs.result JSON
+        func.coalesce(func.sum(Run.prompt_tokens).filter(this_week), 0).label(
+            "prompt_tokens_7d"
+        ),
+        func.coalesce(func.sum(Run.cached_tokens).filter(this_week), 0).label(
+            "cached_tokens_7d"
+        ),
+        func.coalesce(func.sum(Run.cache_saved_micros).filter(this_week), 0).label(
+            "cache_saved_micros_7d"
+        ),
     ]
     # Fixed-size conditional sums avoid timezone-dependent date casts and keep
     # the returned result bounded to seven days, regardless of history size.
@@ -161,29 +171,10 @@ async def overview(db: AsyncSession, owner_id: str, *, cache: bool = False) -> d
     today_micros = int(row["cost_today_micros"] or 0)
     trend_micros = [int(row[f"cost_day_micros_{i}"] or 0) for i in range(7)]
 
-    # 054：近 7 日 Prompt Caching 命中率与节省汇总
-    ov_prompt_tokens = 0
-    ov_cached_tokens = 0
-    ov_saved_micros = 0
-    ov_results = (
-        (
-            await db.execute(
-                select(Run.result).where(
-                    Run.owner_id == owner_id,
-                    this_week,
-                    Run.result.is_not(None),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    for res in ov_results:
-        if isinstance(res, dict) and isinstance(res.get("cache_stats"), dict):
-            cs = res["cache_stats"]
-            ov_prompt_tokens += int(cs.get("prompt_tokens") or 0)
-            ov_cached_tokens += int(cs.get("cached_tokens") or 0)
-            ov_saved_micros += int(cs.get("cache_saved_micros") or 0)
+    # 054：近 7 日 Prompt Caching 命中率与节省汇总（纯 SQL 结构化列聚合，零 JSON 拉取）
+    ov_prompt_tokens = int(row.get("prompt_tokens_7d", 0) or 0)
+    ov_cached_tokens = int(row.get("cached_tokens_7d", 0) or 0)
+    ov_saved_micros = int(row.get("cache_saved_micros_7d", 0) or 0)
 
     snapshot = {
         "running": row["running"],
@@ -394,17 +385,25 @@ async def billing_report(
     if not is_admin:
         base_filters.append(Run.owner_id == user_id)
 
-    # 1. 总体汇总
+    # 1. 总体汇总（含 Prompt Caching 结构化列聚合，避免全表拉取 runs.result）
     summary_row = (
         await db.execute(
             select(
                 func.count(Run.id).label("run_count"),
                 func.coalesce(func.sum(effective_micros), 0).label("total_micros"),
+                func.coalesce(func.sum(Run.prompt_tokens), 0).label("prompt_tokens"),
+                func.coalesce(func.sum(Run.cached_tokens), 0).label("cached_tokens"),
+                func.coalesce(func.sum(Run.cache_saved_micros), 0).label(
+                    "cache_saved_micros"
+                ),
             ).where(*base_filters)
         )
     ).one()
     total_runs = int(summary_row.run_count or 0)
     total_micros = int(summary_row.total_micros or 0)
+    cache_prompt_tokens = int(getattr(summary_row, "prompt_tokens", 0) or 0)
+    cache_hit_tokens = int(getattr(summary_row, "cached_tokens", 0) or 0)
+    cache_saved_micros = int(getattr(summary_row, "cache_saved_micros", 0) or 0)
 
     # 2. 按项目聚合（含未归属项目）
     proj_rows = (
@@ -545,25 +544,7 @@ async def billing_report(
         for row in model_rows
     ]
 
-    # 5. 054：当月 Prompt Caching 命中与节省汇总（从 Run.result["cache_stats"] 聚合）
-    cache_prompt_tokens = 0
-    cache_hit_tokens = 0
-    cache_saved_micros = 0
-    result_rows = (
-        (
-            await db.execute(
-                select(Run.result).where(*base_filters, Run.result.is_not(None))
-            )
-        )
-        .scalars()
-        .all()
-    )
-    for res in result_rows:
-        if isinstance(res, dict) and isinstance(res.get("cache_stats"), dict):
-            cs = res["cache_stats"]
-            cache_prompt_tokens += int(cs.get("prompt_tokens") or 0)
-            cache_hit_tokens += int(cs.get("cached_tokens") or 0)
-            cache_saved_micros += int(cs.get("cache_saved_micros") or 0)
+    # 5. 054：当月 Prompt Caching 命中与节省汇总（已合并进查询 #1 的纯 SQL 聚合）
     cache_hit_rate = (
         round(cache_hit_tokens / cache_prompt_tokens, 4)
         if cache_prompt_tokens > 0

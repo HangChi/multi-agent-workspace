@@ -1046,6 +1046,22 @@ class ReActRunner:
                     run.result = {**existing_result, "answer": final_answer_text}
                 if cache_stats_block is not None:
                     run.result["cache_stats"] = cache_stats_block
+                    # 同步累加到结构化列，供仪表盘/账单在数据库侧零 JSON 解析聚合
+                    if hasattr(run, "prompt_tokens"):
+                        run.prompt_tokens = (
+                            int(getattr(run, "prompt_tokens", 0) or 0)
+                            + run_prompt_tokens
+                        )
+                    if hasattr(run, "cached_tokens"):
+                        run.cached_tokens = (
+                            int(getattr(run, "cached_tokens", 0) or 0)
+                            + run_cached_tokens
+                        )
+                    if hasattr(run, "cache_saved_micros"):
+                        run.cache_saved_micros = (
+                            int(getattr(run, "cache_saved_micros", 0) or 0)
+                            + run_cache_saved_micros
+                        )
                 await _settle(
                     RunStatus.COMPLETED,
                     event_type="run_completed",

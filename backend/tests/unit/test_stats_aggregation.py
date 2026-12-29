@@ -43,6 +43,9 @@ def empty_aggregate():
         "cost_today_micros": 0,
         "sandbox_runs_today": 0,
         "sandbox_duration_ms": 0,
+        "prompt_tokens_7d": 0,
+        "cached_tokens_7d": 0,
+        "cache_saved_micros_7d": 0,
         **{f"cost_day_micros_{i}": 0 for i in range(7)},
     }
 
@@ -107,6 +110,9 @@ class StatsAggregationTests(IsolatedAsyncioTestCase):
             Column("created_at", DateTime(timezone=True)),
             Column("cost_cents", Integer),
             Column("cost_micros", Integer, default=0),
+            Column("prompt_tokens", Integer, default=0),
+            Column("cached_tokens", Integer, default=0),
+            Column("cache_saved_micros", Integer, default=0),
         )
         agents = Table(
             "agents",
@@ -221,6 +227,13 @@ class StatsAggregationTests(IsolatedAsyncioTestCase):
                         ],
                         "sandbox_runs_today": 3,
                         "sandbox_minutes_today": 1.67,
+                        "cache_stats": {
+                            "prompt_tokens": 0,
+                            "cached_tokens": 0,
+                            "cache_hit_rate": 0.0,
+                            "cache_saved_micros": 0,
+                            "cache_saved_cents": 0,
+                        },
                     },
                 )
                 with patch("app.services.stats_service.datetime", FrozenDatetime):
