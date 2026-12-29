@@ -193,8 +193,12 @@ class TestProductionHardeningArtifacts:
         assert values["api"]["image"]["tag"] != "latest"
         assert values["worker"]["image"]["tag"] != "latest"
         assert values["beat"]["enabled"] is True
-        assert values["dockerProxy"]["enabled"] is True
+        # 055 起 Helm 默认使用 K8s 原生 Pod 沙箱，dockerProxy 仅在 sandbox.backend=docker 时按需启用
+        assert values["sandbox"]["backend"] == "kubernetes"
+        assert values["dockerProxy"]["enabled"] is False
         assert values["api"]["hpa"]["enabled"] is True
         assert values["worker"]["hpa"]["enabled"] is True
         assert (chart_dir / "templates" / "deployments.yaml").exists()
         assert (chart_dir / "templates" / "services-hpa-ingress.yaml").exists()
+        assert (chart_dir / "templates" / "rbac-sandbox.yaml").exists()
+        assert (chart_dir / "templates" / "networkpolicy.yaml").exists()

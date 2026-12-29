@@ -163,6 +163,7 @@ class TestTriggerCounts:
             "missed": 0,
             "skipped_busy": 0,
             "failed": 0,
+            "ok_silent": 0,
         }
 
 

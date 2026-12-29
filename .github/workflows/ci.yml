@@ -111,7 +111,8 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16-alpine
+        # 对齐生产 deploy/docker-compose.yml（含 pgvector + pg_trgm 扩展，覆盖 HNSW 与 FTS 迁移及查询）
+        image: pgvector/pgvector:pg16
         env:
           POSTGRES_USER: aw
           POSTGRES_PASSWORD: ci-password
@@ -214,6 +215,14 @@ jobs:
         if: matrix.python-version == '3.12'
         working-directory: backend
         run: mypy app
+
+      - name: 依赖漏洞巡检（pip-audit，不阻断但持续暴露供应链风险）
+        if: matrix.python-version == '3.12'
+        continue-on-error: true
+        working-directory: backend
+        run: |
+          python -m pip install -q pip-audit
+          pip-audit --progress-spinner off
 
       # 带覆盖率跑：门槛写在 backend/.coveragerc 的 [report] fail_under=85，
       # 低于阈值非零退出。pytest.ini 不读 [coverage:*] 段，写在那里等于没写。
