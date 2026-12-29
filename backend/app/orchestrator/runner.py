@@ -562,7 +562,9 @@ class ReActRunner:
         start = time.monotonic()
         # 工具清单随执行变化：撤销授权会把执行器从 self.executors 里摘掉，
         # 清单必须跟着更新，否则模型下一轮还在调一个已经禁用的工具。
-        self._tool_schemas = [executor.schema() for executor in self.executors.values()]
+        self._tool_schemas = [
+            self.executors[name].schema() for name in sorted(self.executors)
+        ]
         harness_ctx = HarnessContext(
             run_id=run_id,
             step_count=step_count,
@@ -1447,7 +1449,9 @@ class ReActRunner:
                 # （tools 只在 while 循环之前算过一次），所以撤销授权后模型
                 # 下一轮仍拿到旧清单、继续尝试调用，只能靠越权熔断兜底。
                 # 改成写 `self._tool_schemas`，由循环每轮重新读取。
-                self._tool_schemas = [item.schema() for item in self.executors.values()]
+                self._tool_schemas = [
+                    self.executors[name].schema() for name in sorted(self.executors)
+                ]
                 executor = None
             if executor is not None and tc.name == ASK_USER_TOOL:
                 # 一等公民结构化提问工具：保存上下文检查点与结构化问题，挂起等待用户 reply 恢复

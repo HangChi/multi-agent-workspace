@@ -346,6 +346,8 @@ def usage_to_cost_micros(
 
 
 _PROMPT_CACHE_MIN_SYSTEM_CHARS = 1800
+_PROMPT_CACHE_MIN_TOOLS_CHARS = 1000
+_PROMPT_CACHE_MIN_HISTORY_CHARS = 1600
 _CACHE_CONTROL_REJECT_MARKERS = ("cache_control", "ephemeral", "unknown parameter")
 
 
@@ -354,58 +356,183 @@ def _supports_explicit_cache_control(model: str) -> bool:
     return key.startswith("claude") or "anthropic" in (model or "").lower()
 
 
+def _tool_sort_name(tool: dict[str, Any]) -> str:
+    fn = tool.get("function")
+    if isinstance(fn, dict) and isinstance(fn.get("name"), str):
+        return fn["name"]
+    name = tool.get("name")
+    return name if isinstance(name, str) else ""
+
+
+def canonicalize_tools_for_cache(
+    tools: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]] | None:
+    """按工具名确定性排序工具 Schema，避免跨轮/跨实例顺序抖动击穿前缀 KV Cache。"""
+    if not tools:
+        return tools
+    return sorted(
+        (dict(t) if isinstance(t, dict) else t for t in tools),
+        key=lambda item: _tool_sort_name(item) if isinstance(item, dict) else "",
+    )
+
+
+def apply_tool_cache_breakpoint(
+    tools: list[dict[str, Any]] | None,
+    *,
+    model: str,
+    enabled: bool = True,
+) -> tuple[list[dict[str, Any]] | None, bool]:
+    """规范化工具顺序，并为支持显式缓存断点的模型在末尾工具注入 ephemeral 断点。"""
+    canonical = canonicalize_tools_for_cache(tools)
+    if not canonical or not enabled or not _supports_explicit_cache_control(model):
+        return canonical, False
+    total_chars = len(json.dumps(canonical, ensure_ascii=False, default=str))
+    if total_chars < _PROMPT_CACHE_MIN_TOOLS_CHARS:
+        return canonical, False
+    out = list(canonical)
+    if isinstance(out[-1], dict):
+        out[-1] = {**out[-1], "cache_control": {"type": "ephemeral"}}
+        return out, True
+    return canonical, False
+
+
+def strip_tool_cache_breakpoints(
+    tools: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]] | None:
+    """剥离工具定义中的 `cache_control` 字段（兼容拒绝显式断点的代理网关）。"""
+    if not tools:
+        return tools
+    cleaned: list[dict[str, Any]] = []
+    for item in tools:
+        if isinstance(item, dict) and "cache_control" in item:
+            copy = dict(item)
+            copy.pop("cache_control", None)
+            cleaned.append(copy)
+        else:
+            cleaned.append(item)
+    return cleaned
+
+
+def _attach_message_cache_breakpoint(msg: dict[str, Any]) -> dict[str, Any] | None:
+    """为单条消息附加 ephemeral 缓存断点（不修改原对象）；无文本可挂载时返回 None。"""
+    content = msg.get("content")
+    if isinstance(content, str):
+        if not content:
+            return None
+        return {
+            **msg,
+            "content": [
+                {
+                    "type": "text",
+                    "text": content,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+        }
+    if isinstance(content, list) and content:
+        parts = [dict(p) if isinstance(p, dict) else p for p in content]
+        for idx in range(len(parts) - 1, -1, -1):
+            part = parts[idx]
+            if isinstance(part, dict) and part.get("type") == "text":
+                parts[idx] = {**part, "cache_control": {"type": "ephemeral"}}
+                return {**msg, "content": parts}
+    return None
+
+
+def _select_rolling_cache_indices(messages: list[dict[str, Any]]) -> list[int]:
+    """在多轮 ReAct 历史中挑选最多 2 个滚动缓存断点（上一轮尾 + 当前轮尾）。
+
+    遵循 Anthropic 4 断点上限（1 tools + 1 system + 2 rolling history）：
+    - 倒数第 2 个 user/tool 断点命中上一轮已写入的 KV Cache；
+    - 最后 1 个 user/tool 断点为下一轮写入最新轨迹的 KV Cache。
+    """
+    non_system_indices = [
+        i
+        for i, m in enumerate(messages)
+        if isinstance(m, dict) and m.get("role") != "system"
+    ]
+    if len(non_system_indices) < 3:
+        return []
+    history_chars = sum(
+        _estimate_message_chars_for_usage(messages[i]) for i in non_system_indices
+    )
+    if history_chars < _PROMPT_CACHE_MIN_HISTORY_CHARS:
+        return []
+    eligible = [
+        i
+        for i in non_system_indices
+        if messages[i].get("role") in {"user", "tool"} and messages[i].get("content")
+    ]
+    if not eligible:
+        return []
+    if len(eligible) == 1:
+        return [eligible[-1]]
+    return [eligible[-2], eligible[-1]]
+
+
 def apply_prompt_cache_breakpoints(
     messages: list[dict[str, Any]],
     *,
     model: str,
     enabled: bool = True,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """为兼容模型的长系统前缀自动注入 `cache_control: {"type": "ephemeral"}` 断点（054）。"""
+    """为兼容模型自动注入系统前缀 + 多轮滚动历史 `cache_control: {"type": "ephemeral"}` 断点。"""
     if not enabled or not _supports_explicit_cache_control(model):
         return messages, False
+    rolling_indices = set(_select_rolling_cache_indices(messages))
     out: list[dict[str, Any]] = []
     changed = False
-    for msg in messages:
+    system_marked = False
+    for idx, msg in enumerate(messages):
         if (
-            not changed
+            not system_marked
             and msg.get("role") == "system"
             and isinstance(msg.get("content"), str)
             and len(msg["content"]) >= _PROMPT_CACHE_MIN_SYSTEM_CHARS
         ):
-            out.append(
-                {
-                    **msg,
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": msg["content"],
-                            "cache_control": {"type": "ephemeral"},
-                        }
-                    ],
-                }
-            )
-            changed = True
-        else:
-            out.append(msg)
+            marked = _attach_message_cache_breakpoint(msg)
+            if marked is not None:
+                out.append(marked)
+                system_marked = True
+                changed = True
+                continue
+        if idx in rolling_indices:
+            marked = _attach_message_cache_breakpoint(msg)
+            if marked is not None:
+                out.append(marked)
+                changed = True
+                continue
+        out.append(msg)
     return out, changed
 
 
 def strip_prompt_cache_breakpoints(
     messages: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """当兼容网关拒绝 `cache_control` 参数时，安全剥离回退为纯文本消息。"""
+    """当兼容网关拒绝 `cache_control` 参数时，安全剥离全部消息中的断点并回退为原文本。"""
     cleaned: list[dict[str, Any]] = []
     for msg in messages:
         content = msg.get("content")
         if (
-            msg.get("role") == "system"
-            and isinstance(content, list)
+            isinstance(content, list)
             and len(content) == 1
             and isinstance(content[0], dict)
             and content[0].get("type") == "text"
             and "cache_control" in content[0]
         ):
             cleaned.append({**msg, "content": str(content[0].get("text") or "")})
+        elif isinstance(content, list) and any(
+            isinstance(p, dict) and "cache_control" in p for p in content
+        ):
+            new_parts = []
+            for part in content:
+                if isinstance(part, dict) and "cache_control" in part:
+                    part_copy = dict(part)
+                    part_copy.pop("cache_control", None)
+                    new_parts.append(part_copy)
+                else:
+                    new_parts.append(part)
+            cleaned.append({**msg, "content": new_parts})
         else:
             cleaned.append(msg)
     return cleaned
@@ -659,20 +786,31 @@ class LiteLLMClient:
         }
         if base_url:
             kwargs["api_base"] = base_url
-        if tools:
-            kwargs["tools"] = tools
+        effective_tools, tool_cache_injected = apply_tool_cache_breakpoint(
+            tools,
+            model=self.model,
+            enabled=settings.llm_prompt_caching_enabled,
+        )
+        if effective_tools:
+            kwargs["tools"] = effective_tools
 
         started = time.perf_counter()
         deadline = self.timeout_seconds + 15
         has_images = _has_multimodal_images(messages)
-        effective_messages, cache_injected = apply_prompt_cache_breakpoints(
+        effective_messages, msg_cache_injected = apply_prompt_cache_breakpoints(
             messages,
             model=self.model,
             enabled=settings.llm_prompt_caching_enabled,
         )
+        cache_injected = msg_cache_injected or tool_cache_injected
 
-        async def _invoke(call_messages: list[dict[str, Any]]) -> Any:
+        async def _invoke(
+            call_messages: list[dict[str, Any]],
+            call_tools: list[dict[str, Any]] | None = None,
+        ) -> Any:
             call_kwargs = {**kwargs, "messages": call_messages}
+            if call_tools is not None:
+                call_kwargs["tools"] = call_tools
             if want_stream:
                 stream_kwargs = {
                     **call_kwargs,
@@ -702,7 +840,7 @@ class LiteLLMClient:
         multimodal_stripped = False
         try:
             try:
-                response = await _invoke(effective_messages)
+                response = await _invoke(effective_messages, effective_tools)
             except Exception as first_exc:
                 err_low = str(first_exc).lower()
                 if cache_injected and any(
@@ -717,7 +855,8 @@ class LiteLLMClient:
                     effective_messages = strip_prompt_cache_breakpoints(
                         effective_messages
                     )
-                    response = await _invoke(effective_messages)
+                    effective_tools = strip_tool_cache_breakpoints(effective_tools)
+                    response = await _invoke(effective_messages, effective_tools)
                 elif has_images and is_multimodal_rejection(first_exc):
                     logger.warning(
                         "llm_multimodal_stripped_fallback",
@@ -726,7 +865,7 @@ class LiteLLMClient:
                     )
                     multimodal_stripped = True
                     effective_messages = _strip_image_parts(messages)
-                    response = await _invoke(effective_messages)
+                    response = await _invoke(effective_messages, effective_tools)
                 else:
                     raise
 
