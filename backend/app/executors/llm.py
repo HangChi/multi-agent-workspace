@@ -5,6 +5,7 @@
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import time
@@ -41,6 +42,10 @@ class LLMClientError(Exception):
     def __init__(self, message: str, *, transient: bool = False) -> None:
         super().__init__(message)
         self.transient = transient
+
+
+class LLMStreamCancelled(Exception):
+    """流式生成中途检测到 Run 已取消，主动关闭上游流并释放 Worker（不计入熔断故障）。"""
 
 
 # litellm 侧「等一会儿会好」的错误类型（006 / spec FR-003：网关 5xx、连接、超时、
@@ -727,6 +732,7 @@ class LiteLLMClient:
         max_tokens: int = 4096,
         on_chunk: ChunkCallback | None = None,
         on_reasoning_chunk: ChunkCallback | None = None,
+        abort_check: Callable[[], bool] | None = None,
     ) -> LLMResponse:
         """调用 LLM，解析 tool_call + 累计成本；支持多供应商瞬时故障自动 Failover。
 
@@ -778,6 +784,7 @@ class LiteLLMClient:
                     max_tokens=max_tokens,
                     on_chunk=on_chunk,
                     on_reasoning_chunk=on_reasoning_chunk,
+                    abort_check=abort_check,
                 )
                 if breaker is not None:
                     breaker.record_success(ep_cb_key, ep_model)
@@ -832,7 +839,10 @@ class LiteLLMClient:
         max_tokens: int = 4096,
         on_chunk: ChunkCallback | None = None,
         on_reasoning_chunk: ChunkCallback | None = None,
+        abort_check: Callable[[], bool] | None = None,
     ) -> LLMResponse:
+        if abort_check is not None and abort_check():
+            raise LLMStreamCancelled("运行已取消，已中止 LLM 请求")
         effective_model = model or self.model
         want_stream = on_chunk is not None or on_reasoning_chunk is not None
         kwargs: dict[str, Any] = {
@@ -941,9 +951,12 @@ class LiteLLMClient:
                             messages=effective_messages,
                             on_chunk=on_chunk,
                             on_reasoning_chunk=on_reasoning_chunk,
+                            abort_check=abort_check,
                         ),
                         timeout=max(1.0, deadline - (time.perf_counter() - started)),
                     )
+                except LLMStreamCancelled:
+                    raise
                 except Exception as stream_exc:
                     if (
                         has_images
@@ -970,6 +983,7 @@ class LiteLLMClient:
                                     messages=effective_messages,
                                     on_chunk=on_chunk,
                                     on_reasoning_chunk=on_reasoning_chunk,
+                                    abort_check=abort_check,
                                 ),
                                 timeout=max(
                                     1.0, deadline - (time.perf_counter() - started)
@@ -996,6 +1010,9 @@ class LiteLLMClient:
                     await on_reasoning_chunk(reasoning)
                 if content and on_chunk is not None:
                     await on_chunk(content)
+        except LLMStreamCancelled:
+            metrics.LLM_CALLS.inc(model=effective_model, outcome="cancelled")
+            raise
         except TimeoutError as exc:
             metrics.LLM_CALLS.inc(model=effective_model, outcome="timeout")
             raise LLMClientError(
@@ -1080,6 +1097,7 @@ class LiteLLMClient:
         messages: list[dict[str, Any]],
         on_chunk: ChunkCallback | None,
         on_reasoning_chunk: ChunkCallback | None,
+        abort_check: Callable[[], bool] | None = None,
     ) -> tuple[str, str, list[ToolCall], dict[str, Any]]:
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
@@ -1115,6 +1133,12 @@ class LiteLLMClient:
             last_flush = time.perf_counter()
 
         async for chunk in stream:
+            if abort_check is not None and abort_check():
+                aclose = getattr(stream, "aclose", None)
+                if callable(aclose):
+                    with contextlib.suppress(Exception):
+                        await aclose()
+                raise LLMStreamCancelled("运行已取消，已中断流式生成")
             chunk_usage = _field(chunk, "usage")
             if chunk_usage and (
                 int(_field(chunk_usage, "prompt_tokens") or 0) > 0

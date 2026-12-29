@@ -30,6 +30,7 @@ from app.executors.llm import (
     LiteLLMClient,
     LLMClientError,
     LLMResponse,
+    LLMStreamCancelled,
     ToolCall,
     resolve_model_context_chars,
 )
@@ -428,6 +429,13 @@ class ReActRunner:
             _supports_stream_callbacks(llm)
         )
         self._supports_temperature = _supports_temperature_kwarg(llm)
+        try:
+            chat_params = inspect.signature(llm.chat).parameters
+            self._supports_abort_check = "abort_check" in chat_params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in chat_params.values()
+            )
+        except (TypeError, ValueError):
+            self._supports_abort_check = False
         self.system_prompt = system_prompt or (
             "你是一个任务执行助手。你需要：1) 理解用户需求；2) 必要时调用工具获取信息；"
             "3) 最终用『最终答案』格式给出结果。如果缺少关键信息，回复 __NEEDS_INPUT__ 加补充要求。"
@@ -746,6 +754,8 @@ class ReActRunner:
                     chat_kwargs["on_chunk"] = _on_content_chunk
                 if self._supports_reasoning_cb:
                     chat_kwargs["on_reasoning_chunk"] = _on_reasoning_chunk
+                if self._supports_abort_check and fast_abort_check is not None:
+                    chat_kwargs["abort_check"] = lambda: fast_abort_check() is True
 
                 if self.middleware_chain.enabled:
                     messages = await self.middleware_chain.before_model(
@@ -800,6 +810,19 @@ class ReActRunner:
 
                 try:
                     resp = await self.llm.chat(outbound_messages, **chat_kwargs)
+                except LLMStreamCancelled:
+                    await publish_event(
+                        {
+                            "type": "step_update",
+                            "step": {
+                                **running_llm_step,
+                                "status": "cancelled",
+                                "duration_ms": int((time.monotonic() - started) * 1000),
+                            },
+                        }
+                    )
+                    await _settle(RunStatus.CANCELLED, event_type="run_cancelled")
+                    return run.status
                 except LLMClientError:
                     # 006：已分类的 LLM 失败向上传播，由 `_execute` 决定「自动重试」
                     # 还是「终态」。在这里吞掉会让重试机制永远看不到原始异常——
